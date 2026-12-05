@@ -113,9 +113,45 @@ class PlayQueue:
     def jump(self, row: int) -> Track:
         """Сделать текущим трек из строки row (двойной клик по очереди)."""
         entry = self._entries[row]
-        self._pos = self._order.index(entry.uid)
+        if self.shuffle:
+            # При shuffle трек может стоять где угодно в порядке игры. Если просто
+            # встать на его место, всё, что было перед ним, окажется «сыгранным»
+            # и пропустится. Поэтому переносим его сразу за текущий.
+            i = self._order.index(entry.uid)
+            del self._order[i]
+            if i <= self._pos:
+                self._pos -= 1  # удалили элемент до текущего — всё сдвинулось влево
+            self._order.insert(self._pos + 1, entry.uid)
+            self._pos += 1
+        else:
+            self._pos = self._order.index(entry.uid)
         self._detached = False
         return entry.track
+
+    def replace(self, tracks: list[Track], start_row: int = 0) -> Track | None:
+        """Заменить всю очередь и встать на start_row («играть плейлист с этого трека»).
+        При shuffle выбранный трек — первый, остальные перемешаны после него."""
+        self.clear()
+        self._entries = [Entry(next(self._ids), t) for t in tracks]
+        if not self._entries:
+            return None
+        start = self._entries[start_row]
+        rest = [e.uid for e in self._entries if e is not start]
+        if self.shuffle:
+            self._rng.shuffle(rest)
+            self._order, self._pos = [start.uid] + rest, 0
+        else:
+            self._order, self._pos = [e.uid for e in self._entries], start_row
+        return start.track
+
+    def restore(self, tracks: list[Track], current_row: int | None, shuffle: bool, repeat: Repeat) -> None:
+        """Восстановить очередь после перезапуска плеера."""
+        self.shuffle = False
+        self.replace(tracks, current_row or 0)
+        if current_row is None:
+            self._pos = -1          # ничего не было выбрано
+        self.repeat = repeat
+        self.set_shuffle(shuffle)   # перемешанный порядок не храним — перемешаем заново
 
     def peek_next(self, auto: bool = True) -> Track | None:
         """Что заиграет следующим — без изменения состояния (для предзагрузки)."""

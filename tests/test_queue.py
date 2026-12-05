@@ -138,6 +138,59 @@ def test_add_while_shuffled_goes_to_unplayed_part():
     assert "new" in rest and first not in rest
 
 
+def test_jump_while_shuffled_skips_nothing():
+    q = PlayQueue(rng=random.Random(3))
+    names = [str(i) for i in range(8)]
+    q.add(tracks(*names))
+    q.set_shuffle(True)
+    first = q.next().title
+    # Прыгаем на трек, который в перемешанном порядке стоит последним.
+    last_in_order = q._entry_by_uid(q._order[-1]).track.title
+    q.jump(names.index(last_in_order))
+    rest = play_all(q)
+    assert sorted([first, last_in_order] + rest) == sorted(names)  # ничего не потерялось
+
+
+def test_jump_back_to_played_while_shuffled():
+    q = PlayQueue(rng=random.Random(4))
+    names = [str(i) for i in range(6)]
+    q.add(tracks(*names))
+    q.set_shuffle(True)
+    played = [q.next().title for _ in range(3)]
+    q.jump(names.index(played[0]))          # вернулись к уже сыгранному
+    assert q.current.track.title == played[0]
+    rest = play_all(q)
+    # Дальше — ровно те, что ещё не играли, без пропусков и повторов.
+    assert sorted(rest) == sorted(set(names) - set(played))
+
+
+def test_replace_starts_from_row():
+    q = PlayQueue()
+    q.add(tracks("old"))
+    assert q.replace(tracks("a", "b", "c"), start_row=1).title == "b"
+    assert titles(q) == ["a", "b", "c"]
+    assert play_all(q) == ["c"]
+
+
+def test_replace_shuffled_plays_all_starting_with_chosen():
+    q = PlayQueue(rng=random.Random(5))
+    q.set_shuffle(True)
+    names = [str(i) for i in range(6)]
+    assert q.replace(tracks(*names), start_row=4).title == "4"
+    assert sorted(play_all(q) + ["4"]) == sorted(names)
+
+
+def test_restore():
+    q = PlayQueue(rng=random.Random(2))
+    q.restore(tracks("a", "b", "c"), current_row=1, shuffle=False, repeat=Repeat.ALL)
+    assert q.current.track.title == "b" and q.repeat is Repeat.ALL
+    assert play_all(q, limit=3) == ["c", "a", "b"]
+
+    q.restore(tracks("a", "b"), current_row=None, shuffle=True, repeat=Repeat.OFF)
+    assert q.current is None and q.shuffle
+    assert sorted(play_all(q)) == ["a", "b"]
+
+
 def test_cycle_repeat():
     q = PlayQueue()
     assert [q.cycle_repeat() for _ in range(3)] == [Repeat.ALL, Repeat.ONE, Repeat.OFF]

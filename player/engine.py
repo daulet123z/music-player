@@ -23,11 +23,15 @@ class Engine:
         # mpv их сам не разрешает — так быстрее и под нашим контролем.
         self._mpv = mpv.MPV(video=False, ytdl=False)
 
-    def play(self, stream: Stream) -> None:
+    def play(self, stream: Stream, start: float | None = None) -> None:
+        """start — с какой секунды начать (продолжить после перезапуска плеера)."""
         # Заголовки задаём перед каждым треком: у онлайн-потока они свои,
         # у локального файла их нет (пустой список).
         self._mpv.http_header_fields = [f"{k}: {v}" for k, v in stream.headers.items()]
-        self._mpv.play(stream.uri)
+        # Опция start у loadfile действует только на этот файл. Это лучше, чем
+        # запустить с начала и сразу перемотать: не будет слышно первых долей секунды.
+        options = {"start": f"{start:.2f}"} if start else {}
+        self._mpv.loadfile(stream.uri, **options)
 
     def toggle_pause(self) -> bool:
         """Переключить паузу, вернуть новое состояние (True = на паузе)."""
@@ -36,7 +40,20 @@ class Engine:
 
     def seek(self, seconds: float) -> None:
         """Относительная перемотка: +10 вперёд, -10 назад."""
-        self._mpv.seek(seconds, reference="relative")
+        self._seek(seconds, "relative")
+
+    def seek_to(self, seconds: float) -> None:
+        """Абсолютная перемотка: на указанную секунду от начала."""
+        self._seek(seconds, "absolute")
+
+    def _seek(self, seconds: float, reference: str) -> None:
+        try:
+            self._mpv.seek(seconds, reference=reference)
+        except SystemError:
+            # mpv отказывает в перемотке, пока файл ещё открывается (первые доли
+            # секунды после выбора трека) или когда ничего не играет. Для
+            # пользователя это «нажал слишком рано» — просто ничего не делаем.
+            pass
 
     @property
     def volume(self) -> float:
@@ -61,10 +78,6 @@ class Engine:
     @property
     def paused(self) -> bool:
         return self._mpv.pause
-
-    def seek_to(self, seconds: float) -> None:
-        """Абсолютная перемотка: на указанную секунду от начала."""
-        self._mpv.seek(seconds, reference="absolute")
 
     # --- Подписки на события -------------------------------------------------
     # mpv сообщает об изменениях сам (вместо того чтобы мы спрашивали его

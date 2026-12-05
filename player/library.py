@@ -1,0 +1,228 @@
+"""Своя библиотека: лайки, плейлисты и сохранённое состояние плеера.
+
+Почему SQLite, а не JSON-файл:
+- sqlite3 есть в стандартной библиотеке Python, ничего ставить не нужно;
+- изменение пишется сразу и атомарно: если плеер упадёт посреди записи,
+  база не превратится в обрезанный, нечитаемый файл (с JSON такое бывает);
+- поиск, сортировка, «есть ли трек в лайках» — обычные SQL-запросы,
+  и с тысячами треков всё остаётся быстрым.
+
+Как устроено: метаданные трека (название, обложка...) лежат один раз в
+таблице tracks, а лайки, плейлисты и очередь ссылаются на него по
+(source, id). Один трек в трёх плейлистах — одна строка в tracks.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from .sources import Track
+
+# Версия схемы. Когда структура таблиц изменится, увеличим её и допишем
+# миграцию в _migrate — старая база пользователя обновится сама.
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE tracks (
+    source    TEXT NOT NULL,
+    id        TEXT NOT NULL,
+    title     TEXT NOT NULL,
+    artist    TEXT NOT NULL DEFAULT '',
+    album     TEXT NOT NULL DEFAULT '',
+    duration  REAL,
+    kind      TEXT NOT NULL DEFAULT 'song',
+    thumbnail TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source, id)
+);
+CREATE TABLE likes (
+    source   TEXT NOT NULL,
+    id       TEXT NOT NULL,
+    liked_at REAL NOT NULL,
+    PRIMARY KEY (source, id),
+    FOREIGN KEY (source, id) REFERENCES tracks (source, id)
+);
+CREATE TABLE playlists (
+    id         INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+-- Порядок треков в плейлисте хранится явно (position): у SQL-таблиц
+-- своего порядка строк нет.
+CREATE TABLE playlist_tracks (
+    playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
+    position    INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    id          TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position),
+    FOREIGN KEY (source, id) REFERENCES tracks (source, id)
+);
+CREATE TABLE queue_items (
+    position INTEGER PRIMARY KEY,
+    source   TEXT NOT NULL,
+    id       TEXT NOT NULL,
+    FOREIGN KEY (source, id) REFERENCES tracks (source, id)
+);
+-- Прочее состояние (громкость, режим повтора...) — пары ключ/значение в JSON.
+CREATE TABLE settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+_TRACK_COLUMNS = "t.source, t.id, t.title, t.artist, t.album, t.duration, t.kind, t.thumbnail"
+
+
+def _row_to_track(row: tuple) -> Track:
+    return Track(*row)  # порядок колонок = порядок полей Track
+
+
+class Library:
+    def __init__(self, path: str | Path) -> None:
+        """path — файл базы; ":memory:" — база в памяти (для тестов)."""
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path)
+        self._db.execute("PRAGMA foreign_keys = ON")  # в SQLite по умолчанию выключено
+        self._migrate()
+
+    def close(self) -> None:
+        self._db.close()
+
+    def _migrate(self) -> None:
+        # user_version — свободное число в заголовке файла SQLite. Храним в нём
+        # версию схемы: 0 — база только что создана и пуста.
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            with self._db:
+                self._db.executescript(SCHEMA)
+                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        # if version == 1: ... — будущие миграции сюда
+
+    def _save_track(self, track: Track) -> None:
+        # Вставить или обновить: метаданные могли поменяться (новая обложка и т.п.).
+        self._db.execute(
+            """INSERT INTO tracks VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (source, id) DO UPDATE SET
+                 title = excluded.title, artist = excluded.artist, album = excluded.album,
+                 duration = COALESCE(excluded.duration, duration),
+                 kind = excluded.kind, thumbnail = excluded.thumbnail""",
+            (track.source, track.id, track.title, track.artist, track.album,
+             track.duration, track.kind, track.thumbnail),
+        )
+
+    # --- Лайки ----------------------------------------------------------------
+
+    def is_liked(self, track: Track) -> bool:
+        row = self._db.execute(
+            "SELECT 1 FROM likes WHERE source = ? AND id = ?", (track.source, track.id)
+        ).fetchone()
+        return row is not None
+
+    def set_liked(self, track: Track, liked: bool) -> None:
+        # `with self._db` — транзакция: либо все команды внутри выполнятся,
+        # либо (при ошибке) ни одна.
+        with self._db:
+            if liked:
+                self._save_track(track)
+                self._db.execute(
+                    "INSERT OR IGNORE INTO likes VALUES (?, ?, ?)", (track.source, track.id, time.time())
+                )
+            else:
+                self._db.execute("DELETE FROM likes WHERE source = ? AND id = ?", (track.source, track.id))
+
+    def liked_tracks(self) -> list[Track]:
+        """Сначала новые — как «Понравившаяся музыка» в YouTube Music."""
+        rows = self._db.execute(
+            f"""SELECT {_TRACK_COLUMNS} FROM likes l
+                JOIN tracks t ON (t.source, t.id) = (l.source, l.id)
+                ORDER BY l.liked_at DESC"""
+        )
+        return [_row_to_track(r) for r in rows]
+
+    # --- Плейлисты -------------------------------------------------------------
+
+    def create_playlist(self, name: str) -> int:
+        with self._db:
+            cur = self._db.execute("INSERT INTO playlists (name, created_at) VALUES (?, ?)", (name, time.time()))
+        return cur.lastrowid
+
+    def rename_playlist(self, playlist_id: int, name: str) -> None:
+        with self._db:
+            self._db.execute("UPDATE playlists SET name = ? WHERE id = ?", (name, playlist_id))
+
+    def delete_playlist(self, playlist_id: int) -> None:
+        with self._db:  # треки плейлиста удалятся сами — ON DELETE CASCADE
+            self._db.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
+
+    def playlists(self) -> list[tuple[int, str, int]]:
+        """[(id, название, сколько треков)] в порядке создания."""
+        return self._db.execute(
+            """SELECT p.id, p.name, COUNT(pt.position) FROM playlists p
+               LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+               GROUP BY p.id ORDER BY p.created_at"""
+        ).fetchall()
+
+    def playlist_tracks(self, playlist_id: int) -> list[Track]:
+        rows = self._db.execute(
+            f"""SELECT {_TRACK_COLUMNS} FROM playlist_tracks pt
+                JOIN tracks t ON (t.source, t.id) = (pt.source, pt.id)
+                WHERE pt.playlist_id = ? ORDER BY pt.position""",
+            (playlist_id,),
+        )
+        return [_row_to_track(r) for r in rows]
+
+    def add_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
+        with self._db:
+            start = self._db.execute(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?",
+                (playlist_id,),
+            ).fetchone()[0]
+            for offset, track in enumerate(tracks):
+                self._save_track(track)
+                self._db.execute(
+                    "INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
+                    (playlist_id, start + offset, track.source, track.id),
+                )
+
+    def remove_from_playlist(self, playlist_id: int, rows: list[int]) -> None:
+        """Удалить строки по их номерам в плейлисте (0, 1, 2... как на экране)."""
+        tracks = self.playlist_tracks(playlist_id)
+        keep = [t for i, t in enumerate(tracks) if i not in set(rows)]
+        with self._db:
+            # Проще всего переписать плейлист заново — номера позиций останутся 0..n-1.
+            self._db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", (playlist_id,))
+            self._db.executemany(
+                "INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
+                [(playlist_id, i, t.source, t.id) for i, t in enumerate(keep)],
+            )
+
+    # --- Очередь и настройки -------------------------------------------------
+
+    def save_queue(self, tracks: list[Track]) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM queue_items")
+            for position, track in enumerate(tracks):
+                self._save_track(track)
+                self._db.execute("INSERT INTO queue_items VALUES (?, ?, ?)", (position, track.source, track.id))
+
+    def load_queue(self) -> list[Track]:
+        rows = self._db.execute(
+            f"""SELECT {_TRACK_COLUMNS} FROM queue_items q
+                JOIN tracks t ON (t.source, t.id) = (q.source, q.id)
+                ORDER BY q.position"""
+        )
+        return [_row_to_track(r) for r in rows]
+
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return default if row is None else json.loads(row[0])
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, json.dumps(value)),
+            )

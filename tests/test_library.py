@@ -1,0 +1,89 @@
+"""Тесты библиотеки. База в памяти (":memory:") — каждый тест с чистого листа."""
+import time
+
+import pytest
+
+from player.library import Library
+from player.sources import Track
+
+
+def t(name: str, **kw) -> Track:
+    return Track(source="ytmusic", id=name, title=name.upper(), **kw)
+
+
+@pytest.fixture
+def lib():
+    library = Library(":memory:")
+    yield library
+    library.close()
+
+
+def test_likes_newest_first(lib):
+    lib.set_liked(t("a"), True)
+    time.sleep(0.01)
+    lib.set_liked(t("b"), True)
+    assert [x.id for x in lib.liked_tracks()] == ["b", "a"]
+    assert lib.is_liked(t("a")) and not lib.is_liked(t("c"))
+
+
+def test_unlike_and_double_like(lib):
+    lib.set_liked(t("a"), True)
+    lib.set_liked(t("a"), True)           # повторный лайк не дублирует
+    assert len(lib.liked_tracks()) == 1
+    lib.set_liked(t("a"), False)
+    assert lib.liked_tracks() == []
+
+
+def test_track_metadata_roundtrip(lib):
+    track = t("a", artist="X", album="Y", duration=123.0, kind="video", thumbnail="http://img")
+    lib.set_liked(track, True)
+    assert lib.liked_tracks() == [track]  # Track — dataclass, сравнение по полям
+
+
+def test_metadata_update_keeps_known_duration(lib):
+    lib.set_liked(t("a", duration=100.0), True)
+    lib.set_liked(Track("ytmusic", "a", "NEW TITLE"), True)  # без длительности
+    got = lib.liked_tracks()[0]
+    assert got.title == "NEW TITLE" and got.duration == 100.0
+
+
+def test_playlists(lib):
+    p1 = lib.create_playlist("Дорога")
+    p2 = lib.create_playlist("Спорт")
+    lib.add_to_playlist(p1, [t("a"), t("b")])
+    lib.add_to_playlist(p1, [t("c"), t("a")])  # дубль в плейлисте разрешён
+    assert [x.id for x in lib.playlist_tracks(p1)] == ["a", "b", "c", "a"]
+    assert lib.playlists() == [(p1, "Дорога", 4), (p2, "Спорт", 0)]
+
+    lib.remove_from_playlist(p1, [0, 2])
+    assert [x.id for x in lib.playlist_tracks(p1)] == ["b", "a"]
+    lib.add_to_playlist(p1, [t("d")])          # позиции после удаления не конфликтуют
+    assert [x.id for x in lib.playlist_tracks(p1)] == ["b", "a", "d"]
+
+    lib.rename_playlist(p2, "Зал")
+    lib.delete_playlist(p1)
+    assert lib.playlists() == [(p2, "Зал", 0)]
+
+
+def test_queue_and_settings(lib):
+    lib.save_queue([t("a"), t("b"), t("a")])
+    assert [x.id for x in lib.load_queue()] == ["a", "b", "a"]
+    lib.save_queue([t("c")])
+    assert [x.id for x in lib.load_queue()] == ["c"]
+
+    assert lib.get_setting("volume", 70) == 70
+    lib.set_setting("volume", 35)
+    lib.set_setting("volume", 40)
+    assert lib.get_setting("volume") == 40
+    lib.set_setting("state", {"row": 2, "position": 81.5})
+    assert lib.get_setting("state") == {"row": 2, "position": 81.5}
+
+
+def test_persists_on_disk(tmp_path):
+    path = tmp_path / "sub" / "library.db"   # папки ещё нет — создастся сама
+    lib = Library(path)
+    lib.set_liked(t("a"), True)
+    lib.close()
+    lib = Library(path)                       # «перезапуск плеера»
+    assert [x.id for x in lib.liked_tracks()] == ["a"]
+    lib.close()
