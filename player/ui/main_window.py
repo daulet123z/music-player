@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from ..engine import Engine
 from ..library import Library
+from ..lyrics import Lyrics, find_lyrics
 from ..queue import PlayQueue, Repeat
 from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
@@ -51,6 +52,7 @@ from .bridge import EngineBridge
 from .collection import COVER, CollectionHeader
 from .icons import icon, liked_cover
 from .images import ImageLoader, scaled, sized
+from .lyrics_view import LyricsView
 from .slider import JumpSlider
 from .tasks import run_in_background
 from .track_list import TrackList, fmt, placeholder
@@ -93,6 +95,7 @@ class MainWindow(QMainWindow):
         self._errors_in_row = 0           # защита от бесконечного пропуска битых треков
         self._retried_request = -1        # номер запуска, который уже повторяли после ошибки
         self._last_position = 0.0         # позиция текущего трека — для повтора с того же места
+        self._lyrics_track: Track | None = None  # чей текст показан (или грузится) в панели
         self._prefetched: str | None = None
         self._resume_position: float | None = None  # где остановились в прошлый раз
         self._playlist_id: int | None = None        # плейлист, открытый на странице
@@ -300,28 +303,63 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_queue_panel(self) -> QWidget:
-        self.queue_label = QLabel(objectName="QueueTitle")
-        clear_btn = QToolButton(text="Очистить")
-        clear_btn.setToolTip("Убрать всё из очереди (текущий трек доиграет)")
-        clear_btn.clicked.connect(self.queue_clear)
+        """Правая панель с двумя вкладками, как «Далее / Текст» на сайте."""
+        # Вкладки — обычные кнопки-переключатели: QTabWidget тяжело
+        # перекрасить под сайт, а тут хватает двух кнопок и стопки виджетов.
+        self.queue_label = QPushButton("Очередь", objectName="PanelTab", checkable=True)
+        self.lyrics_tab = QPushButton("Текст", objectName="PanelTab", checkable=True)
+        for i, tab in enumerate((self.queue_label, self.lyrics_tab)):
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.clicked.connect(lambda _=False, i=i: self._show_panel_tab(i))
+        self.clear_queue_btn = QToolButton(text="Очистить")
+        self.clear_queue_btn.setToolTip("Убрать всё из очереди (текущий трек доиграет)")
+        self.clear_queue_btn.clicked.connect(self.queue_clear)
 
         self.queue_list = self._new_track_list([
             ("Играть", None, lambda: self.play_from_queue(self.queue_list.currentRow())),
             ("Удалить из очереди", "Delete", self.queue_remove_selected),
         ])
         self.queue_list.itemActivated.connect(lambda item: self.play_from_queue(self.queue_list.row(item)))
+        self.lyrics_view = LyricsView()
+        self.lyrics_view.seek_requested.connect(self._seek_from_lyrics)
+
+        self.panel_stack = QStackedWidget()
+        self.panel_stack.addWidget(self.queue_list)   # 0
+        self.panel_stack.addWidget(self.lyrics_view)  # 1
 
         panel = QFrame(objectName="QueuePanel")
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(8, 14, 4, 0)
+        layout.setContentsMargins(8, 10, 4, 0)
         header = QHBoxLayout()
         header.setContentsMargins(8, 0, 8, 0)
+        header.setSpacing(0)
         header.addWidget(self.queue_label)
+        header.addWidget(self.lyrics_tab)
         header.addStretch()
-        header.addWidget(clear_btn)
+        header.addWidget(self.clear_queue_btn)
         layout.addLayout(header)
-        layout.addWidget(self.queue_list, stretch=1)
+        layout.addWidget(self.panel_stack, stretch=1)
+        self._show_panel_tab(0)
         return panel
+
+    def _show_panel_tab(self, index: int) -> None:
+        self.panel_stack.setCurrentIndex(index)
+        self.queue_label.setChecked(index == 0)
+        self.lyrics_tab.setChecked(index == 1)
+        self.clear_queue_btn.setVisible(index == 0)
+        if index == 1:
+            self._ensure_lyrics()
+
+    def _lyrics_visible(self) -> bool:
+        return not self.queue_panel.isHidden() and self.panel_stack.currentIndex() == 1
+
+    def toggle_lyrics(self) -> None:
+        """Кнопка «Текст» внизу / Ctrl+T: открыть текст, повторно — вернуться к очереди."""
+        if self._lyrics_visible():
+            self._show_panel_tab(0)
+        else:
+            self.queue_panel.show()
+            self._show_panel_tab(1)
 
     # --- Панель плеера ------------------------------------------------------------
 
@@ -382,8 +420,10 @@ class MainWindow(QMainWindow):
         self.open_btn = self._tool_button(icon("folder", 22, "#aaaaaa"), "Открыть файл с диска (Ctrl+O)", size=22)
         self.queue_btn = self._tool_button(icon("queue", 22, "#aaaaaa"), "Показать/скрыть очередь (Ctrl+Q)", size=22)
         self.queue_btn.clicked.connect(self.toggle_queue_panel)
+        self.lyrics_btn = self._tool_button(icon("lyrics", 22, "#aaaaaa"), "Текст песни (Ctrl+T)", size=22)
+        self.lyrics_btn.clicked.connect(self.toggle_lyrics)
         right = self._row(self.volume_icon, self.volume_slider, 12, self.shuffle_btn, self.repeat_btn,
-                          self.open_btn, self.queue_btn)
+                          self.open_btn, self.lyrics_btn, self.queue_btn)
 
         row = QHBoxLayout()
         row.setContentsMargins(12, 2, 16, 8)
@@ -433,7 +473,14 @@ class MainWindow(QMainWindow):
         return btn
 
     def toggle_queue_panel(self) -> None:
-        self.queue_panel.setVisible(not self.queue_panel.isVisible())
+        """Кнопка очереди / Ctrl+Q: показать очередь; если она уже видна — скрыть панель."""
+        if self.queue_panel.isHidden():
+            self.queue_panel.show()
+            self._show_panel_tab(0)
+        elif self.panel_stack.currentIndex() != 0:
+            self._show_panel_tab(0)  # открыт текст — переключаемся на очередь
+        else:
+            self.queue_panel.hide()
 
     def _add_shortcuts(self) -> None:
         # Громкость и переключение треков — с Ctrl: голые ↑/↓ нужны спискам
@@ -454,6 +501,7 @@ class MainWindow(QMainWindow):
             "Ctrl+F": self.focus_search,
             "Ctrl+O": self.open_file_dialog,
             "Ctrl+Q": self.toggle_queue_panel,
+            "Ctrl+T": self.toggle_lyrics,
             # Мультимедийные клавиши клавиатуры (пока — когда окно в фокусе)
             "Media Play": self.toggle_pause,
             "Toggle Media Play/Pause": self.toggle_pause,
@@ -514,6 +562,8 @@ class MainWindow(QMainWindow):
     def _on_position(self, seconds: float) -> None:
         if not self._loading:
             self._last_position = seconds
+            if self._lyrics_track is not None and self._lyrics_track == self.track:
+                self.lyrics_view.set_position(seconds)
         # Пока пользователь тянет ручку, не дёргаем её обратно.
         if not self.position_slider.isSliderDown():
             self.position_slider.setValue(int(seconds * 1000))
@@ -897,6 +947,7 @@ class MainWindow(QMainWindow):
         self.library.set_setting("position", round(position, 2))
         self.library.set_setting("volume", self.volume_slider.value())
         self.library.set_setting("queue_visible", self.queue_panel.isVisible())
+        self.library.set_setting("panel_tab", self.panel_stack.currentIndex())
 
     def _restore_state(self) -> None:
         # Через ползунок, а не engine.volume: ползунок сразу покажет значение
@@ -925,6 +976,66 @@ class MainWindow(QMainWindow):
         self._refresh_liked()
         self._refresh_playlists()
         self._update_like_button()
+        self._show_panel_tab(self.library.get_setting("panel_tab", 0))  # текст или очередь — как было
+
+    # =========================================================================
+    # Текст песни
+    # =========================================================================
+
+    def _ensure_lyrics(self) -> None:
+        """Показать текст текущего трека. Лениво: только когда панель текста
+        видна — незачем ходить в сеть за текстом, который никто не смотрит."""
+        track = self.track
+        if not self._lyrics_visible():
+            return
+        if track is None:
+            self._lyrics_track = None
+            self.lyrics_view.show_message("Ничего не играет")
+            return
+        if track == self._lyrics_track:
+            return  # текст этого трека уже показан или грузится
+        self._lyrics_track = track
+        hit, data = self.library.cached_lyrics(track)
+        if hit:
+            self._show_lyrics(track, Lyrics.from_json(data) if data else None)
+            return
+        self.lyrics_view.show_message("Ищу текст…")
+        source = self.sources[track.source]
+        run_in_background(
+            lambda: find_lyrics(track, source),
+            lambda found: self._on_lyrics_found(track, found),
+            lambda error: self._on_lyrics_failed(track, error),
+        )
+
+    def _on_lyrics_found(self, track: Track, lyrics: Lyrics | None) -> None:
+        if self._closing:
+            return
+        # В кэш — даже если трек уже переключили: пригодится, когда вернутся.
+        self.library.save_lyrics(track, lyrics.to_json() if lyrics else None)
+        if track == self._lyrics_track:
+            self._show_lyrics(track, lyrics)
+
+    def _on_lyrics_failed(self, track: Track, error: str) -> None:
+        if track == self._lyrics_track and not self._closing:
+            self.lyrics_view.show_message(f"Не удалось загрузить текст:\n{error}")
+            self._lyrics_track = None  # в следующий раз попробуем снова
+
+    def _show_lyrics(self, track: Track, lyrics: Lyrics | None) -> None:
+        if lyrics is None:
+            self.lyrics_view.show_message("Текст для этой песни не найден")
+            return
+        self.lyrics_view.set_lyrics(lyrics)
+        if track == self.track:
+            self.lyrics_view.set_position(self._resume_position or self._last_position)
+
+    def _seek_from_lyrics(self, seconds: float) -> None:
+        """Клик по строке текста — перемотка к ней (как на сайте)."""
+        if self.track is None or self._loading:
+            return
+        if self._resume_position is not None or self.engine.finished:
+            self.play_track(self.track, start=seconds)  # ещё не играл после запуска / доиграл
+        else:
+            self.engine.seek_to(seconds)
 
     # =========================================================================
     # Воспроизведение
@@ -934,6 +1045,7 @@ class MainWindow(QMainWindow):
         self.title_label.setText(track.title)
         self.artist_label.setText(track.artist)
         self.setWindowTitle(f"{track.title} — Music Player")
+        self._ensure_lyrics()
         self._show_now_playing_cover(track)
 
     def _show_now_playing_cover(self, track: Track) -> None:

@@ -95,7 +95,16 @@ def _heart(p: QPainter) -> None:
     p.fillPath(path, p.brush())
 
 
+def _lyrics(p: QPainter) -> None:
+    # Строки текста разной длины и кавычка — «слова песни».
+    for y, w in ((5, 16), (10, 12), (15, 14), (20, 8)):
+        p.drawRoundedRect(QRectF(3, y - 1, w, 2), 1, 1)
+    p.drawEllipse(QRectF(17, 15, 4, 4))
+    p.drawRect(QRectF(19.6, 8, 1.4, 9))
+
+
 SHAPES: dict[str, Callable[[QPainter], None]] = {
+    "lyrics": _lyrics,
     "play": _play, "pause": _pause, "prev": _prev, "next": _next,
     "volume": _volume, "queue": _queue, "folder": _folder,
     "search": _search, "heart": _heart,

@@ -83,7 +83,21 @@ ALTER TABLE playlists ADD COLUMN remote_source TEXT;
 ALTER TABLE playlists ADD COLUMN remote_id TEXT;
 """
 
-MIGRATIONS = [SCHEMA_V1, SCHEMA_V2]  # шаг N = MIGRATIONS[N - 1]
+# Кэш текстов песен. data — JSON (Lyrics.to_json) или NULL: «искали — не нашли».
+# Без внешнего ключа на tracks: текст нужен и для треков, которых нет в библиотеке.
+SCHEMA_V3 = """
+CREATE TABLE lyrics (
+    source     TEXT NOT NULL,
+    id         TEXT NOT NULL,
+    data       TEXT,
+    fetched_at REAL NOT NULL,
+    PRIMARY KEY (source, id)
+);
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]  # шаг N = MIGRATIONS[N - 1]
+# «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
+LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
 
 _TRACK_COLUMNS = "t.source, t.id, t.title, t.artist, t.album, t.duration, t.kind, t.thumbnail"
@@ -271,6 +285,29 @@ class Library:
                 ORDER BY q.position"""
         )
         return [_row_to_track(r) for r in rows]
+
+    # --- Кэш текстов песен ------------------------------------------------------
+
+    def cached_lyrics(self, track: Track) -> tuple[bool, str | None]:
+        """(есть ли запись в кэше, данные). (True, None) — недавно искали и не нашли:
+        снова в сеть не идём. Старое «не нашли» считаем промахом."""
+        row = self._db.execute(
+            "SELECT data, fetched_at FROM lyrics WHERE source = ? AND id = ?", (track.source, track.id)
+        ).fetchone()
+        if row is None:
+            return False, None
+        data, fetched_at = row
+        if data is None and time.time() - fetched_at > LYRICS_NOT_FOUND_TTL:
+            return False, None
+        return True, data
+
+    def save_lyrics(self, track: Track, data: str | None) -> None:
+        with self._db:
+            self._db.execute(
+                """INSERT INTO lyrics VALUES (?, ?, ?, ?)
+                   ON CONFLICT (source, id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at""",
+                (track.source, track.id, data, time.time()),
+            )
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from ytmusicapi import YTMusic
 from yt_dlp import YoutubeDL
 
+from ..lyrics import LyricLine, Lyrics, plain_lines
 from .base import RemotePlaylist, Source, Stream, Track
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
@@ -202,6 +203,21 @@ class YouTubeMusicSource(Source):
         finally:
             with self._lock:
                 del self._inflight[track.id]
+
+    def get_lyrics(self, track: Track) -> Lyrics | None:
+        # Два шага, как на сайте: «следующие треки» для этого id содержат
+        # ссылку (browseId) на вкладку «Текст», по ней — сам текст.
+        browse_id = self._yt.get_watch_playlist(track.id, limit=1).get("lyrics")
+        if not browse_id:
+            return None
+        data = self._yt.get_lyrics(browse_id, timestamps=True)
+        if not data or not data.get("lyrics"):
+            return None
+        source = (data.get("source") or "").removeprefix("Source:").strip()
+        if data.get("hasTimestamps"):
+            lines = [LyricLine(line.start_time / 1000, line.text) for line in data["lyrics"]]
+            return Lyrics(lines, True, source)
+        return Lyrics(plain_lines(data["lyrics"]), False, source)
 
     def forget(self, track: Track) -> None:
         with self._lock:

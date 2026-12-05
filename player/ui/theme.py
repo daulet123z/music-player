@@ -100,6 +100,17 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #QueueTitle {{ font-size: 15px; font-weight: 600; }}
 #QueuePanel QToolButton {{ color: {TEXT_2}; border: none; padding: 4px 8px; border-radius: 6px; }}
 #QueuePanel QToolButton:hover {{ background: {HOVER}; color: {TEXT}; }}
+/* Вкладки «Очередь / Текст»: как на сайте — белые с подчёркиванием, когда выбраны. */
+#PanelTab {{
+    background: transparent; color: {TEXT_2}; border: none; border-bottom: 2px solid transparent;
+    padding: 6px 4px; margin-right: 14px; font-size: 14px; font-weight: 600;
+}}
+#PanelTab:hover {{ color: {TEXT}; }}
+#PanelTab:checked {{ color: {TEXT}; border-bottom-color: {TEXT}; }}
+
+#LyricsView {{ background: transparent; border: none; outline: 0; }}
+#LyricsView::item {{ padding: 7px 14px; border: none; }}
+#LyricsView::item:hover {{ background: transparent; }}
 
 /* --- Общие мелочи ------------------------------------------------------ */
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}

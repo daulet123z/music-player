@@ -8,6 +8,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # только для подсказок типов: lyrics сам импортирует sources
+    from ..lyrics import Lyrics
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,11 @@ class Source(ABC):
         """Забыть закэшированный поток трека (если источник кэширует): он
         оказался нерабочим, следующий resolve должен получить свежий.
         По умолчанию кэша нет — и забывать нечего."""
+
+    def get_lyrics(self, track: Track) -> Lyrics | None:
+        """Текст песни от самого источника (если умеет). Сеть — только из фона.
+        По умолчанию нет: тогда текст ищется только во внешней базе (LRCLIB)."""
+        return None
 
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск. Не все источники умеют искать — по умолчанию нет."""
