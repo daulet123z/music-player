@@ -1,12 +1,29 @@
-"""Главное окно: слева вкладки (поиск, лайки, плейлисты), справа очередь, внизу плеер."""
+"""Главное окно в стиле YouTube Music.
+
+    ┌──────────┬────────────────────────────┬──────────────┐
+    │ Поиск    │                            │  Очередь     │
+    │ ♥ Понрав.│   страница (QStackedWidget)│              │
+    │ ПЛЕЙЛИСТЫ│   поиск / лайки / плейлист │              │
+    │  …       │                            │              │
+    ├──────────┴────────────────────────────┴──────────────┤
+    │ ━━━━━━━━━━━━━━━━━━━━ прогресс ━━━━━━━━━━━━━━━━━━━━━━━ │
+    │ ⏮ ▶ ⏭ 0:31/3:40   [обложка] Название ♥   🔊 ⇄ ↻ 📁 ☰ │
+    └──────────────────────────────────────────────────────┘
+
+Страницы лежат в QStackedWidget — это «стопка» виджетов, из которых виден
+один. Боковое меню просто переключает, какой из них сверху. Вкладки
+(QTabWidget, как было раньше) — то же самое, только с ярлычками сверху.
+"""
 from __future__ import annotations
 
+import random
 from typing import Callable
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QPoint, QSize, Qt
+from PySide6.QtGui import QAction, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -16,10 +33,10 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QPushButton,
     QSizePolicy,
     QSplitter,
-    QStyle,
-    QTabWidget,
+    QStackedWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -31,6 +48,8 @@ from ..queue import PlayQueue, Repeat
 from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
+from .collection import COVER, CollectionHeader
+from .icons import icon, liked_cover
 from .images import ImageLoader, scaled, sized
 from .slider import JumpSlider
 from .tasks import run_in_background
@@ -38,11 +57,24 @@ from .track_list import TrackList, fmt, placeholder
 
 SEEK_STEP = 10         # секунд на одно нажатие ← / →
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
-NOW_PLAYING_ICON = 72  # обложка в панели плеера
-TOGGLE_STYLE = (       # кнопки-переключатели: серые — выключено, цветные — включено
-    "QToolButton {{ font-size: 18px; color: gray; min-width: 28px; }}"
-    "QToolButton:checked {{ color: {color}; font-weight: bold; }}"
-)
+NOW_PLAYING_ICON = 48  # обложка в панели плеера
+
+# Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
+PAGE_SEARCH, PAGE_LIKED, PAGE_PLAYLIST = range(3)
+
+
+class ElidedLabel(QLabel):
+    """Метка, которая обрезает длинный текст «…», а не растягивает окно."""
+
+    def __init__(self, text: str = "", **kwargs) -> None:
+        super().__init__(text, **kwargs)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        p.drawText(self.rect(), int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
 
 
 class MainWindow(QMainWindow):
@@ -61,11 +93,16 @@ class MainWindow(QMainWindow):
         self._errors_in_row = 0           # защита от бесконечного пропуска битых треков
         self._prefetched: str | None = None
         self._resume_position: float | None = None  # где остановились в прошлый раз
-        self._playlist_id: int | None = None        # открытый плейлист во вкладке
+        self._playlist_id: int | None = None        # плейлист, открытый на странице
+        self._playlist_cover_url = ""
         self._closing = False
+        # Иконки рисуются кодом (icons.py) — создаём один раз.
+        self._icon_play = icon("play", 36)
+        self._icon_pause = icon("pause", 36)
 
         self.setWindowTitle("Music Player")
-        self.resize(1040, 640)
+        self.resize(1280, 780)
+        self.setMinimumSize(900, 560)
 
         self._build_ui()
         self._connect_engine()
@@ -77,23 +114,93 @@ class MainWindow(QMainWindow):
     # =========================================================================
 
     def _build_ui(self) -> None:
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_search_tab(), "Поиск")
-        self.tabs.addTab(self._build_liked_tab(), "♥ Понравившиеся")
-        self.tabs.addTab(self._build_playlists_tab(), "Плейлисты")
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._build_search_page())    # PAGE_SEARCH
+        self.pages.addWidget(self._build_liked_page())     # PAGE_LIKED
+        self.pages.addWidget(self._build_playlist_page())  # PAGE_PLAYLIST
 
+        self.queue_panel = self._build_queue_panel()
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.tabs)
-        splitter.addWidget(self._build_queue_panel())
-        splitter.setSizes([600, 440])
+        splitter.addWidget(self._build_sidebar())
+        splitter.addWidget(self.pages)
+        splitter.addWidget(self.queue_panel)
+        splitter.setSizes([230, 650, 400])
+        splitter.setStretchFactor(1, 1)       # при растяжении окна растёт страница
+        splitter.setHandleWidth(1)
+        splitter.setChildrenCollapsible(False)
 
         layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addWidget(splitter, stretch=1)
-        layout.addWidget(self._build_player_panel())
+        layout.addWidget(self._build_player_bar())
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
         self.statusBar()  # строка состояния внизу: «Ищу…», ошибки и т.п.
+
+    # --- Боковое меню -----------------------------------------------------------
+
+    def _build_sidebar(self) -> QWidget:
+        # Два списка: разделы (Поиск, Понравившиеся) и плейлисты. Выделена
+        # всегда одна строка из двух списков — это поддерживает _sync_nav.
+        self.nav_list = QListWidget(objectName="NavList")
+        for name, text in (("search", "Поиск"), ("heart", "Понравившиеся")):
+            self.nav_list.addItem(QListWidgetItem(icon(name, 20), text))
+        self.nav_list.setFixedHeight(2 * 44 + 6)
+        self.nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_list.currentRowChanged.connect(lambda row: row >= 0 and self._open_page(row))
+
+        caption = QLabel("ПЛЕЙЛИСТЫ", objectName="SidebarCaption")
+        self.playlists_list = QListWidget(objectName="PlaylistNav")
+        self.playlists_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.playlists_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.playlists_list.currentRowChanged.connect(self._on_playlist_selected)
+
+        new_btn = QPushButton("+   Новый плейлист", objectName="SidebarButton")
+        new_btn.clicked.connect(lambda: self.create_playlist())
+        import_btn = QPushButton("⇩   Импорт по ссылке", objectName="SidebarButton")
+        import_btn.setToolTip("Загрузить публичный плейлист YouTube Music по ссылке")
+        import_btn.clicked.connect(self.import_playlist)
+        for btn in (new_btn, import_btn):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        sidebar = QFrame(objectName="Sidebar")
+        layout = QVBoxLayout(sidebar)
+        layout.setContentsMargins(0, 10, 0, 10)
+        layout.setSpacing(2)
+        layout.addWidget(self.nav_list)
+        layout.addWidget(caption)
+        layout.addWidget(self.playlists_list, stretch=1)
+        for btn in (new_btn, import_btn):
+            row = QHBoxLayout()
+            row.setContentsMargins(6, 0, 6, 0)
+            row.addWidget(btn)
+            layout.addLayout(row)
+        return sidebar
+
+    def _open_page(self, page: int) -> None:
+        self.pages.setCurrentIndex(page)
+        self._sync_nav()
+
+    def _sync_nav(self) -> None:
+        """Подсветить в меню то, что сейчас открыто. Сигналы глушим: это
+        отражение состояния, а не действие пользователя."""
+        page = self.pages.currentIndex()
+        for lst in (self.nav_list, self.playlists_list):
+            lst.blockSignals(True)
+            lst.clearSelection()
+            lst.setCurrentRow(-1)
+        if page == PAGE_PLAYLIST:
+            for row in range(self.playlists_list.count()):
+                if self.playlists_list.item(row).data(Qt.ItemDataRole.UserRole) == self._playlist_id:
+                    self.playlists_list.setCurrentRow(row)
+        else:
+            self.nav_list.setCurrentRow(page)
+        for lst in (self.nav_list, self.playlists_list):
+            lst.blockSignals(False)
+
+    # --- Страницы -----------------------------------------------------------------
 
     def _new_track_list(self, actions: list[tuple[str, str | None, Callable]]) -> TrackList:
         """Список треков + его собственные действия (в начале меню по правому клику).
@@ -121,9 +228,9 @@ class MainWindow(QMainWindow):
             ("Добавить в конец очереди", "Ctrl+Return", lambda: self.queue_add(get_list().selected_tracks())),
         ]
 
-    def _build_search_tab(self) -> QWidget:
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("Поиск в YouTube Music…  (Enter)")
+    def _build_search_page(self) -> QWidget:
+        self.search_edit = QLineEdit(objectName="SearchEdit")
+        self.search_edit.setPlaceholderText("Поиск песен, исполнителей, видео…  (Enter)")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(self.search)
 
@@ -136,12 +243,13 @@ class MainWindow(QMainWindow):
         self.results_list.itemActivated.connect(
             lambda item: self.play_now([self.results_list.tracks()[self.results_list.row(item)]])
         )
-        return self._vbox(self.search_edit, self.results_list)
+        return self._page(self.search_edit, self.results_list)
 
-    def _build_liked_tab(self) -> QWidget:
-        self.liked_label = QLabel()
-        play_all = QToolButton(text="▶ Играть всё", autoRaise=True)
-        play_all.clicked.connect(lambda: self.play_list(self.liked_list.tracks(), 0))
+    def _build_liked_page(self) -> QWidget:
+        self.liked_header = CollectionHeader()
+        self.liked_header.set_cover(liked_cover(COVER * 2))
+        self.liked_header.play_btn.clicked.connect(lambda: self.play_list(self.liked_list.tracks(), 0))
+        self.liked_header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.liked_list.tracks()))
 
         self.liked_list = self._new_track_list(
             [("Играть", None, lambda: self.play_list(self.liked_list.tracks(), self.liked_list.currentRow()))]
@@ -152,35 +260,19 @@ class MainWindow(QMainWindow):
         self.liked_list.itemActivated.connect(
             lambda item: self.play_list(self.liked_list.tracks(), self.liked_list.row(item))
         )
-        return self._vbox(self._hbox(self.liked_label, None, play_all), self.liked_list)
+        return self._page(self.liked_header, self.liked_list, margins=False)
 
-    def _build_playlists_tab(self) -> QWidget:
-        # Слева — список плейлистов, справа — треки выбранного.
-        self.playlists_list = QListWidget()
-        self.playlists_list.currentRowChanged.connect(self._on_playlist_selected)
-        new_btn = QToolButton(text="+ Новый", autoRaise=True)
-        new_btn.clicked.connect(self.create_playlist)
-        import_btn = QToolButton(text="⇩ Импорт по ссылке", autoRaise=True)
-        import_btn.setToolTip("Загрузить публичный плейлист YouTube Music по ссылке")
-        import_btn.clicked.connect(self.import_playlist)
-        left = self._vbox(self.playlists_list, self._hbox(new_btn, import_btn, None))
-
-        self.playlist_title = QLabel()
-        self.playlist_title.setStyleSheet("font-weight: 600;")
-        # Ignored: ширину метки задаёт раскладка, а не длина текста. Иначе
-        # длинное название (у импортированных бывает на полэкрана) вытолкнет
-        # кнопки за край окна. Полное название — во всплывающей подсказке.
-        self.playlist_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        play_all = QToolButton(text="▶ Играть всё", autoRaise=True)
-        play_all.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
-        rename_btn = QToolButton(text="Переименовать", autoRaise=True)
-        rename_btn.clicked.connect(self.rename_playlist)
-        delete_btn = QToolButton(text="Удалить", autoRaise=True)
-        delete_btn.clicked.connect(self.delete_playlist)
-        self.refresh_playlist_btn = QToolButton(text="⟳ Обновить", autoRaise=True)
-        self.refresh_playlist_btn.setToolTip("Загрузить свежую версию плейлиста из YouTube Music")
+    def _build_playlist_page(self) -> QWidget:
+        header = self.playlist_header = CollectionHeader()
+        header.play_btn.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
+        header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.playlist_tracks.tracks()))
+        self.refresh_playlist_btn = header.add_button("⟳  Обновить", "Загрузить свежую версию из YouTube Music")
         self.refresh_playlist_btn.clicked.connect(self.refresh_playlist)
-        self._playlist_buttons = (play_all, rename_btn, delete_btn)
+        rename_btn = header.add_button("Переименовать")
+        rename_btn.clicked.connect(self.rename_playlist)
+        delete_btn = header.add_button("Удалить")
+        delete_btn.clicked.connect(self.delete_playlist)
+        self.playlist_title = header.title  # имя для тестов и старого кода
 
         self.playlist_tracks = self._new_track_list(
             [("Играть", None,
@@ -191,31 +283,24 @@ class MainWindow(QMainWindow):
         self.playlist_tracks.itemActivated.connect(
             lambda item: self.play_list(self.playlist_tracks.tracks(), self.playlist_tracks.row(item))
         )
-        right = self._vbox(
-            self._hbox(self.playlist_title, None, play_all, self.refresh_playlist_btn, rename_btn, delete_btn),
-            self.playlist_tracks,
-        )
+        return self._page(header, self.playlist_tracks, margins=False)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(left)
-        splitter.addWidget(right)
-        splitter.setSizes([170, 430])
-        return splitter
+    @staticmethod
+    def _page(top: QWidget, body: QWidget, margins: bool = True) -> QWidget:
+        """Страница: сверху поле поиска или шапка плейлиста, под ней список.
+        margins=False — у шапки свои отступы."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 16, 8, 0) if margins else layout.setContentsMargins(8, 0, 8, 0)
+        layout.setSpacing(12)
+        layout.addWidget(top)
+        layout.addWidget(body, stretch=1)
+        return page
 
     def _build_queue_panel(self) -> QWidget:
-        self.queue_label = QLabel()
-        self.queue_label.setStyleSheet("font-weight: 600;")
-
-        # Текстовые кнопки-переключатели: стандартных иконок shuffle/repeat в Qt нет.
-        # Не эмодзи: на Windows они цветные, и не видно, включён режим или нет.
-        self.shuffle_btn = QToolButton(text="⇄", checkable=True, autoRaise=True)
-        self.shuffle_btn.setToolTip("Перемешать (Ctrl+S)")
-        self.shuffle_btn.toggled.connect(self.set_shuffle)
-        self.repeat_btn = QToolButton(text="↻", checkable=True, autoRaise=True)
-        self.repeat_btn.clicked.connect(self.cycle_repeat)
-        for btn in (self.shuffle_btn, self.repeat_btn):
-            btn.setStyleSheet(TOGGLE_STYLE.format(color="#0a64d6"))
-        clear_btn = QToolButton(text="Очистить", autoRaise=True)
+        self.queue_label = QLabel(objectName="QueueTitle")
+        clear_btn = QToolButton(text="Очистить")
+        clear_btn.setToolTip("Убрать всё из очереди (текущий трек доиграет)")
         clear_btn.clicked.connect(self.queue_clear)
 
         self.queue_list = self._new_track_list([
@@ -223,114 +308,130 @@ class MainWindow(QMainWindow):
             ("Удалить из очереди", "Delete", self.queue_remove_selected),
         ])
         self.queue_list.itemActivated.connect(lambda item: self.play_from_queue(self.queue_list.row(item)))
-        header = self._hbox(self.queue_label, None, self.shuffle_btn, self.repeat_btn, clear_btn)
-        return self._vbox(header, self.queue_list)
 
-    def _build_player_panel(self) -> QWidget:
-        icon = self.style().standardIcon  # системные иконки, без своих картинок
-        SP = QStyle.StandardPixmap
+        panel = QFrame(objectName="QueuePanel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 14, 4, 0)
+        header = QHBoxLayout()
+        header.setContentsMargins(8, 0, 8, 0)
+        header.addWidget(self.queue_label)
+        header.addStretch()
+        header.addWidget(clear_btn)
+        layout.addLayout(header)
+        layout.addWidget(self.queue_list, stretch=1)
+        return panel
 
-        self.title_label = QLabel("Ничего не играет")
-        self.title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
-        self.artist_label = QLabel("")
-        self.artist_label.setStyleSheet("color: gray;")
+    # --- Панель плеера ------------------------------------------------------------
+
+    def _build_player_bar(self) -> QWidget:
+        # Прогресс — тонкая полоса во всю ширину над панелью, как на сайте.
+        # Работает в миллисекундах: QSlider умеет только int, секунды — слишком грубо.
+        self.position_slider = JumpSlider(Qt.Orientation.Horizontal)  # клик = прыжок в точку
+        self.position_slider.setObjectName("Progress")
+        self.position_slider.setEnabled(False)
+        self.position_slider.setFixedHeight(14)
+        self.position_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        # Слева: кнопки и время.
+        self.prev_btn = self._tool_button(icon("prev"), "Предыдущий (Ctrl+←)")
+        self.play_btn = self._tool_button(self._icon_play, "Play / Pause (пробел)", size=36)
+        self.next_btn = self._tool_button(icon("next"), "Следующий (Ctrl+→)")
+        self.time_label = QLabel("00:00", objectName="TimeLabel")
+        self.duration_label = QLabel("00:00", objectName="TimeLabel")
+        left = self._row(self.prev_btn, self.play_btn, self.next_btn, 12, self.time_label,
+                         QLabel("/", objectName="TimeLabel"), self.duration_label)
+
+        # Посередине: обложка, название, исполнитель, ♥.
         self.cover_label = QLabel()
         self.cover_label.setFixedSize(NOW_PLAYING_ICON, NOW_PLAYING_ICON)
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
-        self.like_btn = QToolButton(text="♡", checkable=True, autoRaise=True)
-        self.like_btn.setStyleSheet(TOGGLE_STYLE.format(color="#e0245e"))
-        self.like_btn.setToolTip("Нравится (Ctrl+L)")
-        self.like_btn.clicked.connect(self.toggle_like_current)
-
-        # Ползунок позиции работает в миллисекундах: QSlider умеет только int,
-        # а секунды дали бы слишком грубый шаг.
-        self.position_slider = JumpSlider(Qt.Orientation.Horizontal)  # клик = прыжок в точку
-        self.position_slider.setEnabled(False)
-        self.time_label = QLabel("00:00")
-        self.duration_label = QLabel("00:00")
-
-        self.open_btn = self._tool_button(icon(SP.SP_DirOpenIcon), "Открыть файл с диска (Ctrl+O)")
-        self.prev_btn = self._tool_button(icon(SP.SP_MediaSkipBackward), "Предыдущий (Ctrl+←)")
-        self.back_btn = self._tool_button(icon(SP.SP_MediaSeekBackward), f"Назад {SEEK_STEP} с (←)")
-        self.play_btn = self._tool_button(icon(SP.SP_MediaPlay), "Play / Pause (пробел)")
-        self.fwd_btn = self._tool_button(icon(SP.SP_MediaSeekForward), f"Вперёд {SEEK_STEP} с (→)")
-        self.next_btn = self._tool_button(icon(SP.SP_MediaSkipForward), "Следующий (Ctrl+→)")
-        self.play_btn.setIconSize(self.play_btn.iconSize() * 1.5)
-
-        self.volume_icon = QLabel()
-        self.volume_icon.setPixmap(icon(SP.SP_MediaVolume).pixmap(18, 18))
-        self.volume_slider = JumpSlider(Qt.Orientation.Horizontal)
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setFixedWidth(110)
-        self.volume_slider.setToolTip("Громкость (Ctrl+↑ / Ctrl+↓)")
-
-        # Обложка слева, справа от неё — название и исполнитель, потом ♥.
+        self.title_label = ElidedLabel("Ничего не играет", objectName="NowTitle")
+        self.artist_label = ElidedLabel("", objectName="NowArtist")
         titles = QVBoxLayout()
+        titles.setSpacing(0)
         titles.addStretch()
         titles.addWidget(self.title_label)
         titles.addWidget(self.artist_label)
         titles.addStretch()
-        now_playing_row = QHBoxLayout()
-        now_playing_row.addWidget(self.cover_label)
-        now_playing_row.addLayout(titles)
-        now_playing_row.addWidget(self.like_btn)
-        now_playing_row.addStretch()
+        self.like_btn = QToolButton(text="♡", checkable=True, objectName="LikeButton")
+        self.like_btn.setToolTip("Нравится (Ctrl+L)")
+        self.like_btn.clicked.connect(self.toggle_like_current)
+        center = QHBoxLayout()
+        center.setSpacing(12)
+        center.addWidget(self.cover_label)
+        center.addLayout(titles, stretch=1)
+        center.addWidget(self.like_btn)
 
-        position_row = self._hbox(self.time_label, self.position_slider, self.duration_label, stretch_index=1)
-        controls_row = self._hbox(
-            self.open_btn, self.prev_btn, self.back_btn, self.play_btn, self.fwd_btn, self.next_btn,
-            None, self.volume_icon, self.volume_slider,
-        )
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
+        # Справа: громкость, режимы очереди, файл, показать/скрыть очередь.
+        self.volume_icon = QLabel()
+        self.volume_icon.setPixmap(icon("volume", 22).pixmap(22, 22))
+        self.volume_slider = JumpSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setObjectName("Volume")
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(100)
+        self.volume_slider.setToolTip("Громкость (Ctrl+↑ / Ctrl+↓)")
+        # Текстовые переключатели: не эмодзи — на Windows они цветные,
+        # и не видно, включён режим или нет. Цвета — в теме (#Toggle).
+        self.shuffle_btn = QToolButton(text="⇄", checkable=True, objectName="Toggle")
+        self.shuffle_btn.setToolTip("Перемешать (Ctrl+S)")
+        self.shuffle_btn.toggled.connect(self.set_shuffle)
+        self.repeat_btn = QToolButton(text="↻", checkable=True, objectName="Toggle")
+        self.repeat_btn.clicked.connect(self.cycle_repeat)
+        self.open_btn = self._tool_button(icon("folder", 22, "#aaaaaa"), "Открыть файл с диска (Ctrl+O)", size=22)
+        self.queue_btn = self._tool_button(icon("queue", 22, "#aaaaaa"), "Показать/скрыть очередь (Ctrl+Q)", size=22)
+        self.queue_btn.clicked.connect(self.toggle_queue_panel)
+        right = self._row(self.volume_icon, self.volume_slider, 12, self.shuffle_btn, self.repeat_btn,
+                          self.open_btn, self.queue_btn)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(12, 2, 16, 8)
+        row.setSpacing(24)
+        row.addLayout(left)
+        row.addLayout(center, stretch=1)
+        row.addLayout(right)
+
+        bar = QFrame(objectName="PlayerBar")
+        layout = QVBoxLayout(bar)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(now_playing_row)
-        layout.addWidget(position_row)
-        layout.addWidget(controls_row)
+        layout.setSpacing(0)
+        layout.addWidget(self.position_slider)
+        layout.addLayout(row)
 
         self.open_btn.clicked.connect(self.open_file_dialog)
         self.prev_btn.clicked.connect(self.previous_track)
-        self.back_btn.clicked.connect(lambda: self.seek_relative(-SEEK_STEP))
         self.play_btn.clicked.connect(self.toggle_pause)
-        self.fwd_btn.clicked.connect(lambda: self.seek_relative(SEEK_STEP))
         self.next_btn.clicked.connect(self.next_track)
         self.volume_slider.valueChanged.connect(self._on_volume_slider)
         # Перематываем, только когда ползунок отпустили, а не на каждый пиксель
         # перетаскивания — иначе mpv завалит запросами seek.
         self.position_slider.sliderReleased.connect(self._on_position_released)
         self.position_slider.sliderMoved.connect(lambda ms: self.time_label.setText(fmt(ms / 1000)))
-        return panel
+        return bar
 
     # --- Мелкие помощники для раскладки ------------------------------------
 
     @staticmethod
-    def _vbox(*widgets: QWidget) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        for w in widgets:
-            layout.addWidget(w)
-        return panel
-
-    @staticmethod
-    def _hbox(*widgets: QWidget | None, stretch_index: int | None = None) -> QWidget:
-        """Ряд виджетов; None — растяжка (прижимает следующие вправо)."""
-        panel = QWidget()
-        layout = QHBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        for i, w in enumerate(widgets):
-            if w is None:
-                layout.addStretch()
+    def _row(*items: QWidget | int) -> QHBoxLayout:
+        """Ряд виджетов; число — отступ в пикселях."""
+        layout = QHBoxLayout()
+        layout.setSpacing(4)
+        for item in items:
+            if isinstance(item, int):
+                layout.addSpacing(item)
             else:
-                layout.addWidget(w, stretch=1 if i == stretch_index else 0)
-        return panel
+                layout.addWidget(item)
+        return layout
 
-    def _tool_button(self, icon, tooltip: str) -> QToolButton:
+    def _tool_button(self, btn_icon, tooltip: str, size: int = 24) -> QToolButton:
         btn = QToolButton()
-        btn.setIcon(icon)
+        btn.setIcon(btn_icon)
+        btn.setIconSize(QSize(size, size))
         btn.setToolTip(tooltip)
-        btn.setAutoRaise(True)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
         return btn
+
+    def toggle_queue_panel(self) -> None:
+        self.queue_panel.setVisible(not self.queue_panel.isVisible())
 
     def _add_shortcuts(self) -> None:
         # Громкость и переключение треков — с Ctrl: голые ↑/↓ нужны спискам
@@ -350,6 +451,7 @@ class MainWindow(QMainWindow):
             "Ctrl+L": self.toggle_like_current,
             "Ctrl+F": self.focus_search,
             "Ctrl+O": self.open_file_dialog,
+            "Ctrl+Q": self.toggle_queue_panel,
             # Мультимедийные клавиши клавиатуры (пока — когда окно в фокусе)
             "Media Play": self.toggle_pause,
             "Toggle Media Play/Pause": self.toggle_pause,
@@ -360,7 +462,7 @@ class MainWindow(QMainWindow):
             QShortcut(QKeySequence(key), self, activated=action)
 
     def focus_search(self) -> None:
-        self.tabs.setCurrentIndex(0)
+        self._open_page(PAGE_SEARCH)
         self.search_edit.setFocus()
         self.search_edit.selectAll()
 
@@ -456,8 +558,7 @@ class MainWindow(QMainWindow):
             self.play_track(track)
 
     def _update_play_icon(self, show_play: bool) -> None:
-        pixmap = QStyle.StandardPixmap.SP_MediaPlay if show_play else QStyle.StandardPixmap.SP_MediaPause
-        self.play_btn.setIcon(self.style().standardIcon(pixmap))
+        self.play_btn.setIcon(self._icon_play if show_play else self._icon_pause)
 
     # =========================================================================
     # Поиск
@@ -505,7 +606,7 @@ class MainWindow(QMainWindow):
     def _refresh_liked(self) -> None:
         tracks = self.library.liked_tracks()
         self.liked_list.set_tracks(tracks)
-        self.liked_label.setText(f"Понравившиеся: {len(tracks)}")
+        self.liked_header.set_info("Автоплейлист", "Понравившиеся", tracks)
         self._update_like_button()
 
     def _update_like_button(self) -> None:
@@ -522,6 +623,10 @@ class MainWindow(QMainWindow):
         if tracks:
             self.library.add_to_playlist(playlist_id, tracks)
         self._playlist_id = playlist_id
+        if not tracks:
+            # Создали кнопкой в меню — сразу открываем. Из меню трека — остаёмся,
+            # где были (например, в результатах поиска).
+            self.pages.setCurrentIndex(PAGE_PLAYLIST)
         self._refresh_playlists()
         self.statusBar().showMessage(f"Создан плейлист «{name.strip()}»", 3000)
 
@@ -564,37 +669,53 @@ class MainWindow(QMainWindow):
         self.playlists_list.clear()
         for pid, name, count in playlists:
             imported = self.library.playlist_remote(pid) is not None
-            item = QListWidgetItem(("☁ " if imported else "") + f"{name}  ({count})")
+            item = QListWidgetItem(("☁  " if imported else "") + name)
             item.setData(Qt.ItemDataRole.UserRole, pid)
+            hint = f"{name}\n{count} тр."
             if imported:
-                item.setToolTip("Импортирован из YouTube Music — можно обновить кнопкой «⟳ Обновить»")
+                hint += " • импортирован из YouTube Music"
+            item.setToolTip(hint)
             self.playlists_list.addItem(item)
-            if pid == self._playlist_id:
-                self.playlists_list.setCurrentItem(item)
         self.playlists_list.blockSignals(False)
+        if self._playlist_id is None and self.pages.currentIndex() == PAGE_PLAYLIST:
+            self.pages.setCurrentIndex(PAGE_LIKED)  # удалили последний плейлист
         self._show_playlist()
+        self._sync_nav()
 
     def _on_playlist_selected(self, row: int) -> None:
         item = self.playlists_list.item(row)
-        self._playlist_id = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if item is None:
+            return
+        self._playlist_id = item.data(Qt.ItemDataRole.UserRole)
         self._show_playlist()
+        self._open_page(PAGE_PLAYLIST)
 
     def _show_playlist(self) -> None:
         if self._playlist_id is None:
-            self.playlist_title.setText("Плейлистов пока нет — создайте кнопкой «+ Новый» "
-                                        "или через правый клик по треку")
+            self.playlist_header.set_info("Плейлист", "", [])
             self.playlist_tracks.set_tracks([])
-        else:
-            name = next(n for pid, n, _ in self.library.playlists() if pid == self._playlist_id)
-            self.playlist_title.setText(name)
-            self.playlist_title.setToolTip(name)
-            self.playlist_tracks.set_tracks(self.library.playlist_tracks(self._playlist_id))
-        for btn in self._playlist_buttons:
-            btn.setEnabled(self._playlist_id is not None)
+            return
+        name = next(n for pid, n, _ in self.library.playlists() if pid == self._playlist_id)
+        remote = self.library.playlist_remote(self._playlist_id)
+        tracks = self.library.playlist_tracks(self._playlist_id)
+        self.playlist_header.set_info("Плейлист • YouTube Music" if remote else "Плейлист", name, tracks)
+        self.playlist_tracks.set_tracks(tracks)
         # «Обновить» имеет смысл только для импортированных плейлистов.
-        self.refresh_playlist_btn.setVisible(
-            self._playlist_id is not None and self.library.playlist_remote(self._playlist_id) is not None
-        )
+        self.refresh_playlist_btn.setVisible(remote is not None)
+        self._show_playlist_cover(tracks)
+
+    def _show_playlist_cover(self, tracks: list[Track]) -> None:
+        """Обложка плейлиста = обложка первого трека с картинкой."""
+        url = next((sized(t.thumbnail, 544) for t in tracks if t.thumbnail), "")
+        if url == self._playlist_cover_url:
+            return  # та же картинка уже стоит (или грузится)
+        self._playlist_cover_url = url
+        self.playlist_header.set_cover(None)
+
+        def apply(pixmap: QPixmap) -> None:
+            if self._playlist_cover_url == url:  # пока грузилось, могли открыть другой
+                self.playlist_header.set_cover(pixmap)
+        self.images.load(url, apply)
 
     # --- Импорт плейлиста по ссылке -----------------------------------------
 
@@ -631,8 +752,8 @@ class MainWindow(QMainWindow):
             verb = "Обновлён"
         self.library.replace_playlist_tracks(playlist_id, remote.tracks)
         self._playlist_id = playlist_id
+        self.pages.setCurrentIndex(PAGE_PLAYLIST)
         self._refresh_playlists()
-        self.tabs.setCurrentIndex(2)
         message = f"{verb} плейлист «{remote.title}»: {len(remote.tracks)} тр."
         if remote.skipped:
             message += f" (пропущено недоступных: {remote.skipped})"
@@ -653,6 +774,13 @@ class MainWindow(QMainWindow):
         """Заменить очередь списком (лайки, плейлист) и играть с start_row."""
         if tracks and 0 <= start_row < len(tracks):
             self.play_track(self.queue.replace(tracks, start_row))
+
+    def play_shuffled(self, tracks: list[Track]) -> None:
+        """Кнопка «Перемешать» у плейлиста: включить shuffle и начать со случайного."""
+        if not tracks:
+            return
+        self.shuffle_btn.setChecked(True)  # -> set_shuffle(True); если уже включён — ничего
+        self.play_list(tracks, random.randrange(len(tracks)))
 
     def queue_insert_next(self, tracks: list[Track]) -> None:
         if tracks:
@@ -695,7 +823,7 @@ class MainWindow(QMainWindow):
             self.queue_list.setCurrentRow(min(max(selected, 0), self.queue_list.count() - 1))
             self.queue_list.clearSelection()
 
-        self.queue_label.setText(f"Очередь ({len(self.queue)})")
+        self.queue_label.setText(f"Очередь • {len(self.queue)}" if len(self.queue) else "Очередь")
         self.shuffle_btn.blockSignals(True)
         self.shuffle_btn.setChecked(self.queue.shuffle)
         self.shuffle_btn.blockSignals(False)
@@ -749,11 +877,14 @@ class MainWindow(QMainWindow):
             position = self.engine.position or 0.0
         self.library.set_setting("position", round(position, 2))
         self.library.set_setting("volume", self.volume_slider.value())
+        self.library.set_setting("queue_visible", self.queue_panel.isVisible())
 
     def _restore_state(self) -> None:
         # Через ползунок, а не engine.volume: ползунок сразу покажет значение
         # и сам передаст его в mpv (valueChanged -> _on_volume_slider).
         self.volume_slider.setValue(self.library.get_setting("volume", 70))
+        # setHidden, а не setVisible(True): до показа окна «видимых» виджетов нет.
+        self.queue_panel.setHidden(not self.library.get_setting("queue_visible", True))
         state = self.library.get_setting("queue_state", {})
         self.queue.restore(
             self.library.load_queue(),

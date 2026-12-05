@@ -14,6 +14,7 @@ from player.library import Library
 from player.sources import LocalFileSource
 from player.sources.ytmusic import YouTubeMusicSource
 from player.ui.main_window import MainWindow
+from player.ui.theme import apply_dark_theme
 
 
 def main() -> None:
@@ -21,6 +22,7 @@ def main() -> None:
     # Имя приложения Qt использует для путей: кэш обложек ляжет в
     # %LOCALAPPDATA%\MusicPlayer\cache, а библиотека — в %APPDATA%\MusicPlayer.
     app.setApplicationName("MusicPlayer")
+    apply_dark_theme(app)
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
     library = Library(data_dir / "library.db")
 

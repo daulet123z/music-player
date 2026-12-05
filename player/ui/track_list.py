@@ -4,29 +4,49 @@
 хранить Track в строке, показывать обложку, отдавать выделенные треки.
 Так логика не копируется в четыре места, а окно занимается только тем,
 ЧТО делать с треками, а не тем, как их рисовать.
+
+Как рисуется строка — решает делегат (TrackDelegate). Стандартная строка
+QListWidget — это «иконка + одна строка текста». Чтобы было как в YouTube
+Music (название белым, под ним исполнитель серым, длительность справа),
+строку рисуем сами. Данные при этом остаются в элементе списка — делегат
+только читает их.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QListWidget,
+    QListWidgetItem,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+)
 
 from ..sources import Track
+from . import theme
 from .images import ImageLoader, sized
 
-LIST_ICON = 44  # размер обложки в списках, px
+LIST_ICON = 44   # размер обложки в списках, px
+ROW_HEIGHT = 60
 
 # У строки списка есть «слоты» для своих данных (roles).
 TRACK_ROLE = Qt.ItemDataRole.UserRole       # сам Track
 COVER_ROLE = Qt.ItemDataRole.UserRole + 1   # URL обложки: по нему находим строки, когда картинка докачалась
+MARK_ROLE = Qt.ItemDataRole.UserRole + 2    # True — этот трек сейчас играет
 
 
 def fmt(seconds: float) -> str:
     m, s = divmod(int(seconds), 60)
+    if m >= 60:
+        h, m = divmod(m, 60)
+        return f"{h}:{m:02d}:{s:02d}"
     return f"{m:02d}:{s:02d}"
 
 
 def track_text(track: Track) -> str:
+    """Текст строки одной строкой — для подсказок, поиска по списку и тестов."""
     text = track.title + (f" — {track.artist}" if track.artist else "")
     if track.kind == "video":
         text = "🎬 " + text  # видео: ремиксы, каверы, лайвы
@@ -35,12 +55,99 @@ def track_text(track: Track) -> str:
     return text
 
 
+def subtitle(track: Track) -> str:
+    """Вторая строка, как на сайте: «Видео • Исполнитель • Альбом»."""
+    parts = ["Видео"] if track.kind == "video" else []
+    parts += [p for p in (track.artist, track.album) if p]
+    return " • ".join(parts)
+
+
 def placeholder(px: int) -> QPixmap:
-    """Серый квадрат, пока обложка грузится (или если её нет) — чтобы текст
+    """Тёмный квадрат, пока обложка грузится (или если её нет) — чтобы текст
     в списке не прыгал, когда появится картинка."""
     pm = QPixmap(px, px)
-    pm.fill(QColor(220, 220, 220))
+    pm.fill(QColor("#2a2a2a"))
     return pm
+
+
+class TrackDelegate(QStyledItemDelegate):
+    PAD = 8
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(option.rect.width(), ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        track: Track | None = index.data(TRACK_ROLE)
+        if track is None:
+            return super().paint(painter, option, index)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Фон строки (наведение, выделение) рисует стиль — тогда работают
+        # правила TrackList::item:hover / :selected из темы.
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        widget = option.widget
+        style = widget.style() if widget else None
+        if style:
+            style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, opt, painter, widget)
+
+        rect = option.rect
+        cover = QRect(rect.left() + self.PAD, rect.top() + (rect.height() - LIST_ICON) // 2, LIST_ICON, LIST_ICON)
+        clip = QPainterPath()
+        clip.addRoundedRect(cover, 4, 4)
+        painter.setClipPath(clip)
+        icon: QIcon | None = index.data(Qt.ItemDataRole.DecorationRole)
+        if icon is not None:
+            icon.paint(painter, cover)
+        playing = bool(index.data(MARK_ROLE))
+        if playing:
+            # Играющий трек: затемнить обложку и нарисовать поверх ▶.
+            painter.fillRect(cover, QColor(0, 0, 0, 140))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.TEXT))
+            cx, cy = cover.center().x(), cover.center().y()
+            tri = QPainterPath()
+            tri.moveTo(cx - 6, cy - 8)
+            tri.lineTo(cx + 9, cy)
+            tri.lineTo(cx - 6, cy + 8)
+            tri.closeSubpath()
+            painter.drawPath(tri)
+        painter.setClipping(False)
+
+        # Справа — длительность.
+        font = QFont(option.font)
+        painter.setFont(font)
+        duration = fmt(track.duration) if track.duration else ""
+        dur_w = painter.fontMetrics().horizontalAdvance("00:00:00") if duration else 0
+        dur_rect = QRect(rect.right() - self.PAD - dur_w, rect.top(), dur_w, rect.height())
+        painter.setPen(QColor(theme.TEXT_2))
+        painter.drawText(dur_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, duration)
+
+        # Посередине — две строки текста, обрезанные «…», если не влезают.
+        left = cover.right() + 12
+        width = max(dur_rect.left() - 12 - left, 10)
+        half = rect.height() // 2
+        title_font = QFont(font)
+        title_font.setWeight(QFont.Weight.Bold if playing else QFont.Weight.DemiBold)
+        painter.setFont(title_font)
+        painter.setPen(QColor(theme.TEXT))
+        title = painter.fontMetrics().elidedText(track.title, Qt.TextElideMode.ElideRight, width)
+        second = subtitle(track)
+        if not second:
+            # Нет второй строки — название по центру строки, а не сверху.
+            painter.drawText(QRect(left, rect.top(), width, rect.height()),
+                             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+            painter.restore()
+            return
+        painter.drawText(QRect(left, rect.top(), width, half - 1),
+                         Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft, title)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.TEXT_2))
+        sub = painter.fontMetrics().elidedText(second, Qt.TextElideMode.ElideRight, width)
+        painter.drawText(QRect(left, rect.top() + half + 1, width, half),
+                         Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, sub)
+        painter.restore()
 
 
 class TrackList(QListWidget):
@@ -48,30 +155,28 @@ class TrackList(QListWidget):
         super().__init__()
         self._images = images
         self._placeholder = QIcon(placeholder(LIST_ICON))
-        self.setAlternatingRowColors(True)
+        self._delegate = TrackDelegate(self)  # держим ссылку: setItemDelegate не владеет им
+        self.setItemDelegate(self._delegate)
+        self.setUniformItemSizes(True)        # все строки одной высоты — Qt не меряет каждую
+        self.setMouseTracking(True)           # чтобы подсветка под мышью работала
         # Выделение нескольких строк через Ctrl/Shift — чтобы действовать пачкой.
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setIconSize(QSize(LIST_ICON, LIST_ICON))
         # Меню по правому клику строит окно (оно знает про плейлисты и лайки).
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
     def set_tracks(self, tracks: list[Track], marked_row: int | None = None, markers: bool = False) -> None:
-        """Заполнить список заново. markers=True — оставить место под «▶» у
-        текущего трека (marked_row), чтобы остальные строки не съезжали."""
+        """Заполнить список заново. marked_row — строка играющего трека (▶ на обложке).
+        markers оставлен для совместимости: метка теперь рисуется на обложке."""
         scroll = self.verticalScrollBar().value()
         self.clear()
         for row, track in enumerate(tracks):
-            text = track_text(track)
-            if markers:
-                text = ("▶  " if row == marked_row else "     ") + text
-            item = QListWidgetItem(text)
+            item = QListWidgetItem(track_text(track))
             item.setData(TRACK_ROLE, track)
+            item.setData(MARK_ROLE, row == marked_row)
             if track.album:
                 item.setToolTip(f"Альбом: {track.album}")
-            if row == marked_row:
-                font = item.font()
-                font.setBold(True)
-                item.setFont(font)
             self.addItem(item)
             self._set_cover(item, track)
         self.verticalScrollBar().setValue(scroll)  # чтобы список не прыгал наверх
