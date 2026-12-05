@@ -21,6 +21,7 @@ class EngineBridge(QObject):
     pause_changed = Signal(bool)
     volume_changed = Signal(float)
     idle_changed = Signal(bool)
+    track_ended = Signal(str)          # "eof" или "error"
 
     def __init__(self, engine: Engine) -> None:
         super().__init__()
@@ -32,3 +33,4 @@ class EngineBridge(QObject):
         engine.on_pause(lambda v: self.pause_changed.emit(bool(v)))
         engine.on_volume(lambda v: self.volume_changed.emit(v or 0.0))
         engine.on_idle(lambda v: self.idle_changed.emit(bool(v)))
+        engine.on_track_end(self.track_ended.emit)

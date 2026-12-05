@@ -89,6 +89,25 @@ class Engine:
         """True — ничего не играет (трек доиграл или ещё не открыт)."""
         self._observe("idle-active", callback)
 
+    def on_track_end(self, callback: Callable[[str], None]) -> None:
+        """Трек закончился сам: "eof" — доиграл, "error" — не смог играть.
+
+        Почему не idle: idle ничего не говорит о ПРИЧИНЕ. А нам важно отличить
+        «доиграл» (пора следующий) от «трек заменили новым» (ничего не делать).
+        mpv сообщает причину в событии end-file.
+        """
+        reasons = {
+            mpv.MpvEventEndFile.EOF: "eof",
+            mpv.MpvEventEndFile.ERROR: "error",
+            # RESTARTED / ABORTED (заменили трек, stop) / QUIT — не наш случай
+        }
+
+        @self._mpv.event_callback("end-file")
+        def handler(event) -> None:
+            reason = reasons.get(event.data.reason)
+            if reason:
+                callback(reason)
+
     def _observe(self, prop: str, callback: Callable) -> None:
         # python-mpv передаёт (имя_свойства, значение); имя нам не нужно.
         self._mpv.observe_property(prop, lambda _name, value: callback(value))

@@ -11,7 +11,7 @@ from __future__ import annotations
 import locale
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
@@ -39,6 +39,7 @@ class YouTubeMusicSource(Source):
         # Кэш ссылок: videoId -> (Stream, когда протухнет). Повторное
         # воспроизведение того же трека не ждёт yt-dlp ещё 5 секунд.
         self._cache: dict[str, tuple[Stream, float]] = {}
+        self._inflight: dict[str, Future] = {}  # videoId -> «результат, который ещё грузится»
         self._lock = threading.Lock()  # resolve может идти из нескольких потоков
 
     def search(self, query: str, limit: int = 20) -> list[Track]:
@@ -90,16 +91,38 @@ class YouTubeMusicSource(Source):
             cached = self._cache.get(track.id)
             if cached and cached[1] > time.time() + 60:  # минута запаса
                 return cached[0]
+            # Тот же трек уже грузится в другом потоке (обычно — предзагрузка
+            # следующего, а пользователь как раз нажал «следующий»)? Не запускаем
+            # второй yt-dlp, а ждём результат первого.
+            future = self._inflight.get(track.id)
+            owner = future is None
+            if owner:
+                future = self._inflight[track.id] = Future()
 
+        if not owner:
+            return future.result()
+
+        try:
+            stream, expires = self._fetch(track.id)
+        except Exception as err:
+            future.set_exception(err)
+            raise
+        else:
+            future.set_result(stream)
+            with self._lock:
+                self._cache[track.id] = (stream, expires)
+            return stream
+        finally:
+            with self._lock:
+                del self._inflight[track.id]
+
+    def _fetch(self, video_id: str) -> tuple[Stream, float]:
         opts = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True}
         with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(WATCH_URL.format(track.id), download=False)
-
+            info = ydl.extract_info(WATCH_URL.format(video_id), download=False)
         # Без этих заголовков (User-Agent и т.п.) сервер может ответить 403.
         stream = Stream(uri=info["url"], headers=dict(info.get("http_headers") or {}))
-        with self._lock:
-            self._cache[track.id] = (stream, self._expires_at(info["url"]))
-        return stream
+        return stream, self._expires_at(info["url"])
 
     @staticmethod
     def _expires_at(url: str) -> float:

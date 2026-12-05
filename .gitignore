@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 libs/*.dll
 libs/*.exe
+.pytest_cache/
