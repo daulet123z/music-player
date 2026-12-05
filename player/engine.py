@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import Callable
 
 from .sources import Track
 
@@ -57,6 +58,41 @@ class Engine:
     @property
     def finished(self) -> bool:
         return self._mpv.idle_active  # mpv ничего не играет
+
+    @property
+    def paused(self) -> bool:
+        return self._mpv.pause
+
+    def seek_to(self, seconds: float) -> None:
+        """Абсолютная перемотка: на указанную секунду от начала."""
+        self._mpv.seek(seconds, reference="absolute")
+
+    # --- Подписки на события -------------------------------------------------
+    # mpv сообщает об изменениях сам (вместо того чтобы мы спрашивали его
+    # каждые N мс). ВАЖНО: callback вызывается из ВНУТРЕННЕГО потока mpv,
+    # а не из главного. Поэтому в GUI их нельзя напрямую трогать виджеты —
+    # см. player/ui/bridge.py.
+    # Callback = функция одного аргумента (новое значение).
+
+    def on_position(self, callback: Callable[[float | None], None]) -> None:
+        self._observe("time-pos", callback)
+
+    def on_duration(self, callback: Callable[[float | None], None]) -> None:
+        self._observe("duration", callback)
+
+    def on_pause(self, callback: Callable[[bool], None]) -> None:
+        self._observe("pause", callback)
+
+    def on_volume(self, callback: Callable[[float], None]) -> None:
+        self._observe("volume", callback)
+
+    def on_idle(self, callback: Callable[[bool], None]) -> None:
+        """True — ничего не играет (трек доиграл или ещё не открыт)."""
+        self._observe("idle-active", callback)
+
+    def _observe(self, prop: str, callback: Callable) -> None:
+        # python-mpv передаёт (имя_свойства, значение); имя нам не нужно.
+        self._mpv.observe_property(prop, lambda _name, value: callback(value))
 
     def wait_until_loaded(self, timeout: float = 5.0) -> None:
         self._mpv.wait_until_playing(timeout=timeout)
