@@ -83,6 +83,7 @@ class YouTubeMusicSource(Source):
                 album=(r.get("album") or {}).get("name", ""),
                 duration=r.get("duration_seconds"),
                 kind=r["resultType"],
+                thumbnail=max(r.get("thumbnails") or [{}], key=lambda t: t.get("width", 0)).get("url", ""),
             ))
         return tracks
 

@@ -1,8 +1,8 @@
 """Главное окно: поиск слева, очередь справа, управление внизу."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -25,10 +25,24 @@ from ..queue import PlayQueue, Repeat
 from ..sources import LocalFileSource, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
+from .images import ImageLoader, scaled, sized
 from .tasks import run_in_background
 
-SEEK_STEP = 10        # секунд на одно нажатие ← / →
-RESTART_AFTER = 3     # «предыдущий» позже 3 с от начала = перемотать текущий в начало
+SEEK_STEP = 10         # секунд на одно нажатие ← / →
+RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
+LIST_ICON = 44         # размер обложки в списках, px
+NOW_PLAYING_ICON = 72  # обложка в панели плеера
+# У элемента списка есть «слоты» для своих данных (roles). В UserRole лежит Track,
+# в следующем — URL обложки: по нему находим строки, когда картинка докачалась.
+COVER_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+def placeholder(px: int) -> QPixmap:
+    """Серый квадрат, пока обложка грузится (или если её нет) — чтобы текст
+    в списке не прыгал, когда появится картинка."""
+    pm = QPixmap(px, px)
+    pm.fill(QColor(220, 220, 220))
+    return pm
 
 
 def fmt(seconds: float) -> str:
@@ -51,6 +65,8 @@ class MainWindow(QMainWindow):
         self.engine = engine
         self.sources = sources            # имя источника -> Source
         self.queue = PlayQueue()
+        self.images = ImageLoader()
+        self._placeholder_list = placeholder(LIST_ICON)
         self.track: Track | None = None   # что играет (или грузится) сейчас
         # Номер последнего запроса на воспроизведение. Если пользователь успел
         # выбрать другой трек, пока грузился первый, ответ для первого устарел.
@@ -162,6 +178,9 @@ class MainWindow(QMainWindow):
         self.title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
         self.artist_label = QLabel("")
         self.artist_label.setStyleSheet("color: gray;")
+        self.cover_label = QLabel()
+        self.cover_label.setFixedSize(NOW_PLAYING_ICON, NOW_PLAYING_ICON)
+        self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
 
         # Ползунок позиции работает в миллисекундах: QSlider умеет только int,
         # а секунды дали бы слишком грубый шаг.
@@ -197,10 +216,19 @@ class MainWindow(QMainWindow):
         controls_row.addWidget(self.volume_icon)
         controls_row.addWidget(self.volume_slider)
 
+        # Обложка слева, справа от неё — название и исполнитель.
+        titles = QVBoxLayout()
+        titles.addStretch()
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.artist_label)
+        titles.addStretch()
+        now_playing_row = QHBoxLayout()
+        now_playing_row.addWidget(self.cover_label)
+        now_playing_row.addLayout(titles, stretch=1)
+
         layout = QVBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.title_label)
-        layout.addWidget(self.artist_label)
+        layout.addLayout(now_playing_row)
         layout.addLayout(position_row)
         layout.addLayout(controls_row)
         panel = QWidget()
@@ -227,7 +255,44 @@ class MainWindow(QMainWindow):
         # Выделение нескольких строк через Ctrl/Shift — чтобы добавлять пачкой.
         lst.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         lst.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+        lst.setIconSize(QSize(LIST_ICON, LIST_ICON))
         return lst
+
+    # --- Обложки ---------------------------------------------------------------
+
+    def _set_cover(self, item: QListWidgetItem, track: Track) -> None:
+        """Поставить обложку строке списка: из кэша сразу или после загрузки."""
+        url = sized(track.thumbnail, 120)  # 120px хватает для 44px, в т.ч. на HiDPI
+        item.setData(COVER_ROLE, url)
+        cached = self.images.cached(url)
+        item.setIcon(QIcon(cached if cached else self._placeholder_list))
+        if url and not cached:
+            self.images.load(url, lambda pm, url=url: self._on_cover_loaded(url, pm))
+
+    def _on_cover_loaded(self, url: str, pixmap: QPixmap) -> None:
+        # Сам элемент в callback не держим: к моменту ответа список могли
+        # очистить (новый поиск), и элемент был бы уже удалён. Вместо этого
+        # ищем строки с этим URL среди тех, что есть СЕЙЧАС.
+        icon = QIcon(pixmap)
+        for lst in (self.results_list, self.queue_list):
+            for row in range(lst.count()):
+                item = lst.item(row)
+                if item.data(COVER_ROLE) == url:
+                    item.setIcon(icon)
+
+    def _show_now_playing_cover(self, track: Track) -> None:
+        self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
+        if not track.thumbnail:
+            return
+        url = sized(track.thumbnail, 544)  # крупнее — для чёткости на больших экранах
+
+        def apply(pixmap: QPixmap) -> None:
+            if self.track is track:  # пока грузилось, могли переключить трек
+                ratio = self.devicePixelRatioF()
+                pm = scaled(pixmap, round(NOW_PLAYING_ICON * ratio))
+                pm.setDevicePixelRatio(ratio)
+                self.cover_label.setPixmap(pm)
+        self.images.load(url, apply)
 
     def _add_actions(self, widget: QWidget, actions: list[tuple[str, str | None, callable]]) -> None:
         for text, shortcut, slot in actions:
@@ -361,6 +426,7 @@ class MainWindow(QMainWindow):
             if track.album:
                 item.setToolTip(f"Альбом: {track.album}")
             self.results_list.addItem(item)
+            self._set_cover(item, track)
         self.statusBar().showMessage(
             f"Найдено: {len(tracks)}. Двойной клик — играть, Ctrl+Enter или правый клик — в очередь.", 8000
         )
@@ -444,6 +510,7 @@ class MainWindow(QMainWindow):
                 font.setBold(True)
                 item.setFont(font)
             lst.addItem(item)
+            self._set_cover(item, entry.track)  # из кэша в памяти — мгновенно
         if lst.count():
             lst.setCurrentRow(min(max(selected, 0), lst.count() - 1))
             lst.clearSelection()
@@ -489,6 +556,7 @@ class MainWindow(QMainWindow):
 
         self.title_label.setText(track.title)
         self.artist_label.setText(track.artist)
+        self._show_now_playing_cover(track)
         self.setWindowTitle(f"{track.title} — Music Player")
         self.statusBar().showMessage("Загрузка…")
         self._refresh_queue()

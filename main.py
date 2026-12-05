@@ -15,6 +15,9 @@ from player.ui.main_window import MainWindow
 
 def main() -> None:
     app = QApplication(sys.argv)
+    # Имя приложения Qt использует для путей: кэш обложек ляжет в
+    # %LOCALAPPDATA%\MusicPlayer\cache, а не в безымянную общую папку.
+    app.setApplicationName("MusicPlayer")
     # Источники создаём ДО движка: YTMusic() меняет локаль процесса,
     # а Engine при создании возвращает нужную mpv.
     sources = {s.name: s for s in (LocalFileSource(), YouTubeMusicSource())}

@@ -26,6 +26,7 @@ class Track:
     album: str = ""
     duration: float | None = None  # секунды, если источник знает заранее
     kind: str = "song"             # "song" или "video" (загруженное видео: ремиксы, каверы...)
+    thumbnail: str = ""            # URL обложки (самой крупной из доступных), "" — нет
 
 
 @dataclass(frozen=True)

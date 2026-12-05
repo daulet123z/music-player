@@ -27,9 +27,19 @@ class _Task(QRunnable):
         try:
             result = self.fn()
         except Exception as err:  # любую ошибку показываем пользователю
-            self.signals.failed.emit(f"{type(err).__name__}: {err}")
+            self._emit(self.signals.failed, f"{type(err).__name__}: {err}")
         else:
-            self.signals.done.emit(result)
+            self._emit(self.signals.done, result)
+
+    @staticmethod
+    def _emit(signal, value) -> None:
+        try:
+            signal.emit(value)
+        except RuntimeError:
+            # Окно закрыли, пока задача работала (например, грузилась ссылка
+            # на следующий трек), и Qt уже удалил объект сигналов. Результат
+            # никому не нужен — просто выбрасываем.
+            pass
 
 
 # Объекты сигналов должны жить, пока результат не дойдёт до главного потока.
