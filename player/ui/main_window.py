@@ -1,4 +1,4 @@
-"""Главное окно плеера (этап 2): открыть файл, play/pause, позиция, громкость."""
+"""Главное окно плеера: поиск в YouTube Music, локальные файлы, управление."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
@@ -7,8 +7,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
-    QMessageBox,
     QSlider,
     QStyle,
     QToolButton,
@@ -17,9 +19,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..engine import Engine
-from ..sources import LocalFileSource, Track
+from ..sources import LocalFileSource, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
+from .tasks import run_in_background
 
 SEEK_STEP = 10  # секунд на одно нажатие ← / →
 
@@ -30,14 +33,18 @@ def fmt(seconds: float) -> str:
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, sources: dict[str, Source]) -> None:
         super().__init__()
         self.engine = engine
-        self.source = LocalFileSource()
-        self.track: Track | None = None
+        self.sources = sources            # имя источника -> Source
+        self.track: Track | None = None   # что играет (или грузится) сейчас
+        # Номер последнего запроса на воспроизведение. Если пользователь успел
+        # выбрать другой трек, пока грузился первый, ответ для первого устарел.
+        self._play_request = 0
+        self._closing = False
 
         self.setWindowTitle("Music Player")
-        self.resize(520, 150)
+        self.resize(600, 520)
 
         self._build_ui()
         self._connect_engine()
@@ -50,8 +57,18 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         icon = self.style().standardIcon  # системные иконки, без своих картинок
 
+        # Поиск
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Поиск в YouTube Music…  (Enter)")
+        self.search_edit.setClearButtonEnabled(True)
+        self.results_list = QListWidget()
+        self.results_list.setAlternatingRowColors(True)
+
+        # Сейчас играет
         self.title_label = QLabel("Ничего не играет")
         self.title_label.setStyleSheet("font-size: 15px; font-weight: 600;")
+        self.artist_label = QLabel("")
+        self.artist_label.setStyleSheet("color: gray;")
 
         # Ползунок позиции работает в миллисекундах: QSlider умеет только int,
         # а секунды дали бы слишком грубый шаг.
@@ -60,7 +77,7 @@ class MainWindow(QMainWindow):
         self.time_label = QLabel("00:00")
         self.duration_label = QLabel("00:00")
 
-        self.open_btn = self._tool_button(icon(QStyle.StandardPixmap.SP_DirOpenIcon), "Открыть файл (Ctrl+O)")
+        self.open_btn = self._tool_button(icon(QStyle.StandardPixmap.SP_DirOpenIcon), "Открыть файл с диска (Ctrl+O)")
         self.back_btn = self._tool_button(icon(QStyle.StandardPixmap.SP_MediaSeekBackward), f"Назад {SEEK_STEP} с (←)")
         self.play_btn = self._tool_button(icon(QStyle.StandardPixmap.SP_MediaPlay), "Play / Pause (пробел)")
         self.fwd_btn = self._tool_button(icon(QStyle.StandardPixmap.SP_MediaSeekForward), f"Вперёд {SEEK_STEP} с (→)")
@@ -86,15 +103,24 @@ class MainWindow(QMainWindow):
         controls_row.addWidget(self.volume_slider)
 
         layout = QVBoxLayout()
+        layout.addWidget(self.search_edit)
+        layout.addWidget(self.results_list, stretch=1)
         layout.addWidget(self.title_label)
+        layout.addWidget(self.artist_label)
         layout.addLayout(position_row)
         layout.addLayout(controls_row)
 
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
+        self.statusBar()  # строка состояния внизу: «Ищу…», ошибки и т.п.
 
-        # Действия пользователя -> движок
+        # Действия пользователя -> плеер
+        self.search_edit.returnPressed.connect(self.search)
+        # itemActivated = двойной клик ИЛИ Enter на выделенной строке
+        self.results_list.itemActivated.connect(
+            lambda item: self.play_track(item.data(Qt.ItemDataRole.UserRole))
+        )
         self.open_btn.clicked.connect(self.open_file_dialog)
         self.play_btn.clicked.connect(self.toggle_pause)
         self.back_btn.clicked.connect(lambda: self.seek_relative(-SEEK_STEP))
@@ -125,6 +151,7 @@ class MainWindow(QMainWindow):
         for key, action in shortcuts.items():
             QShortcut(QKeySequence(key), self, activated=action)
         QShortcut(QKeySequence.StandardKey.Open, self, activated=self.open_file_dialog)
+        QShortcut(QKeySequence.StandardKey.Find, self, activated=self.search_edit.setFocus)  # Ctrl+F
 
     # --- Движок -> интерфейс ----------------------------------------------
 
@@ -168,7 +195,70 @@ class MainWindow(QMainWindow):
         pixmap = QStyle.StandardPixmap.SP_MediaPlay if show_play else QStyle.StandardPixmap.SP_MediaPause
         self.play_btn.setIcon(self.style().standardIcon(pixmap))
 
-    # --- Действия -----------------------------------------------------------
+    # --- Поиск -------------------------------------------------------------
+
+    def search(self) -> None:
+        query = self.search_edit.text().strip()
+        if not query:
+            return
+        self.statusBar().showMessage(f"Ищу «{query}»…")
+        self.search_edit.setEnabled(False)  # не даём запустить второй поиск параллельно
+        source = self.sources["ytmusic"]
+        run_in_background(lambda: source.search(query), self._on_search_done, self._on_search_failed)
+
+    def _on_search_done(self, tracks: list[Track]) -> None:
+        self.search_edit.setEnabled(True)
+        self.results_list.clear()
+        for track in tracks:
+            text = track.title + (f" — {track.artist}" if track.artist else "")
+            if track.duration:
+                text += f"   [{fmt(track.duration)}]"
+            item = QListWidgetItem(text)
+            # Сам объект Track прячем в элемент списка — достанем при двойном клике.
+            item.setData(Qt.ItemDataRole.UserRole, track)
+            if track.album:
+                item.setToolTip(f"Альбом: {track.album}")
+            self.results_list.addItem(item)
+        self.statusBar().showMessage(f"Найдено: {len(tracks)}. Двойной клик или Enter — играть.", 5000)
+        if tracks:
+            self.results_list.setFocus()
+            self.results_list.setCurrentRow(0)
+
+    def _on_search_failed(self, error: str) -> None:
+        self.search_edit.setEnabled(True)
+        self.statusBar().showMessage(f"Ошибка поиска: {error}")
+
+    # --- Воспроизведение ----------------------------------------------------
+
+    def play_track(self, track: Track) -> None:
+        """Получить поток (в фоне — это может идти в сеть) и начать играть."""
+        self.track = track
+        self._play_request += 1
+        request = self._play_request
+
+        self.title_label.setText(track.title)
+        self.artist_label.setText(track.artist)
+        self.setWindowTitle(f"{track.title} — Music Player")
+        self.statusBar().showMessage("Загрузка…")
+
+        source = self.sources[track.source]
+        run_in_background(
+            lambda: source.resolve(track),
+            lambda stream: self._on_resolved(request, stream),
+            lambda error: self._on_resolve_failed(request, error),
+        )
+
+    def _on_resolved(self, request: int, stream: Stream) -> None:
+        if request != self._play_request or self._closing:
+            return  # пользователь уже выбрал другой трек (или закрыл окно)
+        self.engine.play(stream)
+        if self.engine.paused:
+            self.engine.toggle_pause()
+        self.statusBar().clearMessage()
+
+    def _on_resolve_failed(self, request: int, error: str) -> None:
+        if request == self._play_request:
+            self.statusBar().showMessage(f"Не удалось воспроизвести: {error}")
 
     def open_file_dialog(self) -> None:
         patterns = " ".join(f"*{ext}" for ext in sorted(AUDIO_EXTENSIONS))
@@ -177,23 +267,19 @@ class MainWindow(QMainWindow):
             self.open_path(path)
 
     def open_path(self, path: str) -> None:
+        local: LocalFileSource = self.sources["local"]
         try:
-            track = self.source.get_track(path)
+            track = local.get_track(path)
         except (FileNotFoundError, ValueError) as err:
-            QMessageBox.warning(self, "Не удалось открыть", str(err))
+            self.statusBar().showMessage(str(err))
             return
-        self.track = track
-        self.title_label.setText(track.title)
-        self.setWindowTitle(f"{track.title} — Music Player")
-        self.engine.play(track)
-        if self.engine.paused:
-            self.engine.toggle_pause()
+        self.play_track(track)
 
     def toggle_pause(self) -> None:
         if self.track is None:
-            self.open_file_dialog()
+            self.search_edit.setFocus()  # нечего играть — предлагаем поискать
         elif self.engine.finished:
-            self.engine.play(self.track)  # доиграл — начинаем заново
+            self.play_track(self.track)  # доиграл — начинаем заново
         else:
             self.engine.toggle_pause()
 
@@ -214,6 +300,8 @@ class MainWindow(QMainWindow):
         self.engine.volume = value
 
     def closeEvent(self, event) -> None:
-        # Сначала гасим mpv, чтобы его поток не слал сигналы в удалённое окно.
+        # Сначала гасим mpv, чтобы его поток не слал сигналы в удалённое окно,
+        # и помечаем окно закрытым — запоздалые фоновые ответы игнорируются.
+        self._closing = True
         self.engine.close()
         super().closeEvent(event)

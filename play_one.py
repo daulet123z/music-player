@@ -41,15 +41,16 @@ def main() -> None:
         print(__doc__)
         sys.exit(1)
 
+    source = LocalFileSource()
     try:
-        track = LocalFileSource().get_track(sys.argv[1])
+        track = source.get_track(sys.argv[1])
     except (FileNotFoundError, ValueError) as err:
         # Ожидаемая ошибка пользователя — коротко сообщаем, без traceback.
         print(err)
         sys.exit(1)
     engine = Engine()
     engine.volume = 70
-    engine.play(track)
+    engine.play(source.resolve(track))
     engine.wait_until_loaded()
     print(f"▶ {track.title}")
 

@@ -1,4 +1,7 @@
-from .base import Source, Track
+from .base import Source, Stream, Track
 from .local import LocalFileSource
 
-__all__ = ["Source", "Track", "LocalFileSource"]
+# YouTubeMusicSource не импортируем здесь: он тянет ytmusicapi и yt-dlp,
+# а консольному play_one.py они не нужны. Импорт: from player.sources.ytmusic import ...
+
+__all__ = ["Source", "Stream", "Track", "LocalFileSource"]

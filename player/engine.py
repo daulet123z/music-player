@@ -5,30 +5,29 @@
 """
 from __future__ import annotations
 
-import os
-import sys
-from pathlib import Path
+import locale
 from typing import Callable
 
-from .sources import Track
+import mpv  # libmpv-2.dll ищется в libs/ — путь настроен в player/__init__.py
 
-# libmpv-2.dll не ставится через pip — это нативная библиотека.
-# Кладём её в папку libs/ рядом с проектом и говорим Windows искать DLL там.
-LIBS_DIR = Path(__file__).resolve().parent.parent / "libs"
-if sys.platform == "win32" and LIBS_DIR.is_dir():
-    os.add_dll_directory(str(LIBS_DIR))
-    os.environ["PATH"] = str(LIBS_DIR) + os.pathsep + os.environ.get("PATH", "")
-
-import mpv  # noqa: E402  (импорт после настройки пути к DLL)
+from .sources import Stream
 
 
 class Engine:
     def __init__(self) -> None:
+        # libmpv отказывается работать, если числа в локали пишутся не через
+        # точку (LC_NUMERIC != "C"), а некоторые библиотеки её меняют.
+        locale.setlocale(locale.LC_NUMERIC, "C")
         # video=False: нам нужен только звук, окно видео mpv не откроет.
+        # ytdl=False: ссылки на YouTube получаем сами (см. sources/ytmusic.py),
+        # mpv их сам не разрешает — так быстрее и под нашим контролем.
         self._mpv = mpv.MPV(video=False, ytdl=False)
 
-    def play(self, track: Track) -> None:
-        self._mpv.play(track.uri)
+    def play(self, stream: Stream) -> None:
+        # Заголовки задаём перед каждым треком: у онлайн-потока они свои,
+        # у локального файла их нет (пустой список).
+        self._mpv.http_header_fields = [f"{k}: {v}" for k, v in stream.headers.items()]
+        self._mpv.play(stream.uri)
 
     def toggle_pause(self) -> bool:
         """Переключить паузу, вернуть новое состояние (True = на паузе)."""

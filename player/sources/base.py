@@ -1,29 +1,47 @@
 """Общий интерфейс источника музыки.
 
-Плеер не знает, откуда берутся треки (диск, YouTube, сервер...).
-Он работает только с Track и Source. Новый источник = новый класс-наследник Source,
-плеер при этом не меняется.
+Плеер не знает, откуда берутся треки (диск, YouTube Music, ...).
+Он работает только с Track, Stream и Source. Новый источник = новый
+класс-наследник Source, плеер при этом не меняется.
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
 class Track:
-    """Описание трека, понятное плееру.
+    """Описание трека — лёгкое и долговечное, его можно хранить в очереди.
 
-    uri — то, что можно отдать движку воспроизведения: путь к файлу или URL.
-    title — пока просто имя файла; на этапе 4 сюда придут теги.
+    source — имя источника ("local", "ytmusic"), чтобы знать, кого просить сыграть.
+    id     — идентификатор внутри источника: путь к файлу, videoId и т.п.
+    Ссылки на поток здесь НЕТ: у онлайн-источников она протухает через несколько
+    часов, поэтому её получают прямо перед игрой (Source.resolve).
     """
-    uri: str
+    source: str
+    id: str
     title: str
+    artist: str = ""
+    album: str = ""
+    duration: float | None = None  # секунды, если источник знает заранее
+
+
+@dataclass(frozen=True)
+class Stream:
+    """То, что можно отдать движку: адрес + HTTP-заголовки (для онлайн-потоков)."""
+    uri: str
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 class Source(ABC):
-    """Источник треков."""
+    name: str  # совпадает с Track.source
 
     @abstractmethod
-    def get_track(self, ref: str) -> Track:
-        """Превратить «ссылку» источника (путь, id и т.п.) в Track."""
+    def resolve(self, track: Track) -> Stream:
+        """Получить поток для трека. Может идти в сеть и занимать секунды —
+        поэтому в GUI вызывается только из фонового потока."""
+
+    def search(self, query: str, limit: int = 20) -> list[Track]:
+        """Поиск. Не все источники умеют искать — по умолчанию нет."""
+        raise NotImplementedError(f"Источник {self.name} не поддерживает поиск")

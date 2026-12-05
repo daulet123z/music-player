@@ -1,2 +1,5 @@
 python-mpv>=1.0
 PySide6-Essentials>=6.8
+ytmusicapi>=1.10
+# YouTube часто меняется — держите yt-dlp свежим: pip install -U "yt-dlp[default]"
+yt-dlp[default]>=2026.11
