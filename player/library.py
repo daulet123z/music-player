@@ -21,11 +21,13 @@ from typing import Any
 
 from .sources import Track
 
-# Версия схемы. Когда структура таблиц изменится, увеличим её и допишем
-# миграцию в _migrate — старая база пользователя обновится сама.
-SCHEMA_VERSION = 1
+# Структура базы меняется по шагам — миграциям. Номер последнего выполненного
+# шага хранится в самом файле базы (PRAGMA user_version). При запуске база
+# проходит все шаги, которых ещё не видела: новая — с 1-го, существующая
+# (созданная прошлой версией плеера) — только новые. Старые шаги НЕ меняем
+# никогда: по ним уже обновились чьи-то базы. Нужны изменения — новый шаг.
 
-SCHEMA = """
+SCHEMA_V1 = """
 CREATE TABLE tracks (
     source    TEXT NOT NULL,
     id        TEXT NOT NULL,
@@ -72,6 +74,18 @@ CREATE TABLE settings (
 );
 """
 
+# Шаг 2: плейлист может быть копией плейлиста из источника (импорт по ссылке).
+# Запоминаем оригинал, чтобы кнопкой «Обновить» подтягивать изменения.
+# ALTER TABLE ... ADD COLUMN не трогает существующие строки: у старых
+# плейлистов новые колонки просто будут NULL (= «свой, не импортированный»).
+SCHEMA_V2 = """
+ALTER TABLE playlists ADD COLUMN remote_source TEXT;
+ALTER TABLE playlists ADD COLUMN remote_id TEXT;
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2]  # шаг N = MIGRATIONS[N - 1]
+SCHEMA_VERSION = len(MIGRATIONS)
+
 _TRACK_COLUMNS = "t.source, t.id, t.title, t.artist, t.album, t.duration, t.kind, t.thumbnail"
 
 
@@ -91,15 +105,29 @@ class Library:
     def close(self) -> None:
         self._db.close()
 
-    def _migrate(self) -> None:
+    @property
+    def schema_version(self) -> int:
         # user_version — свободное число в заголовке файла SQLite. Храним в нём
-        # версию схемы: 0 — база только что создана и пуста.
-        version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            with self._db:
-                self._db.executescript(SCHEMA)
-                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        # if version == 1: ... — будущие миграции сюда
+        # номер последней миграции: 0 — база только что создана и пуста.
+        return self._db.execute("PRAGMA user_version").fetchone()[0]
+
+    def _migrate(self) -> None:
+        version = self.schema_version
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"База создана более новой версией плеера (схема {version}, а мы знаем до {SCHEMA_VERSION})"
+            )
+        for step in range(version + 1, SCHEMA_VERSION + 1):
+            # Каждый шаг — отдельная транзакция вместе с новым номером версии:
+            # если шаг упадёт, база останется на предыдущей версии целой.
+            # (executescript сам завершает открытую транзакцию, поэтому
+            # оборачиваем шаг в BEGIN/COMMIT внутри одного скрипта.)
+            try:
+                self._db.executescript(f"BEGIN; {MIGRATIONS[step - 1]} PRAGMA user_version = {step}; COMMIT;")
+            except sqlite3.Error:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
 
     def _save_track(self, track: Track) -> None:
         # Вставить или обновить: метаданные могли поменяться (новая обложка и т.п.).
@@ -144,10 +172,38 @@ class Library:
 
     # --- Плейлисты -------------------------------------------------------------
 
-    def create_playlist(self, name: str) -> int:
+    def create_playlist(self, name: str, remote: tuple[str, str] | None = None) -> int:
+        """remote=(source, id) — плейлист импортирован, это ссылка на оригинал."""
+        source, remote_id = remote or (None, None)
         with self._db:
-            cur = self._db.execute("INSERT INTO playlists (name, created_at) VALUES (?, ?)", (name, time.time()))
+            cur = self._db.execute(
+                "INSERT INTO playlists (name, created_at, remote_source, remote_id) VALUES (?, ?, ?, ?)",
+                (name, time.time(), source, remote_id),
+            )
         return cur.lastrowid
+
+    def playlist_remote(self, playlist_id: int) -> tuple[str, str] | None:
+        row = self._db.execute(
+            "SELECT remote_source, remote_id FROM playlists WHERE id = ?", (playlist_id,)
+        ).fetchone()
+        return (row[0], row[1]) if row and row[0] else None
+
+    def find_remote_playlist(self, source: str, remote_id: str) -> int | None:
+        """Уже импортировали этот плейлист? Тогда обновим его, а не создадим копию."""
+        row = self._db.execute(
+            "SELECT id FROM playlists WHERE remote_source = ? AND remote_id = ?", (source, remote_id)
+        ).fetchone()
+        return row[0] if row else None
+
+    def replace_playlist_tracks(self, playlist_id: int, tracks: list[Track]) -> None:
+        with self._db:
+            self._db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", (playlist_id,))
+            for position, track in enumerate(tracks):
+                self._save_track(track)
+                self._db.execute(
+                    "INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
+                    (playlist_id, position, track.source, track.id),
+                )
 
     def rename_playlist(self, playlist_id: int, name: str) -> None:
         with self._db:

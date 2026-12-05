@@ -17,9 +17,30 @@ from urllib.parse import parse_qs, urlparse
 from ytmusicapi import YTMusic
 from yt_dlp import YoutubeDL
 
-from .base import Source, Stream, Track
+from .base import RemotePlaylist, Source, Stream, Track
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
+
+
+def parse_playlist_id(text: str) -> str:
+    """Достать id плейлиста из того, что вставил пользователь.
+
+    Подходят: ссылка music.youtube.com/playlist?list=..., ссылка youtube.com
+    (в том числе watch?v=...&list=...), «голый» id. Префикс VL (так id выглядит
+    внутри YouTube Music) отрезаем — ytmusicapi добавит его сам.
+    """
+    text = text.strip()
+    if "://" in text or text.startswith(("music.youtube", "youtube", "www.", "youtu.be")):
+        url = urlparse(text if "://" in text else "https://" + text)
+        ids = parse_qs(url.query).get("list")
+        if not ids:
+            raise ValueError("В ссылке нет id плейлиста (параметра list=)")
+        text = ids[0]
+    if text.startswith("VL"):
+        text = text[2:]
+    if not text or not all(c.isalnum() or c in "-_" for c in text):
+        raise ValueError(f"Не похоже на id плейлиста: {text!r}")
+    return text
 
 
 def reset_numeric_locale() -> None:
@@ -68,6 +89,36 @@ class YouTubeMusicSource(Source):
             result.setdefault(t.id, t)
         return list(result.values())
 
+    def get_playlist(self, ref: str) -> RemotePlaylist:
+        playlist_id = parse_playlist_id(ref)
+        # limit=None — все треки. Для больших плейлистов ytmusicapi сам
+        # догружает их порциями по 100 (так же листает и сайт).
+        data = self._yt.get_playlist(playlist_id, limit=None)
+        tracks, skipped = [], 0
+        for item in data.get("tracks") or []:
+            # Удалённые и недоступные в регионе треки остаются в плейлисте
+            # «призраками» без videoId или с isAvailable=False — их не сыграть.
+            if not item.get("videoId") or item.get("isAvailable") is False:
+                skipped += 1
+                continue
+            tracks.append(Track(
+                source=self.name,
+                id=item["videoId"],
+                title=item.get("title") or "?",
+                artist=", ".join(a["name"] for a in item.get("artists") or []),
+                album=(item.get("album") or {}).get("name", ""),
+                duration=item.get("duration_seconds"),
+                # ATV (Audio Track Video) — песня с обложкой альбома;
+                # OMV — официальный клип, UGC — загруженное пользователем видео.
+                kind="song" if item.get("videoType") == "MUSIC_VIDEO_TYPE_ATV" else "video",
+                thumbnail=self._best_thumbnail(item),
+            ))
+        return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
+
+    @staticmethod
+    def _best_thumbnail(item: dict) -> str:
+        return max(item.get("thumbnails") or [{}], key=lambda t: t.get("width", 0)).get("url", "")
+
     def _to_tracks(self, results: list[dict]) -> list[Track]:
         tracks = []
         for r in results:
@@ -83,7 +134,7 @@ class YouTubeMusicSource(Source):
                 album=(r.get("album") or {}).get("name", ""),
                 duration=r.get("duration_seconds"),
                 kind=r["resultType"],
-                thumbnail=max(r.get("thumbnails") or [{}], key=lambda t: t.get("width", 0)).get("url", ""),
+                thumbnail=self._best_thumbnail(r),
             ))
         return tracks
 

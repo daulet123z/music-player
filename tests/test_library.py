@@ -79,6 +79,52 @@ def test_queue_and_settings(lib):
     assert lib.get_setting("state") == {"row": 2, "position": 81.5}
 
 
+def test_remote_playlists(lib):
+    pid = lib.create_playlist("Любимые песни", remote=("ytmusic", "PLabc"))
+    own = lib.create_playlist("Своё")
+    assert lib.playlist_remote(pid) == ("ytmusic", "PLabc")
+    assert lib.playlist_remote(own) is None
+    assert lib.find_remote_playlist("ytmusic", "PLabc") == pid
+    assert lib.find_remote_playlist("ytmusic", "other") is None
+
+    lib.add_to_playlist(pid, [t("a"), t("b")])
+    lib.replace_playlist_tracks(pid, [t("c"), t("a")])   # «Обновить» из YouTube
+    assert [x.id for x in lib.playlist_tracks(pid)] == ["c", "a"]
+
+
+def test_migration_from_v1_keeps_data(tmp_path):
+    """База от прошлой версии плеера (схема 1) обновляется и ничего не теряет."""
+    import sqlite3
+    from player.library import SCHEMA_V1, SCHEMA_VERSION
+
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA_V1)
+    db.execute("PRAGMA user_version = 1")
+    db.execute("INSERT INTO tracks (source, id, title) VALUES ('ytmusic', 'a', 'A')")
+    db.execute("INSERT INTO likes VALUES ('ytmusic', 'a', 1.0)")
+    db.execute("INSERT INTO playlists (name, created_at) VALUES ('Старый', 1.0)")
+    db.commit()
+    db.close()
+
+    lib = Library(path)
+    assert lib.schema_version == SCHEMA_VERSION
+    assert [x.id for x in lib.liked_tracks()] == ["a"]
+    [(pid, name, count)] = lib.playlists()
+    assert name == "Старый" and lib.playlist_remote(pid) is None
+    lib.close()
+
+
+def test_newer_database_is_refused(tmp_path):
+    import sqlite3
+    path = tmp_path / "future.db"
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA user_version = 999")
+    db.close()
+    with pytest.raises(RuntimeError):
+        Library(path)
+
+
 def test_persists_on_disk(tmp_path):
     path = tmp_path / "sub" / "library.db"   # папки ещё нет — создастся сама
     lib = Library(path)

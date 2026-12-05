@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QSizePolicy,
     QSplitter,
     QStyle,
     QTabWidget,
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
 from ..engine import Engine
 from ..library import Library
 from ..queue import PlayQueue, Repeat
-from ..sources import LocalFileSource, Source, Stream, Track
+from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
 from .images import ImageLoader, scaled, sized
@@ -159,16 +160,26 @@ class MainWindow(QMainWindow):
         self.playlists_list.currentRowChanged.connect(self._on_playlist_selected)
         new_btn = QToolButton(text="+ Новый", autoRaise=True)
         new_btn.clicked.connect(self.create_playlist)
-        left = self._vbox(self.playlists_list, self._hbox(new_btn, None))
+        import_btn = QToolButton(text="⇩ Импорт по ссылке", autoRaise=True)
+        import_btn.setToolTip("Загрузить публичный плейлист YouTube Music по ссылке")
+        import_btn.clicked.connect(self.import_playlist)
+        left = self._vbox(self.playlists_list, self._hbox(new_btn, import_btn, None))
 
         self.playlist_title = QLabel()
         self.playlist_title.setStyleSheet("font-weight: 600;")
+        # Ignored: ширину метки задаёт раскладка, а не длина текста. Иначе
+        # длинное название (у импортированных бывает на полэкрана) вытолкнет
+        # кнопки за край окна. Полное название — во всплывающей подсказке.
+        self.playlist_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         play_all = QToolButton(text="▶ Играть всё", autoRaise=True)
         play_all.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
         rename_btn = QToolButton(text="Переименовать", autoRaise=True)
         rename_btn.clicked.connect(self.rename_playlist)
         delete_btn = QToolButton(text="Удалить", autoRaise=True)
         delete_btn.clicked.connect(self.delete_playlist)
+        self.refresh_playlist_btn = QToolButton(text="⟳ Обновить", autoRaise=True)
+        self.refresh_playlist_btn.setToolTip("Загрузить свежую версию плейлиста из YouTube Music")
+        self.refresh_playlist_btn.clicked.connect(self.refresh_playlist)
         self._playlist_buttons = (play_all, rename_btn, delete_btn)
 
         self.playlist_tracks = self._new_track_list(
@@ -181,7 +192,8 @@ class MainWindow(QMainWindow):
             lambda item: self.play_list(self.playlist_tracks.tracks(), self.playlist_tracks.row(item))
         )
         right = self._vbox(
-            self._hbox(self.playlist_title, None, play_all, rename_btn, delete_btn), self.playlist_tracks
+            self._hbox(self.playlist_title, None, play_all, self.refresh_playlist_btn, rename_btn, delete_btn),
+            self.playlist_tracks,
         )
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -551,8 +563,11 @@ class MainWindow(QMainWindow):
         self.playlists_list.blockSignals(True)
         self.playlists_list.clear()
         for pid, name, count in playlists:
-            item = QListWidgetItem(f"{name}  ({count})")
+            imported = self.library.playlist_remote(pid) is not None
+            item = QListWidgetItem(("☁ " if imported else "") + f"{name}  ({count})")
             item.setData(Qt.ItemDataRole.UserRole, pid)
+            if imported:
+                item.setToolTip("Импортирован из YouTube Music — можно обновить кнопкой «⟳ Обновить»")
             self.playlists_list.addItem(item)
             if pid == self._playlist_id:
                 self.playlists_list.setCurrentItem(item)
@@ -572,9 +587,56 @@ class MainWindow(QMainWindow):
         else:
             name = next(n for pid, n, _ in self.library.playlists() if pid == self._playlist_id)
             self.playlist_title.setText(name)
+            self.playlist_title.setToolTip(name)
             self.playlist_tracks.set_tracks(self.library.playlist_tracks(self._playlist_id))
         for btn in self._playlist_buttons:
             btn.setEnabled(self._playlist_id is not None)
+        # «Обновить» имеет смысл только для импортированных плейлистов.
+        self.refresh_playlist_btn.setVisible(
+            self._playlist_id is not None and self.library.playlist_remote(self._playlist_id) is not None
+        )
+
+    # --- Импорт плейлиста по ссылке -----------------------------------------
+
+    def import_playlist(self) -> None:
+        text, ok = QInputDialog.getText(
+            self, "Импорт плейлиста",
+            "Ссылка на публичный плейлист YouTube Music\n(например, music.youtube.com/playlist?list=…):",
+        )
+        if ok and text.strip():
+            self._load_remote_playlist("ytmusic", text.strip())
+
+    def refresh_playlist(self) -> None:
+        remote = self._playlist_id is not None and self.library.playlist_remote(self._playlist_id)
+        if remote:
+            self._load_remote_playlist(*remote)
+
+    def _load_remote_playlist(self, source_name: str, ref: str) -> None:
+        self.statusBar().showMessage("Загружаю плейлист…")
+        source = self.sources[source_name]
+        run_in_background(
+            lambda: source.get_playlist(ref),
+            self._on_remote_playlist_loaded,
+            lambda error: self.statusBar().showMessage(f"Не удалось загрузить плейлист: {error}"),
+        )
+
+    def _on_remote_playlist_loaded(self, remote: RemotePlaylist) -> None:
+        # Если этот плейлист уже импортировали — обновляем его, а не плодим копии.
+        # Название при обновлении не трогаем: вдруг пользователь его переименовал.
+        playlist_id = self.library.find_remote_playlist(remote.source, remote.id)
+        if playlist_id is None:
+            playlist_id = self.library.create_playlist(remote.title, remote=(remote.source, remote.id))
+            verb = "Импортирован"
+        else:
+            verb = "Обновлён"
+        self.library.replace_playlist_tracks(playlist_id, remote.tracks)
+        self._playlist_id = playlist_id
+        self._refresh_playlists()
+        self.tabs.setCurrentIndex(2)
+        message = f"{verb} плейлист «{remote.title}»: {len(remote.tracks)} тр."
+        if remote.skipped:
+            message += f" (пропущено недоступных: {remote.skipped})"
+        self.statusBar().showMessage(message, 8000)
 
     # =========================================================================
     # Очередь

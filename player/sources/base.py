@@ -36,6 +36,16 @@ class Stream:
     headers: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class RemotePlaylist:
+    """Плейлист, загруженный из источника (например, с YouTube Music)."""
+    source: str
+    id: str
+    title: str
+    tracks: list[Track]
+    skipped: int = 0  # сколько треков пропущено (удалены, недоступны в регионе...)
+
+
 class Source(ABC):
     name: str  # совпадает с Track.source
 
@@ -47,3 +57,7 @@ class Source(ABC):
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск. Не все источники умеют искать — по умолчанию нет."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает поиск")
+
+    def get_playlist(self, ref: str) -> RemotePlaylist:
+        """Загрузить плейлист по ссылке или id. Медленно (сеть) — только из фона."""
+        raise NotImplementedError(f"Источник {self.name} не поддерживает плейлисты")
