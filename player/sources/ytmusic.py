@@ -11,6 +11,7 @@ from __future__ import annotations
 import locale
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
@@ -41,11 +42,38 @@ class YouTubeMusicSource(Source):
         self._lock = threading.Lock()  # resolve может идти из нескольких потоков
 
     def search(self, query: str, limit: int = 20) -> list[Track]:
-        results = self._yt.search(query, filter="songs", limit=limit)
+        """Поиск как на сайте YouTube Music, но только то, что можно сыграть.
+
+        Почему три запроса, а не один:
+        - без фильтра — порядок «как на сайте», главное — правильный «лучший
+          результат» (часто это видео: ремиксы, slowed, каверы); но песен и
+          видео там всего по 3–5 штук и почти без длительностей;
+        - "songs" и "videos" — добирают список и дают длительности.
+        Запросы идут параллельно, так что по времени это как один.
+        """
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            top, songs, videos = pool.map(
+                lambda f: self._yt.search(query, filter=f, limit=limit),
+                (None, "songs", "videos"),
+            )
+
+        # Из отфильтрованных выдач берём полные данные (длительность и т.п.).
+        detailed = {t.id: t for t in self._to_tracks(songs) + self._to_tracks(videos)}
+
+        result: dict[str, Track] = {}  # dict сохраняет порядок и убирает дубли
+        for t in self._to_tracks(top):
+            result[t.id] = detailed.get(t.id, t)
+        for t in detailed.values():
+            result.setdefault(t.id, t)
+        return list(result.values())
+
+    def _to_tracks(self, results: list[dict]) -> list[Track]:
         tracks = []
         for r in results:
-            if not r.get("videoId"):
-                continue  # изредка попадаются элементы без видео
+            # Оставляем только песни и видео: плейлисты, альбомы, исполнители
+            # и подкасты одним треком не сыграть.
+            if r.get("resultType") not in ("song", "video") or not r.get("videoId"):
+                continue
             tracks.append(Track(
                 source=self.name,
                 id=r["videoId"],
@@ -53,6 +81,7 @@ class YouTubeMusicSource(Source):
                 artist=", ".join(a["name"] for a in r.get("artists") or []),
                 album=(r.get("album") or {}).get("name", ""),
                 duration=r.get("duration_seconds"),
+                kind=r["resultType"],
             ))
         return tracks
 

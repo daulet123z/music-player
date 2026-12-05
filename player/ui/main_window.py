@@ -211,6 +211,8 @@ class MainWindow(QMainWindow):
         self.results_list.clear()
         for track in tracks:
             text = track.title + (f" — {track.artist}" if track.artist else "")
+            if track.kind == "video":
+                text = "🎬 " + text  # видео: ремиксы, каверы, лайвы
             if track.duration:
                 text += f"   [{fmt(track.duration)}]"
             item = QListWidgetItem(text)

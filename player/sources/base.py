@@ -25,6 +25,7 @@ class Track:
     artist: str = ""
     album: str = ""
     duration: float | None = None  # секунды, если источник знает заранее
+    kind: str = "song"             # "song" или "video" (загруженное видео: ремиксы, каверы...)
 
 
 @dataclass(frozen=True)
