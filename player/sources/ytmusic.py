@@ -12,6 +12,7 @@ import locale
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
@@ -41,6 +42,12 @@ def parse_playlist_id(text: str) -> str:
     if not text or not all(c.isalnum() or c in "-_" for c in text):
         raise ValueError(f"Не похоже на id плейлиста: {text!r}")
     return text
+
+
+def clean_author(name: str) -> str:
+    """Каналы-«песни» YouTube называются «Исполнитель - Topic» — хвост убираем."""
+    name = name.strip()
+    return name[: -len(" - Topic")].strip() if name.endswith(" - Topic") else name
 
 
 def reset_numeric_locale() -> None:
@@ -87,7 +94,34 @@ class YouTubeMusicSource(Source):
             result[t.id] = detailed.get(t.id, t)
         for t in detailed.values():
             result.setdefault(t.id, t)
-        return list(result.values())
+        return self._fill_missing_artists(list(result.values()))
+
+    def _fill_missing_artists(self, tracks: list[Track], max_lookups: int = 40) -> list[Track]:
+        """Дозапросить исполнителя у треков, где YouTube его не прислал.
+
+        В «лучших результатах» и части видео поля artists в ответе просто нет
+        (YouTube меняет разметку, ytmusicapi не всегда успевает). Название и
+        длительность при этом есть. get_song(videoId) — лёгкий запрос (~0.25 с),
+        в ответе есть author. Делаем их параллельно и только для тех, кому надо.
+        """
+        missing = [i for i, t in enumerate(tracks) if not t.artist][:max_lookups]
+        if not missing:
+            return tracks
+
+        def author(video_id: str) -> str:
+            try:
+                details = self._yt.get_song(video_id).get("videoDetails") or {}
+            except Exception:
+                return ""  # не вышло — оставим без исполнителя, это не повод ронять поиск
+            return clean_author(details.get("author") or "")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            names = list(pool.map(author, [tracks[i].id for i in missing]))
+        tracks = list(tracks)
+        for i, name in zip(missing, names):
+            if name:
+                tracks[i] = replace(tracks[i], artist=name)  # Track неизменяемый — делаем копию
+        return tracks
 
     def get_playlist(self, ref: str) -> RemotePlaylist:
         playlist_id = parse_playlist_id(ref)
@@ -113,6 +147,7 @@ class YouTubeMusicSource(Source):
                 kind="song" if item.get("videoType") == "MUSIC_VIDEO_TYPE_ATV" else "video",
                 thumbnail=self._best_thumbnail(item),
             ))
+        tracks = self._fill_missing_artists(tracks)
         return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
 
     @staticmethod
@@ -167,6 +202,10 @@ class YouTubeMusicSource(Source):
         finally:
             with self._lock:
                 del self._inflight[track.id]
+
+    def forget(self, track: Track) -> None:
+        with self._lock:
+            self._cache.pop(track.id, None)
 
     def _fetch(self, video_id: str) -> tuple[Stream, float]:
         opts = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noplaylist": True}

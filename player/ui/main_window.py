@@ -91,6 +91,8 @@ class MainWindow(QMainWindow):
         self._play_request = 0
         self._loading = False             # идёт resolve — конец старого трека игнорируем
         self._errors_in_row = 0           # защита от бесконечного пропуска битых треков
+        self._retried_request = -1        # номер запуска, который уже повторяли после ошибки
+        self._last_position = 0.0         # позиция текущего трека — для повтора с того же места
         self._prefetched: str | None = None
         self._resume_position: float | None = None  # где остановились в прошлый раз
         self._playlist_id: int | None = None        # плейлист, открытый на странице
@@ -510,6 +512,8 @@ class MainWindow(QMainWindow):
         self.bridge.track_ended.connect(self._on_track_ended)
 
     def _on_position(self, seconds: float) -> None:
+        if not self._loading:
+            self._last_position = seconds
         # Пока пользователь тянет ручку, не дёргаем её обратно.
         if not self.position_slider.isSliderDown():
             self.position_slider.setValue(int(seconds * 1000))
@@ -544,6 +548,12 @@ class MainWindow(QMainWindow):
             # Старый трек доиграл, пока грузился выбранный пользователем новый.
             # Если сейчас переключиться дальше по очереди — перебьём его выбор.
             return
+        if reason == "error" and self.track is not None and self._retried_request != self._play_request:
+            # Первая ошибка этого трека: часто виноват сам поток (ссылка протухла,
+            # YouTube отклонил именно её). Берём свежую ссылку и пробуем ещё раз
+            # с того же места. Вторая ошибка того же запуска — пропускаем трек.
+            self._retry_current()
+            return
         if reason == "error":
             self._errors_in_row += 1
             if self._errors_in_row >= max(len(self.queue), 1):
@@ -556,6 +566,15 @@ class MainWindow(QMainWindow):
             self._refresh_queue()
         else:
             self.play_track(track)
+
+    def _retry_current(self) -> None:
+        track = self.track
+        position = self._last_position  # где этот трек играл до ошибки
+        self.sources[track.source].forget(track)
+        self.play_track(track, start=position if position > 1 else None)
+        # Запоминаем номер ЭТОГО запуска: если и он упадёт — повтора не будет.
+        self._retried_request = self._play_request
+        self.statusBar().showMessage("Поток не открылся — пробую ещё раз со свежей ссылкой…")
 
     def _update_play_icon(self, show_play: bool) -> None:
         self.play_btn.setIcon(self._icon_play if show_play else self._icon_pause)
@@ -935,6 +954,7 @@ class MainWindow(QMainWindow):
         """Получить поток (в фоне — это может идти в сеть) и начать играть."""
         self.track = track
         self._resume_position = None
+        self._last_position = start or 0.0
         self._play_request += 1
         request = self._play_request
         self._loading = True
