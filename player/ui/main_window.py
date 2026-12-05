@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QSlider,
     QSplitter,
     QStyle,
     QTabWidget,
@@ -32,6 +31,7 @@ from ..sources import LocalFileSource, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
 from .images import ImageLoader, scaled, sized
+from .slider import JumpSlider
 from .tasks import run_in_background
 from .track_list import TrackList, fmt, placeholder
 
@@ -232,7 +232,7 @@ class MainWindow(QMainWindow):
 
         # Ползунок позиции работает в миллисекундах: QSlider умеет только int,
         # а секунды дали бы слишком грубый шаг.
-        self.position_slider = QSlider(Qt.Orientation.Horizontal)
+        self.position_slider = JumpSlider(Qt.Orientation.Horizontal)  # клик = прыжок в точку
         self.position_slider.setEnabled(False)
         self.time_label = QLabel("00:00")
         self.duration_label = QLabel("00:00")
@@ -247,7 +247,7 @@ class MainWindow(QMainWindow):
 
         self.volume_icon = QLabel()
         self.volume_icon.setPixmap(icon(SP.SP_MediaVolume).pixmap(18, 18))
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider = JumpSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setRange(0, 100)
         self.volume_slider.setFixedWidth(110)
         self.volume_slider.setToolTip("Громкость (Ctrl+↑ / Ctrl+↓)")
@@ -287,8 +287,6 @@ class MainWindow(QMainWindow):
         # перетаскивания — иначе mpv завалит запросами seek.
         self.position_slider.sliderReleased.connect(self._on_position_released)
         self.position_slider.sliderMoved.connect(lambda ms: self.time_label.setText(fmt(ms / 1000)))
-        # Клик по полосе (не по ручке) — тоже перемотка, см. _on_slider_action.
-        self.position_slider.actionTriggered.connect(self._on_slider_action)
         return panel
 
     # --- Мелкие помощники для раскладки ------------------------------------
@@ -827,13 +825,9 @@ class MainWindow(QMainWindow):
             self.engine.seek(seconds)
 
     def _on_position_released(self) -> None:
+        # Срабатывает и после перетаскивания ручки, и после простого клика:
+        # JumpSlider ставит ручку в точку клика и ведёт себя как «нажал-отпустил».
         self.engine.seek_to(self.position_slider.value() / 1000)
-
-    def _on_slider_action(self, action: int) -> None:
-        # PageStep = клик по полосе мимо ручки. QSlider уже сдвинул значение,
-        # но сам mpv об этом не знает — сообщаем ему.
-        if action in (QSlider.SliderAction.SliderPageStepAdd, QSlider.SliderAction.SliderPageStepSub):
-            self.engine.seek_to(self.position_slider.sliderPosition() / 1000)
 
     def _on_volume_slider(self, value: int) -> None:
         self.engine.volume = value
