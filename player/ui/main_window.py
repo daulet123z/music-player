@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..engine import Engine
+from ..equalizer import EqualizerSettings
 from ..library import Library
 from ..lyrics import Lyrics, find_lyrics
 from ..queue import PlayQueue, Repeat
@@ -50,6 +51,7 @@ from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
 from .collection import COVER, CollectionHeader
+from .equalizer_dialog import EqualizerDialog
 from .icons import icon, liked_cover
 from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
@@ -96,6 +98,8 @@ class MainWindow(QMainWindow):
         self._retried_request = -1        # номер запуска, который уже повторяли после ошибки
         self._last_position = 0.0         # позиция текущего трека — для повтора с того же места
         self._lyrics_track: Track | None = None  # чей текст показан (или грузится) в панели
+        self.equalizer = EqualizerSettings()     # настоящие значения — в _restore_state
+        self.eq_dialog: EqualizerDialog | None = None
         self._prefetched: str | None = None
         self._resume_position: float | None = None  # где остановились в прошлый раз
         self._playlist_id: int | None = None        # плейлист, открытый на странице
@@ -422,8 +426,12 @@ class MainWindow(QMainWindow):
         self.queue_btn.clicked.connect(self.toggle_queue_panel)
         self.lyrics_btn = self._tool_button(icon("lyrics", 22, "#aaaaaa"), "Текст песни (Ctrl+T)", size=22)
         self.lyrics_btn.clicked.connect(self.toggle_lyrics)
+        # Кнопка эквалайзера подсвечена, когда он включён (checked = включён).
+        self.eq_btn = self._tool_button(icon("eq", 22, "#aaaaaa"), "Эквалайзер (Ctrl+E)", size=22)
+        self.eq_btn.setCheckable(True)
+        self.eq_btn.clicked.connect(self.show_equalizer)
         right = self._row(self.volume_icon, self.volume_slider, 12, self.shuffle_btn, self.repeat_btn,
-                          self.open_btn, self.lyrics_btn, self.queue_btn)
+                          self.eq_btn, self.open_btn, self.lyrics_btn, self.queue_btn)
 
         row = QHBoxLayout()
         row.setContentsMargins(12, 2, 16, 8)
@@ -472,6 +480,21 @@ class MainWindow(QMainWindow):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         return btn
 
+    def show_equalizer(self) -> None:
+        # Окно создаём один раз и потом только показываем: так оно помнит,
+        # где его оставили на экране.
+        if self.eq_dialog is None:
+            self.eq_dialog = EqualizerDialog(self.equalizer, self._apply_equalizer, self)
+        self.eq_dialog.show()
+        self.eq_dialog.raise_()
+        self.eq_dialog.activateWindow()
+        self.eq_btn.setChecked(self.equalizer.enabled)  # клик сам переключил checked — возвращаем правду
+
+    def _apply_equalizer(self, settings: EqualizerSettings) -> None:
+        self.engine.set_equalizer(settings)
+        self.library.set_setting("equalizer", settings.to_dict())
+        self.eq_btn.setChecked(settings.enabled)
+
     def toggle_queue_panel(self) -> None:
         """Кнопка очереди / Ctrl+Q: показать очередь; если она уже видна — скрыть панель."""
         if self.queue_panel.isHidden():
@@ -502,6 +525,7 @@ class MainWindow(QMainWindow):
             "Ctrl+O": self.open_file_dialog,
             "Ctrl+Q": self.toggle_queue_panel,
             "Ctrl+T": self.toggle_lyrics,
+            "Ctrl+E": self.show_equalizer,
             # Мультимедийные клавиши клавиатуры (пока — когда окно в фокусе)
             "Media Play": self.toggle_pause,
             "Toggle Media Play/Pause": self.toggle_pause,
@@ -953,6 +977,9 @@ class MainWindow(QMainWindow):
         # Через ползунок, а не engine.volume: ползунок сразу покажет значение
         # и сам передаст его в mpv (valueChanged -> _on_volume_slider).
         self.volume_slider.setValue(self.library.get_setting("volume", 70))
+        self.equalizer = EqualizerSettings.from_dict(self.library.get_setting("equalizer"))
+        self.engine.set_equalizer(self.equalizer)
+        self.eq_btn.setChecked(self.equalizer.enabled)
         # setHidden, а не setVisible(True): до показа окна «видимых» виджетов нет.
         self.queue_panel.setHidden(not self.library.get_setting("queue_visible", True))
         state = self.library.get_setting("queue_state", {})

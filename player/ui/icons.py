@@ -103,7 +103,15 @@ def _lyrics(p: QPainter) -> None:
     p.drawRect(QRectF(19.6, 8, 1.4, 9))
 
 
+def _eq(p: QPainter) -> None:
+    # Три вертикальных «ползунка» с ручками на разной высоте.
+    for x, knob in ((5, 14), (12, 7), (19, 12)):
+        p.drawRoundedRect(QRectF(x - 0.9, 3, 1.8, 18), 0.9, 0.9)
+        p.drawEllipse(QRectF(x - 2.6, knob - 2.6, 5.2, 5.2))
+
+
 SHAPES: dict[str, Callable[[QPainter], None]] = {
+    "eq": _eq,
     "lyrics": _lyrics,
     "play": _play, "pause": _pause, "prev": _prev, "next": _next,
     "volume": _volume, "queue": _queue, "folder": _folder,

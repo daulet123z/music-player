@@ -10,6 +10,7 @@ from typing import Callable
 
 import mpv  # libmpv-2.dll ищется в libs/ — путь настроен в player/__init__.py
 
+from .equalizer import EqualizerSettings, af_chain
 from .sources import Stream
 
 
@@ -54,6 +55,12 @@ class Engine:
             # секунды после выбора трека) или когда ничего не играет. Для
             # пользователя это «нажал слишком рано» — просто ничего не делаем.
             pass
+
+    def set_equalizer(self, settings: EqualizerSettings) -> None:
+        """Применить эквалайзер. Свойство af — цепочка аудиофильтров mpv; она
+        действует на все следующие треки, пока её не заменят. Замена во время
+        игры занимает ~15 мс и воспроизведение не прерывает."""
+        self._mpv.af = af_chain(settings)
 
     @property
     def volume(self) -> float:

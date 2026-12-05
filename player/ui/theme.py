@@ -108,6 +108,20 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #PanelTab:hover {{ color: {TEXT}; }}
 #PanelTab:checked {{ color: {TEXT}; border-bottom-color: {TEXT}; }}
 
+/* --- Эквалайзер -------------------------------------------------------- */
+#EqualizerDialog {{ background: {SURFACE}; }}
+#EqValue {{ color: {TEXT}; font-size: 12px; min-width: 34px; }}
+#EqBand {{ color: {TEXT_2}; font-size: 12px; }}
+#EqHint {{ color: {TEXT_3}; font-size: 12px; }}
+/* Вертикальный ползунок: снизу (add-page) — заполненная часть. */
+#EqSlider::groove:vertical {{ width: 4px; background: #4d4d4d; border: none; }}
+#EqSlider::add-page:vertical {{ background: {TEXT}; }}
+#EqSlider::sub-page:vertical {{ background: #4d4d4d; }}
+#EqSlider::handle:vertical {{ background: {TEXT}; height: 14px; margin: 0 -5px; border-radius: 7px; }}
+QComboBox {{ background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 6px; padding: 5px 10px; min-width: 120px; }}
+QComboBox QAbstractItemView {{ background: {SURFACE}; selection-background-color: #3a3a3a; border: 1px solid #3a3a3a; }}
+#PlayerBar QToolButton:checked {{ background: #3a3a3a; }}
+
 #LyricsView {{ background: transparent; border: none; outline: 0; }}
 #LyricsView::item {{ padding: 7px 14px; border: none; }}
 #LyricsView::item:hover {{ background: transparent; }}
