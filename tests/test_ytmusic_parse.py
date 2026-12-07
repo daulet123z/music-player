@@ -2,7 +2,7 @@
 import pytest
 
 from player.sources import Track
-from player.sources.ytmusic import YouTubeMusicSource, clean_author, parse_playlist_id
+from player.sources.ytmusic import YouTubeMusicSource, clean_author, parse_length, parse_playlist_id
 
 
 class FakeYT:
@@ -60,3 +60,36 @@ def test_parse_ok(text, expected):
 def test_parse_bad(text):
     with pytest.raises(ValueError):
         parse_playlist_id(text)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("2:37", 157.0), ("0:05", 5.0), ("1:02:03", 3723.0), ("", None), ("live", None), ("1:2:3:4", None),
+])
+def test_parse_length(text, expected):
+    assert parse_length(text) == expected
+
+
+class FakeWatchYT:
+    """Заглушка get_watch_playlist: формат как в настоящем ответе (поле length, thumbnail)."""
+
+    def get_watch_playlist(self, videoId: str, limit: int) -> dict:
+        def item(vid, title, artists, kind="MUSIC_VIDEO_TYPE_OMV", length="3:00"):
+            return {"videoId": vid, "title": title, "artists": [{"name": a} for a in artists],
+                    "videoType": kind, "length": length,
+                    "thumbnail": [{"url": f"small-{vid}", "width": 60}, {"url": f"big-{vid}", "width": 400}]}
+        return {"tracks": [
+            item(videoId, "Сам трек", ["MACAN"]),
+            item("a", "Кино", ["MACAN"], length="3:05"),
+            {"title": "без id"},                                   # недоступный — пропустить
+            item("b", "Неужели", ["MACAN", "NAVAI  "], kind="MUSIC_VIDEO_TYPE_ATV"),
+            item("c", "Третий", ["X"]),
+        ]}
+
+
+def test_get_related():
+    source = object.__new__(YouTubeMusicSource)
+    source._yt = FakeWatchYT()
+    got = source.get_related(Track("ytmusic", "seed", "Май"), limit=2)
+    assert [t.id for t in got] == ["a", "b"]                   # без самого трека, не больше limit
+    assert got[0].duration == 185.0 and got[0].kind == "video" and got[0].thumbnail == "big-a"
+    assert got[1].artist == "MACAN, NAVAI" and got[1].kind == "song"

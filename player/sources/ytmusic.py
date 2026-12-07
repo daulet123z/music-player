@@ -55,6 +55,20 @@ def clean_author(name: str) -> str:
     return name[: -len(" - Topic")].strip() if name.endswith(" - Topic") else name
 
 
+def parse_length(text: str) -> float | None:
+    """"2:37" -> 157.0, "1:02:03" -> 3723.0; непонятное -> None."""
+    try:
+        parts = [int(p) for p in text.strip().split(":")]
+    except ValueError:
+        return None
+    if not 1 <= len(parts) <= 3:
+        return None
+    seconds = 0
+    for p in parts:
+        seconds = seconds * 60 + p
+    return float(seconds)
+
+
 def reset_numeric_locale() -> None:
     """libmpv требует LC_NUMERIC="C" (точка как разделитель дробей).
     YTMusic() при создании переключает локаль всего процесса — возвращаем."""
@@ -154,6 +168,30 @@ class YouTubeMusicSource(Source):
             ))
         tracks = self._fill_missing_artists(tracks)
         return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
+
+    def get_related(self, track: Track, limit: int = 20) -> list[Track]:
+        """Похожие: очередь «Далее», которую YouTube Music строит после трека
+        (микс RDAMVM…, ~50 треков, первый — сам трек). Это то же, что сайт
+        включает в автовоспроизведении."""
+        data = self._yt.get_watch_playlist(videoId=track.id, limit=limit + 1)
+        tracks = [self._watch_item_to_track(item) for item in data.get("tracks") or []]
+        return [t for t in tracks if t is not None and t.id != track.id][:limit]
+
+    def _watch_item_to_track(self, item: dict) -> Track | None:
+        # Разметка тут своя: длительность строкой "2:37" (поле length), обложки —
+        # в thumbnail, а не thumbnails; у имён исполнителей бывают хвостовые пробелы.
+        if not item.get("videoId"):
+            return None
+        return Track(
+            source=self.name,
+            id=item["videoId"],
+            title=item.get("title") or "?",
+            artist=", ".join(a["name"].strip() for a in item.get("artists") or []),
+            album=(item.get("album") or {}).get("name", ""),
+            duration=parse_length(item.get("length") or ""),
+            kind="song" if item.get("videoType") == "MUSIC_VIDEO_TYPE_ATV" else "video",
+            thumbnail=self._best_thumbnail({"thumbnails": item.get("thumbnail") or []}),
+        )
 
     @staticmethod
     def _best_thumbnail(item: dict) -> str:

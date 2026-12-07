@@ -81,6 +81,11 @@ class Source(ABC):
         По умолчанию нет: тогда текст ищется только во внешней базе (LRCLIB)."""
         return None
 
+    def get_related(self, track: Track, limit: int = 20) -> list[Track]:
+        """Похожие треки — для автоплея, когда очередь закончилась.
+        Сам track в ответ не входит. Сеть — только из фона. По умолчанию — нет."""
+        return []
+
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск. Не все источники умеют искать — по умолчанию нет."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает поиск")

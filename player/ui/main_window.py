@@ -59,6 +59,7 @@ from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
 from .slider import JumpSlider
+from .switch import SwitchRow
 from .tasks import run_in_background
 from .video_window import VideoWindow
 from .track_list import TrackList, fmt, placeholder
@@ -116,6 +117,10 @@ class MainWindow(QMainWindow):
         self._video_mode = False
         self.video_window: VideoWindow | None = None
         self._continue_request = -1       # запуск, который должен продолжить с текущего места
+        # Автоплей: от какого трека уже подбирали похожие (чтобы не спрашивать
+        # дважды) и надо ли сразу играть, когда они придут (очередь уже кончилась).
+        self._autoplay_seed: str | None = None
+        self._autoplay_play_when_ready = False
         # Иконки рисуются кодом (icons.py) — создаём один раз.
         self._icon_play = icon("play", 36)
         self._icon_pause = icon("pause", 36)
@@ -332,6 +337,12 @@ class MainWindow(QMainWindow):
         self.clear_queue_btn = QToolButton(text="Очистить")
         self.clear_queue_btn.setToolTip("Убрать всё из очереди (текущий трек доиграет)")
         self.clear_queue_btn.clicked.connect(self.queue_clear)
+        # Как переключатель «Автовоспроизведение» внизу очереди на сайте.
+        # Внизу, а не в шапке: в узкой панели шапка и так занята вкладками.
+        self.autoplay_btn = SwitchRow("Автоплей: похожие после очереди")
+        self.autoplay_btn.setToolTip("Когда очередь закончится, YouTube Music подберёт похожие треки\n"
+                                     "и добавит их в конец (с повтором очереди не срабатывает)")
+        self.autoplay_btn.toggled.connect(self.set_autoplay)
 
         self.queue_list = self._new_track_list([
             ("Играть", None, lambda: self.play_from_queue(self.queue_list.currentRow())),
@@ -357,6 +368,7 @@ class MainWindow(QMainWindow):
         header.addWidget(self.clear_queue_btn)
         layout.addLayout(header)
         layout.addWidget(self.panel_stack, stretch=1)
+        layout.addWidget(self.autoplay_btn)
         self._show_panel_tab(0)
         return panel
 
@@ -365,6 +377,7 @@ class MainWindow(QMainWindow):
         self.queue_label.setChecked(index == 0)
         self.lyrics_tab.setChecked(index == 1)
         self.clear_queue_btn.setVisible(index == 0)
+        self.autoplay_btn.setVisible(index == 0)
         if index == 1:
             self._ensure_lyrics()
 
@@ -719,6 +732,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Ошибка воспроизведения, пропускаю трек…", 5000)
         track = self.queue.next(auto=True)
         if track is None:
+            if reason == "eof" and self._autoplay_fetch(play_when_ready=True):
+                self.statusBar().showMessage("Подбираю похожие треки…")
+                return
             self.statusBar().showMessage("Очередь закончилась.", 5000)
             self._refresh_queue()
         else:
@@ -1082,10 +1098,70 @@ class MainWindow(QMainWindow):
         resolve вернётся мгновенно вместо ~5 секунд ожидания yt-dlp.
         """
         nxt = self.queue.peek_next(auto=True)
-        if nxt is None or nxt.id == self._prefetched or nxt == self.track:
+        if nxt is None:
+            # Играет последний трек — подбираем продолжение заранее, пока он
+            # звучит: к его концу и список, и ссылка на следующий будут готовы.
+            self._autoplay_fetch()
+            return
+        if nxt.id == self._prefetched or nxt == self.track:
             return
         self._prefetched = nxt.id
         self._warm_up(nxt)
+
+    # --- Автоплей ---------------------------------------------------------------
+
+    def set_autoplay(self, on: bool) -> None:
+        self.library.set_setting("autoplay", on)
+        if on:
+            self._prefetch_next()  # если уже играет последний — подобрать сразу
+
+    def _autoplay_fetch(self, play_when_ready: bool = False) -> bool:
+        """Подобрать похожие на текущий трек и дописать в конец очереди.
+        True — подбор идёт (или уже шёл): ответ придёт в _on_related."""
+        seed = self.track
+        if not self.autoplay_btn.isChecked() or seed is None or self.queue.repeat is not Repeat.OFF:
+            return False  # с повтором очередь и так не кончается
+        if play_when_ready:
+            self._autoplay_play_when_ready = True
+        if self._autoplay_seed == seed.id:
+            return self._autoplay_play_when_ready  # уже спросили; ждём ответ
+        self._autoplay_seed = seed.id
+        source = self.sources[seed.source]
+        run_in_background(lambda: source.get_related(seed),
+                          lambda tracks: self._on_related(seed, tracks),
+                          lambda error: self._on_related_failed(seed, error))
+        return True
+
+    def _on_related(self, seed: Track, tracks: list[Track]) -> None:
+        if self._closing:
+            return
+        if all(e.track != seed for e in self.queue.entries):
+            # Пока подбирали, очередь заменили (включили плейлист, поиск…) —
+            # похожие на старый трек в новую очередь не нужны.
+            return
+        known = {e.track.id for e in self.queue.entries}  # уже было в очереди — не повторяем
+        fresh = [t for t in tracks if t.id not in known]
+        if not fresh:
+            self._autoplay_play_when_ready = False
+            if tracks:  # пустой ответ — источник не умеет (локальные файлы): молчим
+                self.statusBar().showMessage("Автоплей: новых похожих треков не нашлось.", 5000)
+            return
+        self.queue.add(fresh)
+        self.statusBar().showMessage(f"Автоплей: добавлено {len(fresh)} похожих на «{seed.title}».", 6000)
+        if self._autoplay_play_when_ready and self.engine.finished and not self._loading:
+            # Очередь успела закончиться, пока подбирали, — играем сразу.
+            self._autoplay_play_when_ready = False
+            self.play_track(self.queue.next(auto=True))
+            return
+        self._autoplay_play_when_ready = False
+        self._refresh_queue()  # покажет новые треки и заранее загрузит следующий
+
+    def _on_related_failed(self, seed: Track, error: str) -> None:
+        if self._closing:
+            return
+        self._autoplay_seed = None  # в следующий раз попробуем снова
+        self._autoplay_play_when_ready = False
+        self.statusBar().showMessage(f"Автоплей: не удалось подобрать похожие ({error}).", 6000)
 
     def _warm_up(self, track: Track) -> None:
         source = self.sources[track.source]
@@ -1127,6 +1203,9 @@ class MainWindow(QMainWindow):
         self.eq_btn.setChecked(self.equalizer.enabled)
         # setHidden, а не setVisible(True): до показа окна «видимых» виджетов нет.
         self.queue_panel.setHidden(not self.library.get_setting("queue_visible", True))
+        self.autoplay_btn.blockSignals(True)  # восстановление — не повод сразу подбирать
+        self.autoplay_btn.setChecked(self.library.get_setting("autoplay", True))
+        self.autoplay_btn.blockSignals(False)
         state = self.library.get_setting("queue_state", {})
         self.queue.restore(
             self.library.load_queue(),
