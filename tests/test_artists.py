@@ -51,3 +51,23 @@ def test_soundcloud_artist_page():
     assert [s.title for s in page.sections] == ["Популярное", "Альбомы"]
     assert page.sections[1].items[0].kind == "album" and page.sections[1].items[0].subtitle == "15 треков"
     assert src.find_artist("yasmi") == "77"   # точное имя важнее порядка выдачи
+
+
+def test_soundcloud_search_collections():
+    src = make_source({
+        "/search/users": {"collection": [{"id": 77, "username": "YASMI", "followers_count": 1612}]},
+        "/search/albums": {"collection": [{"id": 9, "title": "OR WHAT", "is_album": True,
+                                           "user": {"username": "YASMI"}}]},
+    })
+    items = src.search_collections("yasmi")
+    assert [(i.kind, i.id, i.title, i.subtitle) for i in items] == [
+        ("artist", "77", "YASMI", "1,6K подписчиков"),
+        ("album", "9", "OR WHAT", "Альбом • YASMI"),
+    ]
+
+
+def test_ytmusic_album_subtitle():
+    from player.sources.ytmusic import album_subtitle
+    item = {"type": "Single", "year": "2019", "artists": [{"name": "MACAN"}, {"name": "A.V.G"}]}
+    assert album_subtitle(item) == "Сингл • 2019 • MACAN, A.V.G"
+    assert album_subtitle({}) == "Альбом"

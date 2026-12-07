@@ -270,6 +270,24 @@ class SoundCloudSource(Source):
                           kind="Исполнитель" if user.get("verified") else "Автор",
                           sections=sections)
 
+    def search_collections(self, query: str) -> list[BrowseItem]:
+        """Авторы (до 4) и альбомы (до 8)."""
+        users = self.api.get("/search/users", q=query, limit=4).get("collection") or []
+        items = [BrowseItem("artist", str(u["id"]), u.get("username") or "?",
+                            followers(u.get("followers_count")) or "Автор", artwork(u.get("avatar_url") or ""))
+                 for u in users if u.get("id")]
+        try:
+            albums = self.api.get("/search/albums", q=query, limit=8).get("collection") or []
+        except Exception:
+            albums = []  # без альбомов — не беда, авторы уже есть
+        for data in albums:
+            item = to_item(data)
+            if item:
+                owner = (data.get("user") or {}).get("username") or ""
+                items.append(BrowseItem(item.kind, item.id, item.title,
+                                        " • ".join(p for p in ("Альбом", owner) if p), item.thumbnail))
+        return items
+
     def find_artist(self, name: str) -> str | None:
         users = self.api.get("/search/users", q=name, limit=5).get("collection") or []
         same = [u for u in users if (u.get("username") or "").strip().lower() == name.strip().lower()]

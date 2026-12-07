@@ -82,3 +82,21 @@ def test_hint_when_row_selected_and_after_hover_pause():
     while time.time() < end and len(hinted) < 2:
         app.processEvents()
     assert hinted == ["2", "4"]
+
+
+def test_single_row_cards_scroll_sideways_with_wheel():
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from player.sources import BrowseItem
+    from player.ui.browse import ItemGrid
+    grid = ItemGrid(FakeImages(), cover=100, single_row=True)
+    grid.resize(300, grid.height())
+    grid.show()
+    grid.set_items([BrowseItem("album", str(i), f"Альбом {i}") for i in range(12)])
+    app.processEvents()
+    bar = grid.horizontalScrollBar()
+    assert bar.maximum() > 0 and bar.value() == 0
+    wheel = QWheelEvent(QPointF(50, 50), QPointF(50, 50), QPoint(0, 0), QPoint(0, -120),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    grid.wheelEvent(wheel)
+    assert bar.value() > 0

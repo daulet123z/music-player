@@ -59,6 +59,16 @@ def artist_refs(item: dict) -> tuple[tuple[str, str], ...]:
                  if a.get("id") and (a.get("name") or "").strip())
 
 
+ALBUM_TYPES = {"Album": "Альбом", "Single": "Сингл", "EP": "EP"}
+
+
+def album_subtitle(item: dict) -> str:
+    """«Альбом • 2024 • MACAN» — подпись карточки альбома в поиске."""
+    names = ", ".join(a.get("name", "") for a in item.get("artists") or [] if a.get("name"))
+    parts = (ALBUM_TYPES.get(item.get("type") or "", item.get("type") or "Альбом"), str(item.get("year") or ""), names)
+    return " • ".join(p for p in parts if p)
+
+
 def count_words(text: str, word: str) -> str:
     """«190K» -> «190K подписчиков»; пусто — пусто."""
     return f"{text} {word}" if text else ""
@@ -411,6 +421,19 @@ class YouTubeMusicSource(Source):
 
     def find_artist(self, name: str) -> str | None:
         return self._find_artist(name, exact=False)
+
+    def search_collections(self, query: str) -> list[BrowseItem]:
+        """Исполнители (до 4) и альбомы (до 8). Два запроса параллельно."""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            artists, albums = pool.map(lambda f: self._yt.search(query, filter=f, limit=10),
+                                       ("artists", "albums"))
+        items = [BrowseItem("artist", r["browseId"], r.get("artist") or r.get("title") or "?",
+                            "Исполнитель", self._best_thumbnail(r))
+                 for r in artists if r.get("browseId")][:4]
+        items += [BrowseItem("album", r["browseId"], r.get("title") or "?", album_subtitle(r),
+                             self._best_thumbnail(r))
+                  for r in albums if r.get("browseId")][:8]
+        return items
 
     def _find_artist(self, name: str, exact: bool) -> str | None:
         results = self._yt.search(name, filter="artists", limit=5)

@@ -60,11 +60,11 @@ from ..sources.local import AUDIO_EXTENSIONS
 from ..vault import Vault
 from . import theme
 from .bridge import EngineBridge
-from .browse import ItemGrid
+from .browse import SMALL_COVER, ItemGrid
 from .collection import COVER, CollectionHeader, fmt_size
 from .connections import ConnectionsPage, LoginDialog, Platform
 from .downloads import DownloadManager
-from .equalizer_dialog import EqualizerDialog
+from .equalizer_dialog import EqualizerDialog, SoundOptions
 from .icons import icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
@@ -190,6 +190,8 @@ class MainWindow(QMainWindow):
         self._lyrics_track: Track | None = None  # чей текст показан (или грузится) в панели
         self.equalizer = EqualizerSettings()     # настоящие значения — в _restore_state
         self.eq_dialog: EqualizerDialog | None = None
+        self.sound = SoundOptions()              # выравнивание и переход — тоже из _restore_state
+        self._crossfade_request = -1             # для какого запуска переход уже начат
         self._prefetched: str | None = None
         self._preparing = 0               # сколько «догадок» (_prepare) грузится сейчас
         self._resume_position: float | None = None  # где остановились в прошлый раз
@@ -423,7 +425,20 @@ class MainWindow(QMainWindow):
         self.results_list.itemActivated.connect(
             lambda item: self.play_now([self.results_list.tracks()[self.results_list.row(item)]])
         )
-        return self._page(top, self.results_list)
+        # Над треками — исполнители и альбомы по запросу (если площадка их нашла).
+        self.search_cards = ItemGrid(self.images, cover=SMALL_COVER, single_row=True)
+        self.search_cards.opened.connect(
+            lambda item: self.open_browse_item(item, source_name=self._search_cards_source))
+        self.search_cards.hide()
+        self._search_cards_source = ""
+        self._search_request = 0
+        body = QWidget()
+        column = QVBoxLayout(body)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        column.addWidget(self.search_cards)
+        column.addWidget(self.results_list, stretch=1)
+        return self._page(top, body)
 
     def _build_liked_page(self) -> QWidget:
         self.liked_header = CollectionHeader()
@@ -743,7 +758,7 @@ class MainWindow(QMainWindow):
         self.lyrics_btn = self._tool_button(icon("lyrics", 22, "#aaaaaa"), "Текст песни (Ctrl+T)", size=22)
         self.lyrics_btn.clicked.connect(self.toggle_lyrics)
         # Кнопка эквалайзера подсвечена, когда он включён (checked = включён).
-        self.eq_btn = self._tool_button(icon("eq", 22, "#aaaaaa"), "Эквалайзер (Ctrl+E)", size=22)
+        self.eq_btn = self._tool_button(icon("eq", 22, "#aaaaaa"), "Звук: эквалайзер, выравнивание громкости, плавный переход (Ctrl+E)", size=22)
         self.eq_btn.setCheckable(True)
         self.eq_btn.clicked.connect(self.show_equalizer)
         # Клип: кнопка подсвечена, пока открыто окно видео.
@@ -805,7 +820,8 @@ class MainWindow(QMainWindow):
         # Окно создаём один раз и потом только показываем: так оно помнит,
         # где его оставили на экране.
         if self.eq_dialog is None:
-            self.eq_dialog = EqualizerDialog(self.equalizer, self._apply_equalizer, self)
+            self.eq_dialog = EqualizerDialog(self.equalizer, self._apply_equalizer,
+                                             self.sound, self._apply_sound, self)
         self.eq_dialog.show()
         self.eq_dialog.raise_()
         self.eq_dialog.activateWindow()
@@ -815,6 +831,11 @@ class MainWindow(QMainWindow):
         self.engine.set_equalizer(settings)
         self.library.set_setting("equalizer", settings.to_dict())
         self.eq_btn.setChecked(settings.enabled)
+
+    def _apply_sound(self, options: SoundOptions) -> None:
+        self.engine.set_normalize(options.normalize)
+        self.library.set_setting("normalize", options.normalize)
+        self.library.set_setting("crossfade", options.crossfade)
 
     # --- Клип ------------------------------------------------------------------
 
@@ -989,6 +1010,7 @@ class MainWindow(QMainWindow):
             self._last_position = seconds
             if self._lyrics_track is not None and self._lyrics_track == self.track:
                 self.lyrics_view.set_position(seconds)
+            self._maybe_crossfade(seconds)
         # Пока пользователь тянет ручку, не дёргаем её обратно.
         if not self.position_slider.isSliderDown():
             self.position_slider.setValue(int(seconds * 1000))
@@ -1044,6 +1066,25 @@ class MainWindow(QMainWindow):
             self._refresh_queue()
         else:
             self.play_track(track)
+
+    def _maybe_crossfade(self, seconds: float) -> None:
+        """До конца трека осталось столько, сколько длится переход, — запускаем
+        следующий заранее, чтобы он нарастал, пока этот затихает."""
+        fade = self.sound.crossfade
+        duration = self.engine.duration or 0
+        if (not fade or self._crossfade_request == self._play_request or self._video_mode
+                or duration < fade * 3 or duration - seconds > fade or self.engine.paused):
+            return
+        self._crossfade_request = self._play_request  # одна попытка на запуск
+        nxt = self.queue.peek_next(auto=True)
+        if nxt is None or nxt == self.track:
+            return  # конец очереди или повтор трека — обычный переход по концу
+        source = self.sources[nxt.source]
+        ready = getattr(source, "is_ready", None)
+        if ready is not None and not ready(nxt) and self.library.download_path(nxt) is None:
+            return  # ссылки ещё нет: ждать её ~5 с — переход не успеет
+        track = self.queue.next(auto=True)
+        self.play_track(track, crossfade=True)
 
     def _retry_current(self) -> None:
         track = self.track
@@ -1132,6 +1173,22 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Ищу «{query}» в {source.title}…")
         self.search_edit.setEnabled(False)  # не даём запустить второй поиск параллельно
         run_in_background(lambda: source.search(query), self._on_search_done, self._on_search_failed)
+        # Исполнители и альбомы — отдельным запросом: треки не ждут карточек.
+        self._search_request += 1
+        request = self._search_request
+        self.search_cards.clear()
+        self.search_cards.hide()
+        if type(source).search_collections is not Source.search_collections:
+            run_in_background(lambda: source.search_collections(query),
+                              lambda items: self._on_search_cards(request, source.name, items),
+                              lambda error: print(f"Поиск исполнителей/альбомов: {error}"))
+
+    def _on_search_cards(self, request: int, source_name: str, items: list[BrowseItem]) -> None:
+        if request != self._search_request or self._closing:
+            return  # пришёл ответ на старый запрос — уже ищем другое
+        self._search_cards_source = source_name
+        self.search_cards.set_items(items)
+        self.search_cards.setVisible(bool(items))
 
     def _search_sources(self) -> list[Source]:
         """Площадки, где можно искать (у кого есть название — то есть онлайн)."""
@@ -1412,11 +1469,14 @@ class MainWindow(QMainWindow):
         if self._supports_artists(track):
             self.open_artist(track.source, artist_id, name)
 
-    def open_artist(self, source_name: str, artist_id: str, name: str) -> None:
+    def _begin_browse(self) -> None:
         if self.pages.currentIndex() != PAGE_ARTIST:
             # Пришли с обычной страницы — новая «стопка», «Назад» вернёт туда.
             self._browse_origin = self.pages.currentIndex()
             self._browse_stack = []
+
+    def open_artist(self, source_name: str, artist_id: str, name: str) -> None:
+        self._begin_browse()
         top = self._browse_stack[-1] if self._browse_stack else None
         if top and top.kind == "artist" and top.artist and top.source == source_name \
                 and artist_id and top.artist.id == artist_id:
@@ -1434,17 +1494,23 @@ class MainWindow(QMainWindow):
             return source.get_artist(aid, name)
         self._browse_load(state, load, lambda page: setattr(state, "artist", page))
 
-    def open_browse_item(self, item: BrowseItem) -> None:
-        current = self._browse_stack[-1] if self._browse_stack else None
-        if current is None:
-            return
+    def open_browse_item(self, item: BrowseItem, source_name: str = "") -> None:
+        """Открыть карточку. source_name — откуда она (карточки из поиска);
+        без него — с той же площадки, что и открытая сейчас страница."""
+        if not source_name:
+            current = self._browse_stack[-1] if self._browse_stack else None
+            if current is None or self.pages.currentIndex() != PAGE_ARTIST:
+                return
+            source_name = current.source
         if item.kind == "artist":
-            self.open_artist(current.source, item.id, item.title)
+            self.open_artist(source_name, item.id, item.title)
             return
-        state = BrowseState("album", current.source, item.title, item=item)
+        self._begin_browse()
+        state = BrowseState("album", source_name, item.title, item=item)
         self._browse_stack.append(state)
+        self._open_page(PAGE_ARTIST)
         self._render_browse()
-        source = self.sources[current.source]
+        source = self.sources[source_name]
         self._browse_load(state, lambda: source.get_playlist(item.id),
                           lambda playlist: setattr(state, "playlist", playlist))
 
@@ -1964,6 +2030,9 @@ class MainWindow(QMainWindow):
         self.equalizer = EqualizerSettings.from_dict(self.library.get_setting("equalizer"))
         self.engine.set_equalizer(self.equalizer)
         self.eq_btn.setChecked(self.equalizer.enabled)
+        self.sound = SoundOptions(normalize=bool(self.library.get_setting("normalize", False)),
+                                  crossfade=int(self.library.get_setting("crossfade", 0) or 0))
+        self.engine.set_normalize(self.sound.normalize)
         # setHidden, а не setVisible(True): до показа окна «видимых» виджетов нет.
         self.queue_panel.setHidden(not self.library.get_setting("queue_visible", True))
         self.autoplay_btn.blockSignals(True)  # восстановление — не повод сразу подбирать
@@ -2084,7 +2153,8 @@ class MainWindow(QMainWindow):
                 self.cover_label.setPixmap(pm)
         self.images.load(url, apply)
 
-    def play_track(self, track: Track, start: float | None = None, offline: bool = True) -> None:
+    def play_track(self, track: Track, start: float | None = None, offline: bool = True,
+                   crossfade: bool = False) -> None:
         """Получить поток (в фоне — это может идти в сеть) и начать играть.
         offline=False — не брать скачанный файл (повтор после ошибки: вдруг он битый)."""
         self.track = track
@@ -2107,11 +2177,11 @@ class MainWindow(QMainWindow):
         path = self.library.download_path(track) if offline and not video else None
         run_in_background(
             lambda: Stream(uri=str(path)) if path else source.resolve(track, video=video),
-            lambda stream: self._on_resolved(request, stream, start),
+            lambda stream: self._on_resolved(request, stream, start, crossfade),
             lambda error: self._on_resolve_failed(request, error),
         )
 
-    def _on_resolved(self, request: int, stream: Stream, start: float | None) -> None:
+    def _on_resolved(self, request: int, stream: Stream, start: float | None, crossfade: bool = False) -> None:
         if request != self._play_request or self._closing:
             return  # пользователь уже выбрал другой трек (или закрыл окно)
         self._loading = False
@@ -2120,7 +2190,10 @@ class MainWindow(QMainWindow):
         if stream.video and not self._video_mode:
             # Клип выключили, пока он грузился: играем из того же ответа только звук.
             stream = Stream(uri=stream.audio_uri or stream.uri, headers=stream.headers)
-        self.engine.play(stream, start=start)
+        if crossfade:
+            self.engine.crossfade(stream, self.sound.crossfade)  # сам сыграет обычно, если старый уже доиграл
+        else:
+            self.engine.play(stream, start=start)
         self._show_video_state(stream)
         if self.engine.paused:
             self.engine.toggle_pause()

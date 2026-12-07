@@ -85,3 +85,16 @@ def af_chain(settings: EqualizerSettings) -> str:
         if gain:  # полоса на нуле ничего не меняет — не тратим на неё процессор
             parts.append(f"@eq{i}:lavfi=[equalizer=f={freq}:t=o:w=1:g={gain:g}]")
     return ",".join(parts)
+
+
+# Выравнивание громкости. YouTube и SoundCloud не сообщают громкость трека
+# (ReplayGain), поэтому выравниваем на лету: dynaudnorm смотрит на соседние
+# ~3 секунды звука и плавно подтягивает тихое и придерживает громкое.
+# Параметры подобраны замером: громкий и тихий треки было −6 и −32 дБ,
+# стало −16 и −20 дБ. m=8 — тишину не раздувает в шум, r=0.15 — целевой уровень.
+NORMALIZE_FILTER = "@norm:lavfi=[dynaudnorm=f=250:g=11:p=0.9:m=8:r=0.15]"
+
+
+def audio_filters(settings: EqualizerSettings, normalize: bool) -> str:
+    """Вся цепочка `af`: сначала выравнивание, потом эквалайзер."""
+    return ",".join(p for p in (NORMALIZE_FILTER if normalize else "", af_chain(settings)) if p)

@@ -1,4 +1,5 @@
-"""Карточки на странице исполнителя: альбомы, плейлисты, похожие исполнители.
+"""Карточки: альбомы, плейлисты, исполнители — на странице исполнителя
+(сетка) и над результатами поиска (одна строка с прокруткой вбок).
 
 Сетка как на сайте: крупная обложка, под ней название и серая подпись.
 У исполнителей обложка круглая — так их сразу отличаешь от альбомов.
@@ -15,14 +16,22 @@ from . import theme
 from .images import ImageLoader, sized
 
 CARD_COVER = 150
-CARD_W, CARD_H = CARD_COVER + 20, CARD_COVER + 62
+SMALL_COVER = 112   # карточки в поиске — помельче, чтобы осталось место трекам
 ITEM_ROLE = Qt.ItemDataRole.UserRole
 PIXMAP_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
+def card_size(cover: int) -> QSize:
+    return QSize(cover + 20, cover + 62)
+
+
 class CardDelegate(QStyledItemDelegate):
+    def __init__(self, parent, cover: int = CARD_COVER) -> None:
+        super().__init__(parent)
+        self.cover = cover
+
     def sizeHint(self, option, index) -> QSize:
-        return QSize(CARD_W, CARD_H)
+        return card_size(self.cover)
 
     def paint(self, painter: QPainter, option, index) -> None:
         item: BrowseItem = index.data(ITEM_ROLE)
@@ -32,7 +41,8 @@ class CardDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         rect = option.rect
-        cover = QRect(rect.left() + (rect.width() - CARD_COVER) // 2, rect.top() + 4, CARD_COVER, CARD_COVER)
+        size = self.cover
+        cover = QRect(rect.left() + (rect.width() - size) // 2, rect.top() + 4, size, size)
         clip = QPainterPath()
         if item.kind == "artist":
             clip.addEllipse(cover)
@@ -48,7 +58,7 @@ class CardDelegate(QStyledItemDelegate):
             painter.fillRect(cover, QColor(255, 255, 255, 25))
         painter.setClipping(False)
 
-        text = QRect(cover.left(), cover.bottom() + 6, CARD_COVER, 20)
+        text = QRect(cover.left(), cover.bottom() + 6, size, 20)
         font = QFont(option.font)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
@@ -68,21 +78,38 @@ class CardDelegate(QStyledItemDelegate):
 class ItemGrid(QListWidget):
     opened = Signal(object)  # BrowseItem
 
-    def __init__(self, images: ImageLoader) -> None:
+    def __init__(self, images: ImageLoader, cover: int = CARD_COVER, single_row: bool = False) -> None:
         super().__init__(objectName="ItemGrid")
         self._images = images
-        self._delegate = CardDelegate(self)
+        self._delegate = CardDelegate(self, cover)
         self.setItemDelegate(self._delegate)
         self.setViewMode(QListView.ViewMode.IconMode)
         self.setResizeMode(QListView.ResizeMode.Adjust)   # перестраивать сетку при смене ширины
         self.setMovement(QListView.Movement.Static)       # карточки не таскаются мышкой
-        self.setWrapping(True)
+        self.setWrapping(not single_row)
+        if single_row:
+            # Одна строка карточек: высота ровно под неё (+ полоса прокрутки вбок).
+            self.setFlow(QListView.Flow.LeftToRight)
+            self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+            self.setFixedHeight(card_size(cover).height() + 2 * 8 + 12)
+        self._single_row = single_row
         self.setUniformItemSizes(True)
         self.setSpacing(8)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.itemClicked.connect(lambda it: self.opened.emit(it.data(ITEM_ROLE)))
+
+    def wheelEvent(self, event) -> None:
+        # В одной строке колёсико крутит вбок: вертикальной прокрутки тут нет.
+        delta = event.angleDelta()
+        if self._single_row and abs(delta.y()) > abs(delta.x()):
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - delta.y())
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def set_items(self, items: list[BrowseItem]) -> None:
         self.clear()

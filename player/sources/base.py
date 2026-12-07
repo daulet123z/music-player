@@ -142,6 +142,11 @@ class Source(ABC):
         """Поиск. Не все источники умеют искать — по умолчанию нет."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает поиск")
 
+    def search_collections(self, query: str) -> list[BrowseItem]:
+        """Исполнители и альбомы по запросу — карточки над найденными треками.
+        Сеть — только из фона. По умолчанию — нет."""
+        return []
+
     def get_playlist(self, ref: str) -> RemotePlaylist:
         """Загрузить плейлист (или альбом) по ссылке или id. Медленно (сеть) — только из фона."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает плейлисты")
