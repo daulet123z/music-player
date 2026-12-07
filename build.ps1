@@ -8,11 +8,20 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = ".\.venv\Scripts\python.exe"
 
+# Открытая программа держит свои файлы — сборка упадёт. Не убиваем её
+# (потеряется место в треке), а просим закрыться по-хорошему: --quit.
+$running = Get-Process MusicPlayer -ErrorAction SilentlyContinue
+if ($running) {
+    Write-Host "Плеер запущен — закрываю его с сохранением…"
+    & ".\dist\MusicPlayer\MusicPlayer.exe" --quit
+    $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    if (Get-Process MusicPlayer -ErrorAction SilentlyContinue) {
+        throw "Плеер не закрылся. Выйдите из него: правый клик по значку в трее -> «Выход»."
+    }
+}
+
 & $py -m pip install -q -U "yt-dlp[default]" pyinstaller
 if ($LASTEXITCODE) { throw "pip не смог обновить пакеты" }
-
-# Программа может быть открыта — тогда её файлы заняты и сборка упадёт.
-Get-Process MusicPlayer -ErrorAction SilentlyContinue | Stop-Process -Force
 
 & $py -m PyInstaller MusicPlayer.spec --noconfirm --clean
 if ($LASTEXITCODE) { throw "сборка не удалась" }

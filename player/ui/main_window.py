@@ -35,8 +35,10 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QApplication,
     QSplitter,
     QStackedWidget,
+    QSystemTrayIcon,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -55,10 +57,12 @@ from .equalizer_dialog import EqualizerDialog
 from .icons import icon, liked_cover
 from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
+from .media_keys import GlobalMediaKeys
 from .slider import JumpSlider
 from .tasks import run_in_background
 from .video_window import VideoWindow
 from .track_list import TrackList, fmt, placeholder
+from .tray import TrayIcon
 
 SEEK_STEP = 10         # секунд на одно нажатие ← / →
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
@@ -106,6 +110,7 @@ class MainWindow(QMainWindow):
         self._playlist_id: int | None = None        # плейлист, открытый на странице
         self._playlist_cover_url = ""
         self._closing = False
+        self.tray: TrayIcon | None = None  # значок в трее — создаётся в _setup_tray
         # Режим клипа: окно с видео открыто — треки с клипом грузим вместе с картинкой.
         # Не сохраняется между запусками: видео тяжелее звука, включать — осознанно.
         self._video_mode = False
@@ -122,6 +127,9 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._connect_engine()
         self._add_shortcuts()
+        self._quitting = False            # True — закрыть по-настоящему, а не спрятать в трей
+        self._setup_tray()
+        self._setup_media_keys()
         self._restore_state()
 
     # =========================================================================
@@ -727,6 +735,67 @@ class MainWindow(QMainWindow):
 
     def _update_play_icon(self, show_play: bool) -> None:
         self.play_btn.setIcon(self._icon_play if show_play else self._icon_pause)
+        if self.tray is not None:
+            self.tray.set_playing(not show_play)
+
+    # =========================================================================
+    # Трей и глобальные медиаклавиши
+    # =========================================================================
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return  # трея нет (бывает в урезанных оболочках) — крестик просто закрывает
+        app_icon = QApplication.windowIcon()
+        if app_icon.isNull():
+            app_icon = icon("play", 32, "#ff0000")
+        self.tray = TrayIcon(
+            app_icon, self,
+            toggle_window=self.toggle_window, show_window=self.show_window,
+            play_pause=self.toggle_pause, next_track=self.next_track, previous_track=self.previous_track,
+            set_close_to_tray=lambda on: self.library.set_setting("close_to_tray", on),
+            quit_app=self.quit_app,
+        )
+        self.tray.close_to_tray_action.setChecked(self.library.get_setting("close_to_tray", True))
+        self.tray.show()
+        # Иначе Qt завершит программу, когда закроется последнее ВИДИМОЕ окно —
+        # например, окно клипа при спрятанном главном, и очередь не сохранится.
+        # Теперь выходим только сами, в closeEvent.
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+
+    def _setup_media_keys(self) -> None:
+        def stop() -> None:  # «Стоп» = пауза: останавливать совсем незачем
+            if self.track is not None and not self.engine.paused and not self.engine.finished:
+                self.engine.toggle_pause()
+        self.media_keys = GlobalMediaKeys({
+            "play_pause": self.toggle_pause, "next": self.next_track,
+            "previous": self.previous_track, "stop": stop,
+        })
+        # winId() создаёт окну его HWND — сообщения о клавишах приходят ему.
+        busy = self.media_keys.register(int(self.winId()))
+        if busy:
+            self.statusBar().showMessage(
+                f"Клавиши {' '.join(busy)} заняты другой программой — работают только в окне плеера.", 10000)
+
+    def nativeEvent(self, event_type, message):
+        # Сюда Qt отдаёт «сырые» сообщения Windows, которые сам не понимает.
+        if event_type == b"windows_generic_MSG" and self.media_keys.handle(int(message)):
+            return True, 0
+        return super().nativeEvent(event_type, message)
+
+    def show_window(self) -> None:
+        self.showNormal() if self.isMinimized() else self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def toggle_window(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+        else:
+            self.show_window()
+
+    def quit_app(self) -> None:
+        self._quitting = True
+        self.close()
 
     # =========================================================================
     # Поиск
@@ -1151,6 +1220,8 @@ class MainWindow(QMainWindow):
         self._ensure_lyrics()
         self._show_now_playing_cover(track)
         self._update_video_button()
+        if self.tray is not None:
+            self.tray.set_track(track.title, track.artist)
 
     def _show_now_playing_cover(self, track: Track) -> None:
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
@@ -1270,10 +1341,23 @@ class MainWindow(QMainWindow):
         self.engine.volume = value
 
     def closeEvent(self, event) -> None:
+        if self.tray is not None and not self._quitting and self.tray.close_to_tray_action.isChecked():
+            # Крестик — прячем в трей, музыка играет дальше.
+            event.ignore()
+            self.hide()
+            if not self.library.get_setting("tray_hint_shown", False):
+                self.tray.showMessage("Music Player", "Плеер продолжает играть здесь. "
+                                      "Выйти совсем — правый клик по значку → «Выход».")
+                self.library.set_setting("tray_hint_shown", True)
+            return
         # Сначала сохраняем (нужна позиция из ещё живого mpv), потом гасим mpv,
         # чтобы его поток не слал сигналы в удалённое окно. Запоздалые фоновые
         # ответы игнорируются по флагу _closing.
         self._save_state()
         self._closing = True
+        self.media_keys.unregister()
+        if self.tray is not None:
+            self.tray.hide()  # иначе значок «висит» у часов, пока на него не наведут мышь
         self.engine.close()
         super().closeEvent(event)
+        QApplication.instance().quit()  # см. setQuitOnLastWindowClosed в _setup_tray

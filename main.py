@@ -3,9 +3,10 @@
     .venv\\Scripts\\python main.py              — поиск в YouTube Music
     .venv\\Scripts\\python main.py песня.mp3    — сразу играть локальный файл
     .venv\\Scripts\\python main.py --check      — проверить путь до звука без окна
+    .venv\\Scripts\\python main.py --quit       — закрыть запущенный плеер (он может быть в трее)
 
 Собрать exe и ярлык на рабочем столе: build.ps1 (как — в его начале).
-У exe итог --check и ошибки пишутся в %LOCALAPPDATA%\\MusicPlayer\\player.log.
+У exe ошибки пишутся в %LOCALAPPDATA%\\MusicPlayer\\player.log, итог --check — в check.log.
 """
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ from player.library import Library
 from player.sources import LocalFileSource
 from player.sources.ytmusic import YouTubeMusicSource
 from player.ui.main_window import MainWindow
+from player.ui.single_instance import InstanceServer, is_first_instance, send_to_running
 from player.ui.theme import apply_dark_theme
 
 
@@ -27,7 +29,7 @@ from player.ui.theme import apply_dark_theme
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 
-def redirect_output_to_log() -> None:
+def redirect_output_to_log(name: str) -> None:
     """В exe без консоли sys.stdout/stderr = None, и любой print внутри
     библиотек (yt-dlp пишет предупреждения) уронил бы программу. Пишем всё
     в файл журнала — там же потом искать причину, если что-то сломалось."""
@@ -35,7 +37,7 @@ def redirect_output_to_log() -> None:
         return
     log_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
     log_dir.mkdir(parents=True, exist_ok=True)
-    log = open(log_dir / "player.log", "w", encoding="utf-8", buffering=1)
+    log = open(log_dir / name, "w", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = log
 
 
@@ -68,10 +70,41 @@ def main() -> None:
     # Имя приложения Qt использует для путей: кэш обложек ляжет в
     # %LOCALAPPDATA%\MusicPlayer\cache, а библиотека — в %APPDATA%\MusicPlayer.
     app.setApplicationName("MusicPlayer")
-    redirect_output_to_log()  # после имени: от него зависит папка журнала
     app.setWindowIcon(QIcon(str(BASE_DIR / "assets" / "icon.png")))
+    # Журнал --check — отдельный файл: проверка может идти при открытом плеере,
+    # и player.log работающего плеера стирать нельзя.
     if "--check" in sys.argv:
+        redirect_output_to_log("check.log")
         sys.exit(self_check())
+    already_running = not is_first_instance()
+    if "--quit" in sys.argv:
+        # Закрыть запущенный плеер по-хорошему, с сохранением очереди и места
+        # (так делает build.ps1 перед пересборкой).
+        sys.exit(0 if already_running and send_to_running("quit", wait=20) else 1)
+    file_arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if already_running:
+        # Плеер уже работает (или ещё грузится, или спрятан в трее) — показываем
+        # его, а файл из командной строки открываем в нём же. Второй не запускаем,
+        # даже если не дождались ответа.
+        send_to_running(f"open\t{file_arg}" if file_arg else "show", wait=30)
+        sys.exit(0)
+    # Только теперь, когда ясно, что мы — единственный плеер: журнал открывается
+    # на перезапись, и второй запуск не должен стирать журнал первого.
+    redirect_output_to_log("player.log")
+
+    def on_message(message: str) -> None:
+        if message == "quit":
+            window.quit_app()
+            return
+        window.show_window()
+        if message.startswith("open\t"):
+            window.open_path(message.split("\t", 1)[1])
+    # Канал открываем СРАЗУ, до долгой загрузки (~8 с): иначе двойной щелчок по
+    # ярлыку, пока плеер грузится, запустил бы второй плеер. Пришедшие сейчас
+    # сообщения Qt отдаст только в app.exec() — окно к тому времени уже есть
+    # (on_message берёт window в момент вызова, а не создания).
+    server = InstanceServer(on_message)  # noqa: F841 — живёт, пока работает программа
+
     apply_dark_theme(app)
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
     library = Library(data_dir / "library.db")
@@ -81,8 +114,9 @@ def main() -> None:
     sources = {s.name: s for s in (LocalFileSource(), YouTubeMusicSource())}
     window = MainWindow(Engine(), sources, library)
     window.show()
-    if len(sys.argv) > 1:
-        window.open_path(sys.argv[1])
+    if file_arg:
+        window.open_path(file_arg)
+
     code = app.exec()
     library.close()
     sys.exit(code)
