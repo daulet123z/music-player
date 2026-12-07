@@ -59,3 +59,26 @@ def test_same_cover_in_many_rows_is_requested_once():
     assert len(images.asked) == 1
     images.asked[0][1](QPixmap(10, 10))
     assert all(not view.item(r).icon().isNull() for r in range(10))
+
+
+def test_hint_when_row_selected_and_after_hover_pause():
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    import time
+    view = TrackList(FakeImages())
+    view.resize(400, 300)
+    view.show()
+    view.set_tracks([track(i) for i in range(5)])
+    hinted = []
+    view.track_hinted.connect(lambda t: hinted.append(t.id))
+    view.setCurrentRow(2)
+    assert hinted == ["2"]                      # выделили — сразу
+    pos = view.visualRect(view.model().index(4, 0)).center()
+    move = QMouseEvent(QMouseEvent.Type.MouseMove, QPointF(pos), QPointF(view.viewport().mapToGlobal(pos)),
+                       Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    view.mouseMoveEvent(move)
+    assert hinted == ["2"]                      # мышь только пришла — ещё ждём
+    end = time.time() + 2
+    while time.time() < end and len(hinted) < 2:
+        app.processEvents()
+    assert hinted == ["2", "4"]

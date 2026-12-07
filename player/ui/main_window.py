@@ -77,6 +77,7 @@ from .track_list import TrackList, fmt, placeholder
 from .tray import TrayIcon
 
 SEEK_STEP = 10         # секунд на одно нажатие ← / →
+PREPARE_LIMIT = 2        # одновременных заблаговременных загрузок ссылок
 LYRICS_SHIFT_STEP = 0.5  # шаг сдвига текста песни, с
 LYRICS_SHIFT_MAX = 30.0
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
@@ -190,6 +191,7 @@ class MainWindow(QMainWindow):
         self.equalizer = EqualizerSettings()     # настоящие значения — в _restore_state
         self.eq_dialog: EqualizerDialog | None = None
         self._prefetched: str | None = None
+        self._preparing = 0               # сколько «догадок» (_prepare) грузится сейчас
         self._resume_position: float | None = None  # где остановились в прошлый раз
         self._playlist_id: int | None = None        # плейлист, открытый на странице
         self._playlist_cover_url = ""
@@ -367,6 +369,7 @@ class MainWindow(QMainWindow):
         lst.link_filter = self._supports_artists
         lst.links_source = artist_links
         lst.artist_clicked.connect(self.open_artist_of)
+        lst.track_hinted.connect(self._prepare)
         self._track_lists.append(lst)
         for text, shortcut, slot in actions:
             action = QAction(text, lst)
@@ -1902,6 +1905,24 @@ class MainWindow(QMainWindow):
         self._autoplay_seed = None  # в следующий раз попробуем снова
         self._autoplay_play_when_ready = False
         self.statusBar().showMessage(f"Автоплей: не удалось подобрать похожие ({error}).", 6000)
+
+    def _prepare(self, track: Track) -> None:
+        """Догадка, что трек сейчас включат (мышь над строкой, выделили, первый
+        в поиске): заранее получить ссылку. У YouTube это ~5 с — к клику она
+        чаще всего уже готова. Не больше двух догадок одновременно и только по
+        трекам, ссылки на которые ещё нет, — чтобы не заваливать YouTube запросами."""
+        if track == self.track or (track.source, track.id) in self._offline_keys:
+            return
+        source = self.sources.get(track.source)
+        is_ready = getattr(source, "is_ready", None)
+        video = self._wants_video(track)
+        if source is None or is_ready is None or is_ready(track, video) or self._preparing >= PREPARE_LIMIT:
+            return
+        self._preparing += 1
+
+        def finished(_=None) -> None:
+            self._preparing -= 1
+        run_in_background(lambda: source.resolve(track, video=video), finished, finished)
 
     def _warm_up(self, track: Track) -> None:
         if (track.source, track.id) in self._offline_keys:

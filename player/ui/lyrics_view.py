@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem
 
@@ -19,6 +19,8 @@ from ..lyrics import Lyrics
 from . import theme
 
 USER_SCROLL_PAUSE = 4.0  # секунд без автопрокрутки после ручной прокрутки
+SCROLL_MS = 550          # плавная прокрутка к новой строке
+FADE_MS = 350            # строка плавно загорается / гаснет
 TIME_ROLE = Qt.ItemDataRole.UserRole
 PAD_X, PAD_Y = 14, 7     # отступы строки; те же, что #LyricsView::item в теме
 
@@ -46,11 +48,24 @@ class LyricsView(QListWidget):
         self._font.setPixelSize(19)
         self._font.setWeight(QFont.Weight.DemiBold)
         self.itemClicked.connect(self._on_click)
+        # Прокрутка — анимацией значения полосы прокрутки: текст «плывёт» к
+        # центру, а не прыгает. Мягкое торможение в конце (OutCubic).
+        self._scroll_anim = QPropertyAnimation(self.verticalScrollBar(), b"value", self)
+        self._scroll_anim.setDuration(SCROLL_MS)
+        self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fades: dict[int, QVariantAnimation] = {}  # строка -> её анимация цвета
 
     # --- Что показывать --------------------------------------------------------
 
+    def _stop_animations(self) -> None:
+        self._scroll_anim.stop()
+        for anim in self._fades.values():
+            anim.stop()
+        self._fades.clear()
+
     def show_message(self, text: str) -> None:
         """«Загружаю текст…», «Текст не найден» — вместо самого текста."""
+        self._stop_animations()
         self._lyrics = None
         self._current = -1
         self.clear()
@@ -62,6 +77,7 @@ class LyricsView(QListWidget):
         self.content_changed.emit()
 
     def set_lyrics(self, lyrics: Lyrics) -> None:
+        self._stop_animations()
         self._lyrics = lyrics
         self._current = -1
         self.clear()
@@ -125,17 +141,49 @@ class LyricsView(QListWidget):
         if index == self._current:
             return  # строка не сменилась — ничего не перерисовываем
         if 0 <= self._current < self.count():
-            self.item(self._current).setForeground(QColor(theme.TEXT_3))
+            self._fade(self._current, QColor(theme.TEXT_3))
         self._current = index
         if index < 0:
             return
-        item = self.item(index)
-        item.setForeground(QColor(theme.TEXT))
+        self._fade(index, QColor(theme.TEXT))
         if time.monotonic() - self._user_scrolled_at > USER_SCROLL_PAUSE:
-            self.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
+            self._scroll_to_center(self.item(index))
+
+    def _fade(self, row: int, color: QColor) -> None:
+        """Плавно перекрасить строку row в color (от её нынешнего цвета)."""
+        old = self._fades.pop(row, None)
+        if old is not None:
+            old.stop()
+        item = self.item(row)
+        anim = QVariantAnimation(self)
+        anim.setDuration(FADE_MS)
+        anim.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        anim.setStartValue(item.foreground().color())
+        anim.setEndValue(color)
+        # Строку ищем по номеру при каждом шаге: если текст успели сменить,
+        # анимации уже остановлены (_stop_animations), и сюда не попадём.
+        anim.valueChanged.connect(lambda c, row=row: self.item(row) and self.item(row).setForeground(c))
+        anim.finished.connect(lambda row=row, a=anim: self._fades.get(row) is a and self._fades.pop(row))
+        self._fades[row] = anim
+        anim.start()
+
+    def _scroll_to_center(self, item: QListWidgetItem) -> None:
+        bar = self.verticalScrollBar()
+        rect = self.visualItemRect(item)
+        target = bar.value() + rect.center().y() - self.viewport().height() // 2
+        target = max(bar.minimum(), min(bar.maximum(), target))
+        if abs(target - bar.value()) > self.viewport().height() * 3:
+            self._scroll_anim.stop()
+            bar.setValue(target)  # перемотали далеко — не катим через весь текст
+            return
+        self._scroll_anim.stop()
+        self._scroll_anim.setStartValue(bar.value())
+        self._scroll_anim.setEndValue(target)
+        self._scroll_anim.start()
 
     def wheelEvent(self, event) -> None:
         self._user_scrolled_at = time.monotonic()
+        self._scroll_anim.stop()  # крутят сами — не перебиваем анимацией
         super().wheelEvent(event)
 
     def _on_click(self, item: QListWidgetItem) -> None:

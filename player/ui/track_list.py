@@ -32,6 +32,7 @@ from .icons import icon
 from .images import ImageLoader, sized
 
 LIST_ICON = 44   # размер обложки в списках, px
+HINT_DELAY_MS = 350  # мышь на строке дольше — готовим ссылку на трек заранее
 ROW_HEIGHT = 60
 
 # У строки списка есть «слоты» для своих данных (roles).
@@ -218,6 +219,9 @@ class TrackList(QListWidget):
     rows_moved = Signal(list, int)
     # Клик по имени исполнителя во второй строке: (трек, имя, id исполнителя или "").
     artist_clicked = Signal(object, str, str)
+    # Мышь задержалась на строке (или строку выделили) — трек, скорее всего,
+    # сейчас включат. Окно заранее готовит ссылку на звук: клик сыграет сразу.
+    track_hinted = Signal(object)
 
     def __init__(self, images: ImageLoader) -> None:
         super().__init__()
@@ -234,6 +238,10 @@ class TrackList(QListWidget):
         self.link_filter: Callable[[Track], bool] = lambda track: False
         self.links_source: Callable[[Track], list[tuple[str, str]]] = lambda track: []
         self.hover_link: tuple[int, str] | None = None
+        self._hint_row = -1
+        self._hint_timer = QTimer(self, singleShot=True, interval=HINT_DELAY_MS)
+        self._hint_timer.timeout.connect(self._emit_hint)
+        self.currentRowChanged.connect(lambda row: self._hint(row, now=True))
         self._delegate = TrackDelegate(self)  # держим ссылку: setItemDelegate не владеет им
         self.setItemDelegate(self._delegate)
         self.setUniformItemSizes(True)        # все строки одной высоты — Qt не меряет каждую
@@ -291,10 +299,32 @@ class TrackList(QListWidget):
         if not event.buttons():  # во время перетаскивания ссылки не подсвечиваем
             link = self._link_at(event.position().toPoint())
             self._set_hover((link[0], link[2]) if link else None)
+            self._hint(self.indexAt(event.position().toPoint()).row())
         super().mouseMoveEvent(event)
+
+    def _hint(self, row: int, now: bool = False) -> None:
+        """Строка row «на прицеле»: подождать, не уйдёт ли мышь дальше (при
+        пролистывании мимо строк ничего не готовим), и сообщить окну."""
+        if row == self._hint_row and not now:
+            return
+        self._hint_row = row
+        self._hint_timer.stop()
+        if row < 0:
+            return
+        if now:
+            self._emit_hint()
+        else:
+            self._hint_timer.start()
+
+    def _emit_hint(self) -> None:
+        item = self.item(self._hint_row) if self._hint_row >= 0 else None
+        track = item.data(TRACK_ROLE) if item is not None else None
+        if track is not None:
+            self.track_hinted.emit(track)
 
     def leaveEvent(self, event) -> None:
         self._set_hover(None)
+        self._hint(-1)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
