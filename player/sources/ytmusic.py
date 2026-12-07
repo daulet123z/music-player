@@ -8,8 +8,8 @@ JS-«задачки», которыми YouTube защищает ссылки. �
 """
 from __future__ import annotations
 
-import json
 import locale
+import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -19,7 +19,6 @@ from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
-from ytmusicapi.auth.browser import setup_browser
 from ytmusicapi.helpers import initialize_headers
 from yt_dlp import YoutubeDL
 
@@ -83,48 +82,96 @@ class LoginError(Exception):
     """Вход не удался — текст можно показывать пользователю как есть."""
 
 
+# Из скопированного берём только то, что относится ко входу. Остальное
+# (User-Agent, версия клиента...) — стандартное от ytmusicapi: например,
+# User-Agent из DevTools с эмуляцией телефона заставил бы YouTube отвечать
+# мобильной разметкой, которую ytmusicapi не разбирает.
+_KEEP_HEADERS = {"cookie", "x-goog-authuser", "x-goog-visitor-id", "x-goog-pageid"}
+_HEADER_NAME = re.compile(r":?[A-Za-z][A-Za-z0-9-]*")
+
+
+def _headers_from_curl(text: str) -> dict[str, str]:
+    """Chrome «Копировать как cURL»: bash (-H 'имя: значение') или cmd (-H ^"…^").
+    Cookie Chrome кладёт отдельно: -b '…'."""
+    headers: dict[str, str] = {}
+    pattern = re.compile(r"""(-H|--header|-b|--cookie)\s+(?:\$?'((?:[^'\\]|\\.)*)'|\^"(.*?)\^"(?=\s|$))""", re.S)
+    for flag, bash_value, cmd_value in pattern.findall(text):
+        value = bash_value if bash_value else re.sub(r"\^(.)", r"\1", cmd_value)
+        if flag in ("-b", "--cookie"):
+            headers["cookie"] = value
+        elif ":" in value:
+            name, _, val = value.partition(":")
+            headers[name.strip().lower()] = val.strip()
+    return headers
+
+
+def _headers_from_lines(lines: list[str]) -> dict[str, str]:
+    """Заголовки, скопированные как текст. Понимает:
+    - «имя: значение» (Firefox Raw, «Copy request headers»);
+    - «имя<Tab>значение»;
+    - имя и значение на соседних строках (выделение мышью в DevTools Chrome);
+    - перенос длинного значения на следующую строку (Authorization и т.п.)."""
+    headers: dict[str, str] = {}
+    pending = ""   # прочитали имя — следующая строка его значение
+    last = ""
+    for line in lines:
+        if pending:
+            headers[pending] = line
+            last, pending = pending, ""
+            continue
+        if "\t" in line:
+            name, _, value = line.partition("\t")
+        elif ": " in line and _HEADER_NAME.fullmatch(line.split(": ", 1)[0]):
+            name, _, value = line.partition(": ")
+        elif _HEADER_NAME.fullmatch(line.rstrip(":")):
+            pending = line.rstrip(":").lower()
+            continue
+        elif last:
+            headers[last] += " " + line  # продолжение длинного значения
+            continue
+        else:
+            continue
+        last = name.strip().lower()
+        headers[last] = value.strip()
+    return headers
+
+
 def parse_login_text(text: str) -> dict[str, str]:
     """Превратить вставленное пользователем в заголовки для ytmusicapi.
 
-    Принимает:
-    - заголовки запроса, скопированные из DevTools (Chrome «Copy request
-      headers», Firefox «Raw»; в т.ч. формат Chrome «имя:» и значение на
-      следующей строке) — их разбирает сам ytmusicapi (setup_browser);
-    - или только значение cookie («a=1; b=2; ...»).
+    Принимает заголовки запроса к music.youtube.com в любом виде, в каком их
+    отдаёт DevTools (cURL, «имя: значение», выделенный мышью блок), или
+    только значение cookie («a=1; b=2; ...»).
 
     Главное в cookie — __Secure-3PAPISID: из него ytmusicapi на каждый запрос
     сам вычисляет подпись (заголовок authorization: SAPISIDHASH ...).
     """
-    text = text.strip().strip("'\"")
+    text = text.strip()
     if not text:
         raise LoginError("Вставь заголовки запроса или cookie")
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    # Несколько строк — это заголовки целиком; одна строка — только cookie.
-    if len(lines) > 1:
-        if not any(line.lower().startswith("x-goog-authuser") for line in lines):
-            # Номер аккаунта в браузере. Без него ytmusicapi не примет заголовки;
-            # 0 — первый (обычно единственный) аккаунт.
-            text += "\nx-goog-authuser: 0"
-        try:
-            headers = dict(json.loads(setup_browser(headers_raw=text)))
-        except Exception as err:
-            raise LoginError(f"Не получилось разобрать заголовки: {err}") from err
+    if text.lower().startswith("curl"):
+        parsed = _headers_from_curl(text)
+    elif len(lines) > 1:
+        parsed = _headers_from_lines(lines)
     else:
-        cookie = text.removeprefix("cookie:").removeprefix("Cookie:").strip()
-        if "=" not in cookie:
-            raise LoginError("Это не похоже ни на заголовки запроса, ни на cookie")
-        headers = dict(initialize_headers())
-        headers.update({"cookie": cookie, "x-goog-authuser": "0"})
+        parsed = {"cookie": text.strip("'\"").removeprefix("cookie:").removeprefix("Cookie:").strip()}
+    if "cookie" not in parsed:
+        raise LoginError("В скопированном нет cookie. Похоже, Chrome показал «предварительные "
+                         "заголовки» — обнови страницу (F5) при открытой панели и возьми новый запрос browse")
 
+    headers = dict(initialize_headers())
     headers = {k.lower(): v for k, v in headers.items()}
-    if "__Secure-3PAPISID=" not in headers.get("cookie", ""):
+    headers.update({k: v for k, v in parsed.items() if k in _KEEP_HEADERS})
+    # Номер аккаунта в браузере (0 — первый). Без него ytmusicapi не работает.
+    headers.setdefault("x-goog-authuser", "0")
+    if "__Secure-3PAPISID=" not in headers["cookie"]:
         raise LoginError("В cookie нет __Secure-3PAPISID. Скопируй запрос со страницы "
                          "music.youtube.com, на которой ты вошёл в аккаунт")
     headers.setdefault("origin", "https://music.youtube.com")
     # ytmusicapi узнаёт вход «через браузер» по слову SAPISIDHASH в authorization.
     # Значение не важно — настоящую подпись он сам считает на каждый запрос.
-    if "SAPISIDHASH" not in headers.get("authorization", ""):
-        headers["authorization"] = "SAPISIDHASH 0_0"
+    headers["authorization"] = "SAPISIDHASH 0_0"
     return headers
 
 

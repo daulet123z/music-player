@@ -24,6 +24,59 @@ def test_parse_chrome_headers():
     assert h["x-goog-authuser"] == "1"           # свой номер аккаунта сохраняем
     assert "SAPISIDHASH" in h["authorization"]    # чтобы ytmusicapi понял: вход через браузер
     assert not any(k.startswith((":", "sec")) for k in h)
+    assert "Test" not in h["user-agent"]          # User-Agent — стандартный, не из браузера
+
+
+CURL_BASH = (r"""curl 'https://music.youtube.com/youtubei/v1/browse?prettyPrint=false' \
+  -H 'accept: */*' \
+  -H 'authorization: SAPISIDHASH 1796651119_abc SAPISID1PHASH 1796651119_abc' \
+  -b 'COOKIE' \
+  -H 'user-agent: Mozilla/5.0 (Linux; Android 16; Pixel 10)' \
+  -H 'x-goog-authuser: 1' \
+  -H 'x-goog-visitor-id: Cgs3ZW' \
+  --data-raw $'{"context":{"client":{"hl":"ru","note":"it\'s"}}}'""").replace("COOKIE", COOKIE)
+
+CURL_CMD = (r"""curl ^"https://music.youtube.com/youtubei/v1/browse?prettyPrint=false^" ^
+  -H ^"accept: */*^" ^
+  -b ^"COOKIE^" ^
+  -H ^"x-goog-authuser: 1^" ^
+  --data-raw ^"^{^\^"context^\^":1^}^"
+""").replace("COOKIE", COOKIE.replace("%", "^%"))
+
+# Блок «Заголовки запроса», выделенный мышью в DevTools Chrome: имя и значение
+# на соседних строках, длинные значения переносятся.
+CHROME_SELECTION = f"""Authorization
+SAPISIDHASH 1796651119_abc
+SAPISID1PHASH
+1796651119_abc
+Content-Type
+application/json
+Cookie
+{COOKIE}
+Referer
+https://music.youtube.com/playlist?list=PL8
+Sec-Ch-Ua-Mobile
+?1
+User-Agent
+Mozilla/5.0 (Linux; Android 16; Pixel 10)
+X-Goog-Authuser
+1
+X-Goog-Visitor-Id
+Cgs3ZW"""
+
+
+@pytest.mark.parametrize("text", [CURL_BASH, CURL_CMD, CHROME_SELECTION,
+                                  "\n".join(f"{a}\t{b}" for a, b in [("Cookie", COOKIE), ("X-Goog-Authuser", "1")])])
+def test_parse_other_copy_formats(text):
+    h = parse_login_text(text)
+    assert h["cookie"] == COOKIE
+    assert h["x-goog-authuser"] == "1"
+    assert "Android" not in h["user-agent"]
+
+
+def test_parse_provisional_headers_without_cookie():
+    with pytest.raises(LoginError, match="F5"):
+        parse_login_text("Authorization\nSAPISIDHASH 1_a\nX-Goog-Authuser\n1")
 
 
 def test_parse_headers_without_authuser_gets_default():
