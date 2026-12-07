@@ -57,6 +57,7 @@ from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
 from .slider import JumpSlider
 from .tasks import run_in_background
+from .video_window import VideoWindow
 from .track_list import TrackList, fmt, placeholder
 
 SEEK_STEP = 10         # секунд на одно нажатие ← / →
@@ -105,6 +106,11 @@ class MainWindow(QMainWindow):
         self._playlist_id: int | None = None        # плейлист, открытый на странице
         self._playlist_cover_url = ""
         self._closing = False
+        # Режим клипа: окно с видео открыто — треки с клипом грузим вместе с картинкой.
+        # Не сохраняется между запусками: видео тяжелее звука, включать — осознанно.
+        self._video_mode = False
+        self.video_window: VideoWindow | None = None
+        self._continue_request = -1       # запуск, который должен продолжить с текущего места
         # Иконки рисуются кодом (icons.py) — создаём один раз.
         self._icon_play = icon("play", 36)
         self._icon_pause = icon("pause", 36)
@@ -430,8 +436,13 @@ class MainWindow(QMainWindow):
         self.eq_btn = self._tool_button(icon("eq", 22, "#aaaaaa"), "Эквалайзер (Ctrl+E)", size=22)
         self.eq_btn.setCheckable(True)
         self.eq_btn.clicked.connect(self.show_equalizer)
+        # Клип: кнопка подсвечена, пока открыто окно видео.
+        self.video_btn = self._tool_button(icon("video", 22, "#aaaaaa"), "Смотреть клип (Ctrl+Shift+V)", size=22)
+        self.video_btn.setCheckable(True)
+        self.video_btn.setEnabled(False)
+        self.video_btn.toggled.connect(self.set_video_mode)
         right = self._row(self.volume_icon, self.volume_slider, 12, self.shuffle_btn, self.repeat_btn,
-                          self.eq_btn, self.open_btn, self.lyrics_btn, self.queue_btn)
+                          self.eq_btn, self.video_btn, self.open_btn, self.lyrics_btn, self.queue_btn)
 
         row = QHBoxLayout()
         row.setContentsMargins(12, 2, 16, 8)
@@ -495,6 +506,68 @@ class MainWindow(QMainWindow):
         self.library.set_setting("equalizer", settings.to_dict())
         self.eq_btn.setChecked(settings.enabled)
 
+    # --- Клип ------------------------------------------------------------------
+
+    def _has_video(self, track: Track | None) -> bool:
+        return track is not None and self.sources[track.source].has_video(track)
+
+    def _wants_video(self, track: Track) -> bool:
+        """Грузить ли трек вместе с картинкой."""
+        return self._video_mode and self._has_video(track)
+
+    def _shortcut_video(self) -> None:
+        if self.video_btn.isEnabled():
+            self.video_btn.toggle()
+
+    def _update_video_button(self) -> None:
+        # Кнопка доступна, если у трека есть клип — или режим уже включён
+        # (чтобы его можно было выключить на треке без клипа).
+        self.video_btn.setEnabled(self._video_mode or self._has_video(self.track))
+
+    def set_video_mode(self, on: bool) -> None:
+        if on == self._video_mode or self._closing:
+            return
+        self._video_mode = on
+        if on:
+            if self.video_window is None:
+                self.video_window = VideoWindow(self)
+                self.video_window.closed.connect(lambda: self.video_btn.setChecked(False))
+                self.video_window.pause_requested.connect(self.toggle_pause)
+                # Номер окна отдаём mpv один раз: окно потом только прячем/показываем.
+                self.engine.set_video_window(self.video_window.surface_id())
+            self.video_window.show()
+            self.video_window.raise_()
+            self._show_video_state()
+            track = self.track
+            if self._has_video(track) and not self._loading and self._resume_position is None \
+                    and not self.engine.finished:
+                # Трек уже играет одним звуком — перезапускаем его с картинкой.
+                # Пока клип грузится (7–11 с), звук играет дальше, а начнём
+                # с того места, где будем В МОМЕНТ готовности (_continue_request).
+                self.play_track(track)
+                self._continue_request = self._play_request
+        else:
+            self.engine.hide_video()  # звук не прерываем
+            if self.video_window is not None and self.video_window.isVisible():
+                self.video_window.hide()
+        self._update_video_button()
+
+    def _show_video_state(self, stream: Stream | None = None) -> None:
+        """Что показать в окне клипа для текущего трека."""
+        window = self.video_window
+        if window is None or not self._video_mode:
+            return
+        track = self.track
+        if track is None:
+            window.show_message("Ничего не играет.")
+        elif not self._has_video(track):
+            window.show_message("У этого трека нет клипа — играет только звук.\n"
+                                "Клипы есть у результатов с пометкой «Видео».", track.title)
+        elif stream is None or not stream.video:
+            window.show_message("Загружаю клип…", track.title)
+        else:
+            window.show_video(track.title)
+
     def toggle_queue_panel(self) -> None:
         """Кнопка очереди / Ctrl+Q: показать очередь; если она уже видна — скрыть панель."""
         if self.queue_panel.isHidden():
@@ -526,6 +599,8 @@ class MainWindow(QMainWindow):
             "Ctrl+Q": self.toggle_queue_panel,
             "Ctrl+T": self.toggle_lyrics,
             "Ctrl+E": self.show_equalizer,
+            # Не Ctrl+V: он нужен полю поиска для вставки.
+            "Ctrl+Shift+V": self._shortcut_video,
             # Мультимедийные клавиши клавиатуры (пока — когда окно в фокусе)
             "Media Play": self.toggle_pause,
             "Toggle Media Play/Pause": self.toggle_pause,
@@ -945,7 +1020,8 @@ class MainWindow(QMainWindow):
 
     def _warm_up(self, track: Track) -> None:
         source = self.sources[track.source]
-        run_in_background(lambda: source.resolve(track), lambda _: None, lambda _: None)
+        video = self._wants_video(track)
+        run_in_background(lambda: source.resolve(track, video=video), lambda _: None, lambda _: None)
 
     # =========================================================================
     # Сохранение и восстановление состояния
@@ -1074,6 +1150,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{track.title} — Music Player")
         self._ensure_lyrics()
         self._show_now_playing_cover(track)
+        self._update_video_button()
 
     def _show_now_playing_cover(self, track: Track) -> None:
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
@@ -1103,9 +1180,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Загрузка…")
         self._refresh_queue()
 
+        self._show_video_state()
         source = self.sources[track.source]
+        video = self._wants_video(track)
         run_in_background(
-            lambda: source.resolve(track),
+            lambda: source.resolve(track, video=video),
             lambda stream: self._on_resolved(request, stream, start),
             lambda error: self._on_resolve_failed(request, error),
         )
@@ -1114,7 +1193,13 @@ class MainWindow(QMainWindow):
         if request != self._play_request or self._closing:
             return  # пользователь уже выбрал другой трек (или закрыл окно)
         self._loading = False
+        if request == self._continue_request and not self.engine.finished:
+            start = self.engine.position or start  # включили клип: продолжаем с того места, где звук сейчас
+        if stream.video and not self._video_mode:
+            # Клип выключили, пока он грузился: играем из того же ответа только звук.
+            stream = Stream(uri=stream.audio_uri or stream.uri, headers=stream.headers)
         self.engine.play(stream, start=start)
+        self._show_video_state(stream)
         if self.engine.paused:
             self.engine.toggle_pause()
         self.statusBar().clearMessage()

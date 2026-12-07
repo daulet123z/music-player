@@ -19,5 +19,5 @@ class LocalFileSource(Source):
             raise ValueError(f"Неподдерживаемое расширение: {path.suffix}")
         return Track(source=self.name, id=str(path), title=path.stem)
 
-    def resolve(self, track: Track) -> Stream:
+    def resolve(self, track: Track, video: bool = False) -> Stream:  # видео с диска пока не показываем
         return Stream(uri=track.id)  # для файла «поток» — это просто путь

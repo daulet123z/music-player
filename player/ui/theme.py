@@ -108,6 +108,13 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #PanelTab:hover {{ color: {TEXT}; }}
 #PanelTab:checked {{ color: {TEXT}; border-bottom-color: {TEXT}; }}
 
+/* --- Окно клипа -------------------------------------------------------- */
+#VideoSurface {{ background: #000000; }}
+#VideoMessage {{ background: #000000; color: {TEXT_2}; font-size: 15px; padding: 20px; }}
+#VideoBar {{ background: {SURFACE}; }}
+#VideoTitle {{ color: {TEXT}; font-weight: 600; }}
+#PillButton:checked {{ background: {TEXT}; color: #000000; border-color: {TEXT}; }}
+
 /* --- Эквалайзер -------------------------------------------------------- */
 #EqualizerDialog {{ background: {SURFACE}; }}
 #EqValue {{ color: {TEXT}; font-size: 12px; min-width: 34px; }}

@@ -35,9 +35,15 @@ class Track:
 
 @dataclass(frozen=True)
 class Stream:
-    """То, что можно отдать движку: адрес + HTTP-заголовки (для онлайн-потоков)."""
+    """То, что можно отдать движку: адрес + HTTP-заголовки (для онлайн-потоков).
+
+    video=True — в uri есть картинка. У YouTube картинка и звук отдаются
+    раздельно: тогда звук лежит в audio_uri, и mpv играет их вместе.
+    """
     uri: str
     headers: dict[str, str] = field(default_factory=dict)
+    video: bool = False
+    audio_uri: str = ""
 
 
 @dataclass(frozen=True)
@@ -54,9 +60,16 @@ class Source(ABC):
     name: str  # совпадает с Track.source
 
     @abstractmethod
-    def resolve(self, track: Track) -> Stream:
+    def resolve(self, track: Track, video: bool = False) -> Stream:
         """Получить поток для трека. Может идти в сеть и занимать секунды —
-        поэтому в GUI вызывается только из фонового потока."""
+        поэтому в GUI вызывается только из фонового потока.
+
+        video=True — нужен поток с картинкой (если у трека она есть). Источник
+        без видео может просто вернуть звук: окно поймёт по Stream.video."""
+
+    def has_video(self, track: Track) -> bool:
+        """Есть ли у трека клип, который стоит показывать."""
+        return False
 
     def forget(self, track: Track) -> None:
         """Забыть закэшированный поток трека (если источник кэширует): он

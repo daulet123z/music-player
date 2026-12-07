@@ -110,7 +110,15 @@ def _eq(p: QPainter) -> None:
         p.drawEllipse(QRectF(x - 2.6, knob - 2.6, 5.2, 5.2))
 
 
+def _video(p: QPainter) -> None:
+    # Экран со скруглёнными углами и треугольник «play» внутри (вырезан).
+    screen = QPainterPath()
+    screen.addRoundedRect(QRectF(2.5, 5, 19, 14), 3, 3)
+    p.fillPath(screen.subtracted(_poly((10, 8.5), (16, 12), (10, 15.5))), p.brush())
+
+
 SHAPES: dict[str, Callable[[QPainter], None]] = {
+    "video": _video,
     "eq": _eq,
     "lyrics": _lyrics,
     "play": _play, "pause": _pause, "prev": _prev, "next": _next,
