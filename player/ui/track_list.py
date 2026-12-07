@@ -13,8 +13,10 @@ Music (название белым, под ним исполнитель сер�
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
+from typing import Callable
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QListWidget,
@@ -124,21 +126,14 @@ class TrackDelegate(QStyledItemDelegate):
         font = QFont(option.font)
         painter.setFont(font)
         duration = fmt(track.duration) if track.duration else ""
-        dur_w = painter.fontMetrics().horizontalAdvance("00:00:00") if duration else 0
-        dur_rect = QRect(rect.right() - self.PAD - dur_w, rect.top(), dur_w, rect.height())
+        dur_rect, mark, left, width = self._layout(rect, track, font)
         painter.setPen(QColor(theme.TEXT_2))
         painter.drawText(dur_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, duration)
         # Скачан для офлайна — значок слева от длительности.
-        text_right = dur_rect.left()
-        if (track.source, track.id) in getattr(self.parent(), "offline_keys", ()):
-            size = 16
-            mark = QRect(dur_rect.left() - 10 - size, rect.top() + (rect.height() - size) // 2, size, size)
+        if mark is not None:
             self._offline_icon.paint(painter, mark)
-            text_right = mark.left()
 
         # Посередине — две строки текста, обрезанные «…», если не влезают.
-        left = cover.right() + 12
-        width = max(text_right - 12 - left, 10)
         half = rect.height() // 2
         title_font = QFont(font)
         title_font.setWeight(QFont.Weight.Bold if playing else QFont.Weight.DemiBold)
@@ -159,7 +154,61 @@ class TrackDelegate(QStyledItemDelegate):
         sub = painter.fontMetrics().elidedText(second, Qt.TextElideMode.ElideRight, width)
         painter.drawText(QRect(left, rect.top() + half + 1, width, half),
                          Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, sub)
+        # Имя исполнителя под мышью — белым и подчёркнутым, как ссылка.
+        hover = getattr(self.parent(), "hover_link", None)
+        if hover is not None and hover[0] == index.row():
+            for box, name, _ in self.artist_spans(rect, track, font, self.parent().links_for(track)):
+                if name == hover[1]:
+                    painter.setPen(QColor(theme.TEXT))
+                    link_font = QFont(font)
+                    link_font.setUnderline(True)
+                    painter.setFont(link_font)
+                    text = painter.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, box.width())
+                    painter.drawText(box, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
         painter.restore()
+
+    def _layout(self, rect: QRect, track: Track, font: QFont) -> tuple[QRect, QRect | None, int, int]:
+        """Где что в строке: длительность, значок «скачано», начало и ширина текста."""
+        fm = QFontMetrics(font)
+        dur_w = fm.horizontalAdvance("00:00:00") if track.duration else 0
+        dur_rect = QRect(rect.right() - self.PAD - dur_w, rect.top(), dur_w, rect.height())
+        text_right, mark = dur_rect.left(), None
+        if (track.source, track.id) in getattr(self.parent(), "offline_keys", ()):
+            size = 16
+            mark = QRect(dur_rect.left() - 10 - size, rect.top() + (rect.height() - size) // 2, size, size)
+            text_right = mark.left()
+        left = rect.left() + self.PAD + LIST_ICON - 1 + 12  # = cover.right() + 12
+        return dur_rect, mark, left, max(text_right - 12 - left, 10)
+
+    def artist_spans(self, rect: QRect, track: Track, font: QFont,
+                     links: list[tuple[str, str]]) -> list[tuple[QRect, str, str]]:
+        """Прямоугольники имён исполнителей во второй строке: [(где, имя, id)].
+        Имя, которого нет в подписи (в SoundCloud подпись — исполнитель из
+        метаданных, а ссылка — на загрузившего), — вся подпись ведёт к первому."""
+        if not links or not track.artist:
+            return []
+        fm = QFontMetrics(font)
+        _, _, left, width = self._layout(rect, track, font)
+        half = rect.height() // 2
+        prefix = "Видео • " if track.kind == "video" else ""
+        x0 = left + fm.horizontalAdvance(prefix)
+        right = left + width
+        spans, start = [], 0
+        for name, aid in links:
+            pos = track.artist.find(name, start)
+            if pos < 0:
+                continue
+            start = pos + len(name)
+            x = x0 + fm.horizontalAdvance(track.artist[:pos])
+            w = min(fm.horizontalAdvance(name), right - x)
+            if w > 4:
+                spans.append((QRect(x, rect.top() + half + 1, w, fm.height()), name, aid))
+        if not spans:
+            name, aid = links[0]
+            w = min(fm.horizontalAdvance(track.artist), right - x0)
+            if w > 4:
+                spans.append((QRect(x0, rect.top() + half + 1, w, fm.height()), name, aid))
+        return spans
 
 
 class TrackList(QListWidget):
@@ -167,6 +216,8 @@ class TrackList(QListWidget):
     # to_row (номер до переноса; count() — в конец). Сами строки список НЕ
     # двигает: переставляет владелец данных (очередь) и перерисовывает список.
     rows_moved = Signal(list, int)
+    # Клик по имени исполнителя во второй строке: (трек, имя, id исполнителя или "").
+    artist_clicked = Signal(object, str, str)
 
     def __init__(self, images: ImageLoader) -> None:
         super().__init__()
@@ -178,6 +229,11 @@ class TrackList(QListWidget):
         self._rows_by_url: dict[str, list[int]] = {}  # URL ещё не загруженной обложки -> строки
         self._asked: set[str] = set()                 # уже запрошенные (одна обложка альбома — на много строк)
         self._covers_pending = False
+        # Какие треки умеют вести к исполнителю (решает окно: локальные файлы — нет)
+        # и куда ведут имена. Под мышью — (строка, имя) или None.
+        self.link_filter: Callable[[Track], bool] = lambda track: False
+        self.links_source: Callable[[Track], list[tuple[str, str]]] = lambda track: []
+        self.hover_link: tuple[int, str] | None = None
         self._delegate = TrackDelegate(self)  # держим ссылку: setItemDelegate не владеет им
         self.setItemDelegate(self._delegate)
         self.setUniformItemSizes(True)        # все строки одной высоты — Qt не меряет каждую
@@ -208,6 +264,54 @@ class TrackList(QListWidget):
         self.setUpdatesEnabled(True)
         self.verticalScrollBar().setValue(scroll)  # чтобы список не прыгал наверх
         self._schedule_covers()
+
+    # --- Ссылки на исполнителей ------------------------------------------------
+
+    def links_for(self, track: Track) -> list[tuple[str, str]]:
+        return self.links_source(track) if self.link_filter(track) else []
+
+    def _link_at(self, pos: QPoint) -> tuple[int, Track, str, str] | None:
+        index = self.indexAt(pos)
+        track = index.data(TRACK_ROLE) if index.isValid() else None
+        if track is None:
+            return None
+        for box, name, aid in self._delegate.artist_spans(self.visualRect(index), track, self.font(),
+                                                          self.links_for(track)):
+            if box.contains(pos):
+                return index.row(), track, name, aid
+        return None
+
+    def _set_hover(self, hover: tuple[int, str] | None) -> None:
+        if hover != self.hover_link:
+            self.hover_link = hover
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if hover else Qt.CursorShape.ArrowCursor)
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event) -> None:
+        if not event.buttons():  # во время перетаскивания ссылки не подсвечиваем
+            link = self._link_at(event.position().toPoint())
+            self._set_hover((link[0], link[2]) if link else None)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._set_hover(None)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            link = self._link_at(event.position().toPoint())
+            if link:
+                event.accept()
+                self._set_hover(None)
+                self.artist_clicked.emit(link[1], link[2], link[3])
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if self._link_at(event.position().toPoint()):
+            event.accept()  # двойной клик по имени — не «играть трек»
+            return
+        super().mouseDoubleClickEvent(event)
 
     # --- Перетаскивание строк ---------------------------------------------------
 

@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import random
 import time
+from dataclasses import dataclass, field
 from typing import Callable
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -53,10 +54,13 @@ from ..equalizer import EqualizerSettings
 from ..library import Library
 from ..lyrics import Lyrics, find_lyrics
 from ..queue import PlayQueue, Repeat
-from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
+from ..sources import (ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
+                       split_artist_names)
 from ..sources.local import AUDIO_EXTENSIONS
 from ..vault import Vault
+from . import theme
 from .bridge import EngineBridge
+from .browse import ItemGrid
 from .collection import COVER, CollectionHeader, fmt_size
 from .connections import ConnectionsPage, LoginDialog, Platform
 from .downloads import DownloadManager
@@ -79,13 +83,35 @@ NOW_PLAYING_ICON = 48  # обложка в панели плеера
 # Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
 # Номер страницы = номер строки в верхнем меню (Поиск, Понравившиеся, Скачанное);
 # страница плейлиста — последней: она открывается из списка плейлистов.
-PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST = range(5)
+PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST, PAGE_ARTIST = range(6)
 SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
 # Что даёт подключение — подпись на карточке площадки.
 PLATFORM_ABOUT = {
     "ytmusic": "Твои плейлисты и «Понравившиеся» из аккаунта.",
     "soundcloud": "Твои лайки, плейлисты и альбомы, а ещё плейлисты, которые ты лайкнул.",
 }
+
+
+@dataclass
+class BrowseState:
+    """Один шаг на странице исполнителя: исполнитель или открытый с неё альбом.
+    Шаги лежат стопкой — «Назад» снимает верхний и показывает предыдущий
+    без повторной загрузки."""
+    kind: str                         # "artist" или "album"
+    source: str
+    title: str                        # что показать, пока грузится
+    artist: ArtistPage | None = None
+    playlist: RemotePlaylist | None = None
+    item: BrowseItem | None = None    # карточка, из которой открыли альбом
+    section: int = 0                  # выбранный раздел исполнителя
+    error: str = ""
+
+
+def artist_links(track: Track) -> list[tuple[str, str]]:
+    """Куда ведут имена исполнителей трека: [(имя, id)]. id "" — искать по имени."""
+    if track.artists:
+        return list(track.artists)
+    return [(name, "") for name in split_artist_names(track.artist)]
 
 
 class ElidedLabel(QLabel):
@@ -100,6 +126,46 @@ class ElidedLabel(QLabel):
         p.setPen(self.palette().color(self.foregroundRole()))
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
         p.drawText(self.rect(), int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
+
+
+class LinkLabel(ElidedLabel):
+    """Имя исполнителя в панели плеера: под мышью подчёркивается, клик — clicked."""
+    clicked = Signal()
+
+    def __init__(self, text: str = "", **kwargs) -> None:
+        super().__init__(text, **kwargs)
+        self.link_enabled = False
+
+    def set_link_enabled(self, on: bool) -> None:
+        self.link_enabled = on
+        self.setCursor(Qt.CursorShape.PointingHandCursor if on else Qt.CursorShape.ArrowCursor)
+        self.setToolTip("Открыть страницу исполнителя" if on else "")
+
+    def enterEvent(self, event) -> None:
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        if self.link_enabled and self.underMouse():
+            font = self.font()
+            font.setUnderline(True)
+            p = QPainter(self)
+            p.setFont(font)
+            p.setPen(QColor(theme.TEXT))
+            text = p.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+            p.drawText(self.rect(), int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
+            return
+        super().paintEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if self.link_enabled and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            return
+        super().mousePressEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -125,6 +191,12 @@ class MainWindow(QMainWindow):
         self._resume_position: float | None = None  # где остановились в прошлый раз
         self._playlist_id: int | None = None        # плейлист, открытый на странице
         self._playlist_cover_url = ""
+        # Страница исполнителя: стопка шагов, откуда пришли и номер запроса
+        # (ответ на устаревший запрос — пользователь уже ушёл — выбрасываем).
+        self._browse_stack: list[BrowseState] = []
+        self._browse_origin = PAGE_SEARCH
+        self._browse_request = 0
+        self._browse_cover_url = ""
         self._closing = False
         self.tray: TrayIcon | None = None  # значок в трее — создаётся в _setup_tray
         # Режим клипа: окно с видео открыто — треки с клипом грузим вместе с картинкой.
@@ -188,6 +260,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._build_downloads_page()) # PAGE_DOWNLOADS
         self.pages.addWidget(self._build_connections_page())  # PAGE_CONNECTIONS
         self.pages.addWidget(self._build_playlist_page())  # PAGE_PLAYLIST
+        self.pages.addWidget(self._build_artist_page())    # PAGE_ARTIST
 
         self.queue_panel = self._build_queue_panel()
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -289,6 +362,9 @@ class MainWindow(QMainWindow):
         """
         lst = TrackList(self.images)
         lst.offline_keys = self._offline_keys
+        lst.link_filter = self._supports_artists
+        lst.links_source = artist_links
+        lst.artist_clicked.connect(self.open_artist_of)
         self._track_lists.append(lst)
         for text, shortcut, slot in actions:
             action = QAction(text, lst)
@@ -418,6 +494,52 @@ class MainWindow(QMainWindow):
         )
         return self._page(header, self.playlist_tracks, margins=False)
 
+    def _build_artist_page(self) -> QWidget:
+        """Исполнитель (или альбом, открытый с его страницы): шапка, разделы
+        «Популярное / Альбомы / …» кнопками и под ними треки или карточки."""
+        back = QPushButton("←  Назад", objectName="PillButton")
+        back.setCursor(Qt.CursorShape.PointingHandCursor)
+        back.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        back.clicked.connect(self.browse_back)
+        header = self.artist_header = CollectionHeader()
+        header.play_btn.clicked.connect(lambda: self._play_browse(shuffle=False))
+        header.shuffle_btn.clicked.connect(lambda: self._play_browse(shuffle=True))
+        self.save_album_btn = header.add_button("＋ В мои плейлисты", "Сохранить в боковое меню")
+        self.save_album_btn.clicked.connect(self._save_browse_album)
+
+        self.artist_sections = QHBoxLayout()
+        self.artist_sections.setSpacing(8)
+        self.artist_section_group = QButtonGroup(self)
+        self.artist_section_group.setExclusive(True)
+        sections = QWidget()
+        sections_row = QHBoxLayout(sections)
+        sections_row.setContentsMargins(16, 0, 0, 0)
+        sections_row.addLayout(self.artist_sections)
+        sections_row.addStretch()
+        self.artist_sections_widget = sections
+
+        self.artist_tracks = self._new_track_list(
+            [("Играть", None, lambda: self.play_list(self.artist_tracks.tracks(), self.artist_tracks.currentRow()))]
+            + self._queue_actions(lambda: self.artist_tracks)
+        )
+        self.artist_tracks.itemActivated.connect(
+            lambda item: self.play_list(self.artist_tracks.tracks(), self.artist_tracks.row(item))
+        )
+        self.artist_items = ItemGrid(self.images)
+        self.artist_items.opened.connect(self.open_browse_item)
+        self.artist_body = QStackedWidget()
+        self.artist_body.addWidget(self.artist_tracks)
+        self.artist_body.addWidget(self.artist_items)
+
+        top = QWidget()
+        top_layout = QVBoxLayout(top)
+        top_layout.setContentsMargins(8, 10, 0, 0)
+        top_layout.setSpacing(0)
+        top_layout.addWidget(back)
+        top_layout.addWidget(header)
+        top_layout.addWidget(sections)
+        return self._page(top, self.artist_body, margins=False)
+
     @staticmethod
     def _page(top: QWidget, body: QWidget, margins: bool = True) -> QWidget:
         """Страница: сверху поле поиска или шапка плейлиста, под ней список.
@@ -527,7 +649,8 @@ class MainWindow(QMainWindow):
         self.cover_label.setFixedSize(NOW_PLAYING_ICON, NOW_PLAYING_ICON)
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
         self.title_label = ElidedLabel("Ничего не играет", objectName="NowTitle")
-        self.artist_label = ElidedLabel("", objectName="NowArtist")
+        self.artist_label = LinkLabel("", objectName="NowArtist")
+        self.artist_label.clicked.connect(self._open_current_artist)
         titles = QVBoxLayout()
         titles.setSpacing(0)
         titles.addStretch()
@@ -771,6 +894,8 @@ class MainWindow(QMainWindow):
         if downloaded and lst is not self.downloads_list:  # там это уже есть среди действий списка
             menu.addAction("Удалить скачанное" + (f" ({len(downloaded)})" if len(downloaded) > 1 else ""),
                            lambda: self.remove_downloads(downloaded))
+
+        self._add_artist_actions(menu, tracks[0])
 
         # Подменю строим каждый раз заново — список плейлистов мог измениться.
         submenu = menu.addMenu("Добавить в плейлист")
@@ -1183,6 +1308,200 @@ class MainWindow(QMainWindow):
         if remote.skipped:
             message += f" (пропущено недоступных: {remote.skipped})"
         self.statusBar().showMessage(message, 8000)
+
+    # =========================================================================
+    # Страница исполнителя
+    # =========================================================================
+
+    def _open_current_artist(self) -> None:
+        """Клик по исполнителю в панели плеера: один — сразу, несколько — меню."""
+        track = self.track
+        if track is None:
+            return
+        links = artist_links(track)
+        if len(links) == 1:
+            self.open_artist(track.source, links[0][1], links[0][0])
+        elif links:
+            menu = QMenu(self)
+            for name, aid in links:
+                menu.addAction(name, lambda n=name, a=aid: self.open_artist(track.source, a, n))
+            menu.exec(self.artist_label.mapToGlobal(QPoint(0, self.artist_label.height())))
+
+    def _supports_artists(self, track: Track) -> bool:
+        source = self.sources.get(track.source)
+        return bool(source and source.supports_artists)
+
+    def _add_artist_actions(self, menu: QMenu, track: Track) -> None:
+        """«Перейти к исполнителю» — одним пунктом или подменю, если их несколько."""
+        if not self._supports_artists(track):
+            return
+        links = artist_links(track)
+        if len(links) == 1:
+            name, aid = links[0]
+            menu.addAction(f"Перейти к исполнителю: {name}",
+                           lambda: self.open_artist(track.source, aid, name))
+        elif links:
+            sub = menu.addMenu("Перейти к исполнителю")
+            for name, aid in links:
+                sub.addAction(name, lambda n=name, a=aid: self.open_artist(track.source, a, n))
+
+    def open_artist_of(self, track: Track, name: str, artist_id: str) -> None:
+        """Клик по имени исполнителя (в списке или в панели плеера)."""
+        if self._supports_artists(track):
+            self.open_artist(track.source, artist_id, name)
+
+    def open_artist(self, source_name: str, artist_id: str, name: str) -> None:
+        if self.pages.currentIndex() != PAGE_ARTIST:
+            # Пришли с обычной страницы — новая «стопка», «Назад» вернёт туда.
+            self._browse_origin = self.pages.currentIndex()
+            self._browse_stack = []
+        top = self._browse_stack[-1] if self._browse_stack else None
+        if top and top.kind == "artist" and top.artist and top.source == source_name \
+                and artist_id and top.artist.id == artist_id:
+            return  # уже на его странице
+        state = BrowseState("artist", source_name, name)
+        self._browse_stack.append(state)
+        self._open_page(PAGE_ARTIST)
+        self._render_browse()
+        source = self.sources[source_name]
+
+        def load() -> ArtistPage:
+            aid = artist_id or source.find_artist(name)
+            if not aid:
+                raise LookupError(f"Не нашёл исполнителя «{name}»")
+            return source.get_artist(aid, name)
+        self._browse_load(state, load, lambda page: setattr(state, "artist", page))
+
+    def open_browse_item(self, item: BrowseItem) -> None:
+        current = self._browse_stack[-1] if self._browse_stack else None
+        if current is None:
+            return
+        if item.kind == "artist":
+            self.open_artist(current.source, item.id, item.title)
+            return
+        state = BrowseState("album", current.source, item.title, item=item)
+        self._browse_stack.append(state)
+        self._render_browse()
+        source = self.sources[current.source]
+        self._browse_load(state, lambda: source.get_playlist(item.id),
+                          lambda playlist: setattr(state, "playlist", playlist))
+
+    def _browse_load(self, state: BrowseState, fn: Callable, store: Callable) -> None:
+        self._browse_request += 1
+        request = self._browse_request
+
+        def done(result) -> None:
+            store(result)
+            if request == self._browse_request:
+                self._render_browse()
+
+        def failed(error: str) -> None:
+            state.error = error.split(": ", 1)[-1] if error.startswith(("LookupError", "Exception")) else error
+            if request == self._browse_request:
+                self._render_browse()
+        run_in_background(fn, done, failed)
+
+    def browse_back(self) -> None:
+        self._browse_request += 1  # то, что ещё грузится для текущего шага, уже не нужно
+        if self._browse_stack:
+            self._browse_stack.pop()
+        if self._browse_stack:
+            self._render_browse()
+        else:
+            self._open_page(self._browse_origin)
+
+    def _render_browse(self) -> None:
+        state = self._browse_stack[-1]
+        header = self.artist_header
+        title = self._source_title(state.source)
+        while self.artist_sections.count():  # кнопки разделов — заново под исполнителя
+            btn = self.artist_sections.takeAt(0).widget()
+            if btn is not None:
+                self.artist_section_group.removeButton(btn)
+                btn.hide()          # deleteLater удалит позже — а не видно должно быть сразу
+                btn.deleteLater()
+        if state.kind == "artist":
+            page = state.artist
+            header.set_info(f"{page.kind if page else 'Исполнитель'} • {title}", page.name if page else state.title, [])
+            header.meta.setText(state.error or (page.about if page else "Загружаю…"))
+            self.save_album_btn.hide()
+            self._show_browse_cover(page.thumbnail if page else "")
+            sections = page.sections if page else []
+            if page and not sections and not state.error:
+                header.meta.setText((page.about + " • " if page.about else "") + "Здесь пока пусто")
+            for i, section in enumerate(sections):
+                btn = QPushButton(section.title, objectName="PillButton", checkable=True)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+                btn.clicked.connect(lambda _=False, i=i: self._show_browse_section(i))
+                self.artist_section_group.addButton(btn)
+                self.artist_sections.addWidget(btn)
+            self.artist_sections_widget.setVisible(bool(sections))
+            if sections:
+                self._show_browse_section(min(state.section, len(sections) - 1))
+            else:
+                self.artist_tracks.set_tracks([])
+                self.artist_body.setCurrentWidget(self.artist_tracks)
+            playable = any(s.tracks for s in sections)
+        else:
+            playlist = state.playlist
+            kind = "Альбом" if state.item and state.item.kind == "album" else "Плейлист"
+            header.set_info(f"{kind} • {title}", playlist.title if playlist else state.title,
+                            playlist.tracks if playlist else [])
+            if not playlist:
+                header.meta.setText(state.error or "Загружаю…")
+            self.save_album_btn.setVisible(playlist is not None)
+            self.artist_sections_widget.hide()
+            self.artist_tracks.set_tracks(playlist.tracks if playlist else [])
+            self.artist_body.setCurrentWidget(self.artist_tracks)
+            cover = (state.item.thumbnail if state.item else "") or \
+                next((t.thumbnail for t in (playlist.tracks if playlist else []) if t.thumbnail), "")
+            self._show_browse_cover(cover)
+            playable = bool(playlist and playlist.tracks)
+        for btn in (header.play_btn, header.shuffle_btn):
+            btn.setEnabled(playable)
+
+    def _show_browse_section(self, index: int) -> None:
+        state = self._browse_stack[-1]
+        state.section = index
+        section = state.artist.sections[index]
+        buttons = self.artist_section_group.buttons()
+        if index < len(buttons):
+            buttons[index].setChecked(True)
+        if section.items:
+            self.artist_items.set_items(section.items)
+            self.artist_body.setCurrentWidget(self.artist_items)
+        else:
+            self.artist_tracks.set_tracks(section.tracks)
+            self.artist_tracks.scrollToTop()
+            self.artist_body.setCurrentWidget(self.artist_tracks)
+
+    def _show_browse_cover(self, url: str) -> None:
+        url = sized(url, 544) if url else ""
+        if url == self._browse_cover_url:
+            return
+        self._browse_cover_url = url
+        self.artist_header.set_cover(None)
+
+        def apply(pixmap: QPixmap) -> None:
+            if self._browse_cover_url == url:
+                self.artist_header.set_cover(pixmap)
+        self.images.load(url, apply)
+
+    def _play_browse(self, shuffle: bool) -> None:
+        """«Играть» на странице исполнителя: открытый раздел треков, а если
+        открыты карточки — первый раздел с треками (обычно «Популярное»)."""
+        tracks = self.artist_tracks.tracks() if self.artist_body.currentWidget() is self.artist_tracks else []
+        state = self._browse_stack[-1] if self._browse_stack else None
+        if not tracks and state and state.artist:
+            tracks = next((s.tracks for s in state.artist.sections if s.tracks), [])
+        if tracks:
+            self.play_shuffled(tracks) if shuffle else self.play_list(tracks, 0)
+
+    def _save_browse_album(self) -> None:
+        state = self._browse_stack[-1] if self._browse_stack else None
+        if state and state.playlist:
+            self._on_remote_playlist_loaded(state.playlist)
 
     # =========================================================================
     # Подключения: аккаунты площадок и синхронизация их плейлистов
@@ -1656,6 +1975,7 @@ class MainWindow(QMainWindow):
     def _show_track_info(self, track: Track) -> None:
         self.title_label.setText(track.title)
         self.artist_label.setText(track.artist)
+        self.artist_label.set_link_enabled(bool(track.artist) and self._supports_artists(track))
         self.setWindowTitle(f"{track.title} — Music Player")
         self._ensure_lyrics()
         self._show_now_playing_cover(track)

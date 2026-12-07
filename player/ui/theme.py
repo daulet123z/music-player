@@ -45,6 +45,9 @@ TrackList {{ background: transparent; border: none; outline: 0; }}
 TrackList::item {{ border-radius: 6px; }}
 TrackList::item:hover {{ background: {HOVER}; }}
 TrackList::item:selected {{ background: {SELECTED}; }}
+/* Карточки на странице исполнителя (альбомы, похожие) */
+#ItemGrid {{ background: transparent; border: none; outline: 0; }}
+#ItemGrid::item:selected, #ItemGrid::item:hover {{ background: transparent; }}
 
 /* --- Поиск ------------------------------------------------------------- */
 #SearchEdit {{
