@@ -30,6 +30,15 @@ def total_duration(tracks: list[Track]) -> str:
     return f"{minutes} мин"
 
 
+def fmt_size(size: int) -> str:
+    """Байты по-человечески: 850 КБ, 85 МБ, 1.2 ГБ."""
+    if size >= 1024 ** 3:
+        return f"{size / 1024 ** 3:.1f} ГБ".replace(".", ",")
+    if size >= 1024 ** 2:
+        return f"{size / 1024 ** 2:.0f} МБ"
+    return f"{max(size // 1024, 1 if size else 0)} КБ"
+
+
 def tracks_word(n: int) -> str:
     """1 трек, 2 трека, 5 треков — русские окончания."""
     if n % 10 == 1 and n % 100 != 11:

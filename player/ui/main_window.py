@@ -21,8 +21,8 @@ from typing import Callable
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -54,10 +54,10 @@ from ..queue import PlayQueue, Repeat
 from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
-from .collection import COVER, CollectionHeader
+from .collection import COVER, CollectionHeader, fmt_size
 from .downloads import DownloadManager
 from .equalizer_dialog import EqualizerDialog
-from .icons import icon, liked_cover
+from .icons import icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
@@ -73,7 +73,9 @@ RESTART_AFTER = 3      # «предыдущий» позже 3 с от нача�
 NOW_PLAYING_ICON = 48  # обложка в панели плеера
 
 # Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
-PAGE_SEARCH, PAGE_LIKED, PAGE_PLAYLIST = range(3)
+# Номер страницы = номер строки в верхнем меню (Поиск, Понравившиеся, Скачанное);
+# страница плейлиста — последней: она открывается из списка плейлистов.
+PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_PLAYLIST = range(4)
 
 
 class ElidedLabel(QLabel):
@@ -156,6 +158,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_search_page())    # PAGE_SEARCH
         self.pages.addWidget(self._build_liked_page())     # PAGE_LIKED
+        self.pages.addWidget(self._build_downloads_page()) # PAGE_DOWNLOADS
         self.pages.addWidget(self._build_playlist_page())  # PAGE_PLAYLIST
 
         self.queue_panel = self._build_queue_panel()
@@ -190,9 +193,9 @@ class MainWindow(QMainWindow):
         # Два списка: разделы (Поиск, Понравившиеся) и плейлисты. Выделена
         # всегда одна строка из двух списков — это поддерживает _sync_nav.
         self.nav_list = QListWidget(objectName="NavList")
-        for name, text in (("search", "Поиск"), ("heart", "Понравившиеся")):
+        for name, text in (("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное")):
             self.nav_list.addItem(QListWidgetItem(icon(name, 20), text))
-        self.nav_list.setFixedHeight(2 * 44 + 6)
+        self.nav_list.setFixedHeight(3 * 44 + 6)
         self.nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav_list.currentRowChanged.connect(lambda row: row >= 0 and self._open_page(row))
 
@@ -309,6 +312,26 @@ class MainWindow(QMainWindow):
             lambda item: self.play_list(self.liked_list.tracks(), self.liked_list.row(item))
         )
         return self._page(self.liked_header, self.liked_list, margins=False)
+
+    def _build_downloads_page(self) -> QWidget:
+        header = self.downloads_header = CollectionHeader()
+        header.set_cover(offline_cover(COVER * 2))
+        header.play_btn.clicked.connect(lambda: self.play_list(self.downloads_list.tracks(), 0))
+        header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.downloads_list.tracks()))
+        header.add_button("Открыть папку", "Показать скачанные файлы в проводнике").clicked.connect(
+            self.open_downloads_folder)
+        self.remove_all_downloads_btn = header.add_button("Удалить всё", "Удалить все скачанные файлы")
+        self.remove_all_downloads_btn.clicked.connect(self.remove_all_downloads)
+
+        self.downloads_list = self._new_track_list(
+            [("Играть", None, lambda: self.play_list(self.downloads_list.tracks(), self.downloads_list.currentRow()))]
+            + self._queue_actions(lambda: self.downloads_list)
+            + [("Удалить скачанное", "Delete", lambda: self.remove_downloads(self.downloads_list.selected_tracks()))]
+        )
+        self.downloads_list.itemActivated.connect(
+            lambda item: self.play_list(self.downloads_list.tracks(), self.downloads_list.row(item))
+        )
+        return self._page(header, self.downloads_list, margins=False)
 
     def _build_playlist_page(self) -> QWidget:
         header = self.playlist_header = CollectionHeader()
@@ -684,7 +707,7 @@ class MainWindow(QMainWindow):
             count = len(downloadable) - len(downloaded)
             menu.addAction(icon("download", 16), "Скачать" + (f" ({count})" if count > 1 else ""),
                            lambda: self.download_tracks(downloadable))
-        if downloaded:
+        if downloaded and lst is not self.downloads_list:  # там это уже есть среди действий списка
             menu.addAction("Удалить скачанное" + (f" ({len(downloaded)})" if len(downloaded) > 1 else ""),
                            lambda: self.remove_downloads(downloaded))
 
@@ -826,7 +849,7 @@ class MainWindow(QMainWindow):
         busy = self.media_keys.register(int(self.winId()))
         if busy:
             self.statusBar().showMessage(
-                f"Клавиши {' '.join(busy)} заняты другой программой — работают только в окне плеера.", 10000)
+                f"Медиаклавиши ({', '.join(busy)}) заняты другой программой — работают только в окне плеера.", 10000)
 
     def nativeEvent(self, event_type, message):
         # Сюда Qt отдаёт «сырые» сообщения Windows, которые сам не понимает.
@@ -1189,6 +1212,35 @@ class MainWindow(QMainWindow):
         self._offline_keys.update(self.library.downloaded_keys())
         for lst in self._track_lists:
             lst.viewport().update()
+        self._refresh_downloads()
+
+    def _refresh_downloads(self) -> None:
+        tracks = self.library.downloaded_tracks()  # свежескачанные — сверху
+        self.downloads_list.set_tracks(tracks)
+        header = self.downloads_header
+        header.set_info("Офлайн", "Скачанное", tracks)
+        if tracks:
+            header.meta.setText(f"{header.meta.text()} • {fmt_size(self.library.downloads_size())} на диске")
+        else:
+            header.meta.setText("Пусто. Скачать: «Скачать всё» на странице плейлиста или правый клик → «Скачать».")
+        self.remove_all_downloads_btn.setEnabled(bool(tracks))
+
+    def open_downloads_folder(self) -> None:
+        folder = self.downloads.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def remove_all_downloads(self) -> None:
+        tracks = self.library.downloaded_tracks()
+        if not tracks:
+            return
+        answer = QMessageBox.question(
+            self, "Удалить скачанное",
+            f"Удалить все скачанные треки ({len(tracks)}, {fmt_size(self.library.downloads_size())})?\n\n"
+            "Из лайков и плейлистов они не пропадут — просто снова будут играть через интернет.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.remove_downloads(tracks)
 
     # --- Автоплей ---------------------------------------------------------------
 
@@ -1309,6 +1361,7 @@ class MainWindow(QMainWindow):
             self._warm_up(self.track)  # ссылка будет готова к моменту нажатия Play
         self._refresh_queue()
         self._refresh_liked()
+        self._refresh_downloads()
         self._refresh_playlists()
         self._update_like_button()
         self._show_panel_tab(self.library.get_setting("panel_tab", 0))  # текст или очередь — как было

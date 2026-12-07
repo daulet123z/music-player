@@ -161,6 +161,25 @@ def icon(name: str, size: int = 24, color: str = "#ffffff") -> QIcon:
     return result
 
 
+def offline_cover(px: int) -> QPixmap:
+    """Обложка «Скачанного»: сине-зелёный градиент и значок скачанного."""
+    pixmap = QPixmap(px, px)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    gradient = QLinearGradient(QPointF(0, 0), QPointF(px, px))
+    gradient.setColorAt(0, QColor("#0f9b8e"))
+    gradient.setColorAt(1, QColor("#2b5ee8"))
+    p.fillRect(0, 0, px, px, gradient)
+    side = px * 0.42
+    p.translate((px - side) / 2, (px - side) / 2)
+    p.scale(side / 24, side / 24)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#ffffff"))
+    _downloaded(p)
+    p.end()
+    return pixmap
+
+
 def liked_cover(px: int) -> QPixmap:
     """Обложка «Понравившихся»: градиент и сердце, как у автоплейлиста в YTM."""
     pixmap = QPixmap(px, px)
