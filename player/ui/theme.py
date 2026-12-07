@@ -113,6 +113,7 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #VideoMessage {{ background: #000000; color: {TEXT_2}; font-size: 15px; padding: 20px; }}
 #VideoBar {{ background: {SURFACE}; }}
 #VideoTitle {{ color: {TEXT}; font-weight: 600; }}
+#PillButton::menu-indicator {{ image: none; width: 0; }}  /* «⋯» — без стрелки меню */
 #PillButton:checked {{ background: {TEXT}; color: #000000; border-color: {TEXT}; }}
 
 /* --- Подключения ------------------------------------------------------ */

@@ -19,6 +19,8 @@ from PySide6.QtCore import QObject, QStandardPaths, QUrl, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetworkReply, QNetworkRequest
 
+from ..sources.soundcloud import artwork
+
 _SIZE_IN_URL = re.compile(r"=w\d+-h\d+")
 
 
@@ -26,6 +28,8 @@ def sized(url: str, px: int) -> str:
     """Ссылки googleusercontent содержат размер (=w120-h120...) — сервер сам
     отдаст картинку нужного размера. Для иконки списка незачем качать 544px,
     а для большой обложки 120px будет мыльной."""
+    if "sndcdn.com" in url:  # у SoundCloud размер — в имени файла (-t500x500.jpg)
+        return artwork(url, px)
     return _SIZE_IN_URL.sub(f"=w{px}-h{px}", url, count=1)
 
 

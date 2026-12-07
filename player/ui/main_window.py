@@ -25,6 +25,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -80,8 +81,11 @@ NOW_PLAYING_ICON = 48  # обложка в панели плеера
 # страница плейлиста — последней: она открывается из списка плейлистов.
 PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST = range(5)
 SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
-# Площадки, которые ещё не сделаны, — показываем на странице «Подключения» как «скоро».
-PLANNED_PLATFORMS = [Platform("soundcloud", "SoundCloud", "Твои плейлисты и лайки SoundCloud.", available=False)]
+# Что даёт подключение — подпись на карточке площадки.
+PLATFORM_ABOUT = {
+    "ytmusic": "Твои плейлисты и «Понравившиеся» из аккаунта.",
+    "soundcloud": "Твои лайки, плейлисты и альбомы, а ещё плейлисты, которые ты лайкнул.",
+}
 
 
 class ElidedLabel(QLabel):
@@ -232,7 +236,7 @@ class MainWindow(QMainWindow):
         new_btn = QPushButton("+   Новый плейлист", objectName="SidebarButton")
         new_btn.clicked.connect(lambda: self.create_playlist())
         import_btn = QPushButton("⇩   Импорт по ссылке", objectName="SidebarButton")
-        import_btn.setToolTip("Загрузить публичный плейлист YouTube Music по ссылке")
+        import_btn.setToolTip("Загрузить плейлист YouTube Music или SoundCloud по ссылке")
         import_btn.clicked.connect(self.import_playlist)
         for btn in (new_btn, import_btn):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -308,6 +312,24 @@ class MainWindow(QMainWindow):
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(self.search)
 
+        # Где искать: кнопки-«таблетки» справа от поля — по одной на площадку с поиском.
+        top = QWidget()
+        row = QHBoxLayout(top)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.search_edit, stretch=1)
+        self.search_buttons: dict[str, QPushButton] = {}
+        group = QButtonGroup(top)
+        group.setExclusive(True)
+        for source in self._search_sources():
+            btn = QPushButton(source.title, objectName="PillButton", checkable=True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Искать в {source.title}")
+            btn.clicked.connect(lambda _=False, n=source.name: self.set_search_source(n))
+            group.addButton(btn)
+            row.addWidget(btn)
+            self.search_buttons[source.name] = btn
+        self._search_source = next(iter(self.search_buttons), "")
+
         self.results_list = self._new_track_list(
             [("Играть сейчас", None, lambda: self.play_now(self.results_list.selected_tracks()))]
             + self._queue_actions(lambda: self.results_list)
@@ -317,7 +339,7 @@ class MainWindow(QMainWindow):
         self.results_list.itemActivated.connect(
             lambda item: self.play_now([self.results_list.tracks()[self.results_list.row(item)]])
         )
-        return self._page(self.search_edit, self.results_list)
+        return self._page(top, self.results_list)
 
     def _build_liked_page(self) -> QWidget:
         self.liked_header = CollectionHeader()
@@ -358,8 +380,8 @@ class MainWindow(QMainWindow):
         return self._page(header, self.downloads_list, margins=False)
 
     def _build_connections_page(self) -> QWidget:
-        platforms = [Platform(s.name, s.title, "Твои плейлисты и «Понравившиеся» из аккаунта.")
-                     for s in self._account_sources()] + PLANNED_PLATFORMS
+        platforms = [Platform(s.name, s.title, PLATFORM_ABOUT.get(s.name, "Твои плейлисты из аккаунта."))
+                     for s in self._account_sources()]
         page = self.connections_page = ConnectionsPage(platforms)
         page.connect_requested.connect(self.connect_account)
         page.sync_requested.connect(self.sync_account)
@@ -371,12 +393,15 @@ class MainWindow(QMainWindow):
         header.play_btn.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
         header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.playlist_tracks.tracks()))
         self._download_all_button(header, lambda: self.playlist_tracks.tracks())
-        self.refresh_playlist_btn = header.add_button("⟳  Обновить", "Загрузить свежую версию из YouTube Music")
+        # Редкие действия — значками и в меню «⋯»: иначе на узком окне
+        # подписи кнопок обрезаются («Перемеш», «Обнови»).
+        self.refresh_playlist_btn = header.add_button("⟳", "Обновить: загрузить свежую версию с площадки")
         self.refresh_playlist_btn.clicked.connect(self.refresh_playlist)
-        rename_btn = self.rename_playlist_btn = header.add_button("Переименовать")
-        rename_btn.clicked.connect(self.rename_playlist)
-        delete_btn = self.delete_playlist_btn = header.add_button("Удалить")
-        delete_btn.clicked.connect(self.delete_playlist)
+        more_btn = self.playlist_more_btn = header.add_button("⋯", "Ещё")
+        more_menu = QMenu(more_btn)
+        self.rename_playlist_action = more_menu.addAction("Переименовать", self.rename_playlist)
+        self.delete_playlist_action = more_menu.addAction("Удалить плейлист", self.delete_playlist)
+        more_btn.setMenu(more_menu)
         self.playlist_title = header.title  # имя для тестов и старого кода
 
         self.playlist_tracks = self._new_track_list(
@@ -915,10 +940,26 @@ class MainWindow(QMainWindow):
         query = self.search_edit.text().strip()
         if not query:
             return
-        self.statusBar().showMessage(f"Ищу «{query}»…")
+        source = self.sources.get(self._search_source)
+        if source is None:
+            return
+        self.statusBar().showMessage(f"Ищу «{query}» в {source.title}…")
         self.search_edit.setEnabled(False)  # не даём запустить второй поиск параллельно
-        source = self.sources["ytmusic"]
         run_in_background(lambda: source.search(query), self._on_search_done, self._on_search_failed)
+
+    def _search_sources(self) -> list[Source]:
+        """Площадки, где можно искать (у кого есть название — то есть онлайн)."""
+        return [s for s in self.sources.values() if s.title and type(s).search is not Source.search]
+
+    def set_search_source(self, name: str) -> None:
+        if name not in self.search_buttons:
+            return
+        changed = name != self._search_source
+        self._search_source = name
+        self.search_buttons[name].setChecked(True)
+        self.library.set_setting("search_source", name)
+        if changed and self.search_edit.text().strip() and self.search_edit.isEnabled():
+            self.search()  # тот же запрос — уже на другой площадке
 
     def _on_search_done(self, tracks: list[Track]) -> None:
         self.search_edit.setEnabled(True)
@@ -1080,8 +1121,7 @@ class MainWindow(QMainWindow):
         # «Обновить» имеет смысл только для плейлистов с площадки. Свой состав и
         # название синхронизированного ведёт площадка — менять их здесь нельзя.
         self.refresh_playlist_btn.setVisible(remote is not None)
-        self.rename_playlist_btn.setVisible(not synced)
-        self.delete_playlist_btn.setVisible(not synced)
+        self.playlist_more_btn.setVisible(not synced)
         self._show_playlist_cover(tracks)
 
     def _show_playlist_cover(self, tracks: list[Track]) -> None:
@@ -1102,10 +1142,12 @@ class MainWindow(QMainWindow):
     def import_playlist(self) -> None:
         text, ok = QInputDialog.getText(
             self, "Импорт плейлиста",
-            "Ссылка на публичный плейлист YouTube Music\n(например, music.youtube.com/playlist?list=…):",
+            "Ссылка на плейлист YouTube Music или SoundCloud\n"
+            "(music.youtube.com/playlist?list=…  или  soundcloud.com/…/sets/…):",
         )
         if ok and text.strip():
-            self._load_remote_playlist("ytmusic", text.strip())
+            source = "soundcloud" if "soundcloud.com" in text and "soundcloud" in self.sources else "ytmusic"
+            self._load_remote_playlist(source, text.strip())
 
     def refresh_playlist(self) -> None:
         remote = self._playlist_id is not None and self.library.playlist_remote(self._playlist_id)
@@ -1542,6 +1584,7 @@ class MainWindow(QMainWindow):
         self._refresh_playlists()
         self._update_like_button()
         self._show_panel_tab(self.library.get_setting("panel_tab", 0))  # текст или очередь — как было
+        self.set_search_source(self.library.get_setting("search_source", self._search_source))
         self._start_account_sync()
 
     # =========================================================================

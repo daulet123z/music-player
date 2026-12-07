@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication
 from player.engine import Engine
 from player.library import Library
 from player.sources import LocalFileSource
+from player.sources.soundcloud import SoundCloudSource
 from player.sources.ytmusic import YouTubeMusicSource
 from player.ui.main_window import MainWindow
 from player.ui.single_instance import InstanceServer, is_first_instance, send_to_running
@@ -54,6 +55,11 @@ def self_check() -> int:
         if yt.has_video(track):
             yt.resolve(track, video=True)
             print("ссылка на клип: ok")
+        sc = SoundCloudSource()
+        track = sc.search("MACAN")[0]
+        print("SoundCloud поиск: ok —", track.title, "/", track.artist)
+        sc.resolve(track)
+        print("SoundCloud ссылка на звук: ok")
         Engine().close()
         print("mpv: ok")
         print("ПРОВЕРКА ПРОЙДЕНА")
@@ -111,7 +117,7 @@ def main() -> None:
 
     # Источники создаём ДО движка: YTMusic() меняет локаль процесса,
     # а Engine при создании возвращает нужную mpv.
-    sources = {s.name: s for s in (LocalFileSource(), YouTubeMusicSource())}
+    sources = {s.name: s for s in (LocalFileSource(), YouTubeMusicSource(), SoundCloudSource())}
     window = MainWindow(Engine(), sources, library)
     window.show()
     if file_arg:

@@ -80,6 +80,8 @@ class CollectionHeader(QWidget):
 
         self.play_btn = QPushButton("▶  Играть", objectName="PrimaryButton")
         self.shuffle_btn = QPushButton("⇄  Перемешать", objectName="PillButton")
+        for btn in (self.play_btn, self.shuffle_btn):
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._buttons = QHBoxLayout()
         self._buttons.setSpacing(8)
         self._buttons.addWidget(self.play_btn)
@@ -105,6 +107,8 @@ class CollectionHeader(QWidget):
     def add_button(self, text: str, tooltip: str = "") -> QPushButton:
         btn = QPushButton(text, objectName="PillButton")
         btn.setToolTip(tooltip)
+        # Не сжиматься меньше подписи: обрезанное «Перемеш» хуже, чем чуть шире страница.
+        btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._buttons.insertWidget(self._buttons.count() - 1, btn)  # перед растяжкой
         return btn

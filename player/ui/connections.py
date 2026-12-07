@@ -107,7 +107,7 @@ class ConnectionsPage(QWidget):
         self.cards[name].set_state(account, detail, busy)
 
 
-INSTRUCTIONS = """\
+YTM_HELP = """\
 <ol style="margin-left:-20px">
 <li>Открой <b>music.youtube.com</b> в браузере, где ты вошёл в свой аккаунт.</li>
 <li>Нажми <b>F12</b> → вкладка <b>Network</b> («Сеть»). В поле фильтра впиши <b>browse</b>,
@@ -116,10 +116,30 @@ INSTRUCTIONS = """\
     <b>Копировать как cURL (bash)</b>.<br>
     <b>Firefox:</b> правый клик → Копировать значение → <b>Копировать как cURL (POSIX)</b>.</li>
 <li>Вставь сюда (Ctrl+V) и нажми «Войти».</li>
+</ol>"""
+
+SOUNDCLOUD_HELP = """\
+<ol style="margin-left:-20px">
+<li>Открой <b>soundcloud.com</b> в браузере, где ты вошёл в свой аккаунт.</li>
+<li>Нажми <b>F12</b> → вкладка <b>Application</b> («Приложение»; в Firefox — «Хранилище»).
+    Если её не видно — она за кнопкой <b>&gt;&gt;</b>.</li>
+<li>Слева: <b>Cookies</b> → <b>https://soundcloud.com</b>. Найди строку <b>oauth_token</b>,
+    дважды кликни по её значению (начинается с «2-») и скопируй (Ctrl+C).</li>
+<li>Вставь сюда и нажми «Войти».</li>
 </ol>
-<p style="color:#9a9a9a">Данные входа шифруются и хранятся только на этом компьютере.
-Пароль плееру не нужен. Если выйдешь из аккаунта в этом браузере, вход здесь
+<p style="color:#9a9a9a">Ещё способ: вкладка «Сеть», фильтр <b>api-v2</b>, обнови страницу (F5),
+правый клик по любой строке → «Копировать как cURL (bash)».</p>"""
+
+PRIVACY_NOTE = """<p style="color:#9a9a9a">Данные входа шифруются и хранятся только на этом
+компьютере. Пароль плееру не нужен. Если выйдешь из аккаунта в этом браузере, вход здесь
 перестанет работать — тогда подключись заново.</p>"""
+
+# Инструкция и подсказка в поле ввода — для каждой площадки свои.
+LOGIN_HELP = {
+    "ytmusic": (YTM_HELP, "curl 'https://music.youtube.com/youtubei/v1/browse…' \\\n  -H …\n\n"
+                          "(или заголовки запроса, или только cookie)"),
+    "soundcloud": (SOUNDCLOUD_HELP, "2-123456-789012-…"),
+}
 
 
 class LoginDialog(QDialog):
@@ -134,11 +154,12 @@ class LoginDialog(QDialog):
         self.setWindowTitle(f"Вход в {source.title}")
         self.resize(620, 560)
 
-        steps = QLabel(INSTRUCTIONS)
+        help_html, placeholder = LOGIN_HELP.get(source.name, ("", ""))
+        steps = QLabel(help_html + PRIVACY_NOTE)
         steps.setWordWrap(True)
         steps.setTextFormat(Qt.TextFormat.RichText)
         self.edit = QPlainTextEdit()
-        self.edit.setPlaceholderText("accept: */*\ncookie: …\n…\n\n(или только значение cookie)")
+        self.edit.setPlaceholderText(placeholder)
         self.error = QLabel(objectName="ErrorText")
         self.error.setWordWrap(True)
         self.error.hide()
