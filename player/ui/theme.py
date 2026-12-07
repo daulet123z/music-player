@@ -115,6 +115,15 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #VideoTitle {{ color: {TEXT}; font-weight: 600; }}
 #PillButton:checked {{ background: {TEXT}; color: #000000; border-color: {TEXT}; }}
 
+/* --- Подключения ------------------------------------------------------ */
+#ConnectionCard {{ background: #151515; border: 1px solid #262626; border-radius: 12px; }}
+#ConnectionTitle {{ font-size: 17px; font-weight: 600; }}
+#ConnectionAbout {{ color: {TEXT_2}; }}
+#ConnectionStatus {{ color: {TEXT_3}; }}
+#ConnectionStatus[connected="true"] {{ color: #6fcf6f; }}
+#ErrorText {{ color: {LIKE}; }}
+#SidebarGroup {{ color: {TEXT_3}; }}
+
 /* --- Эквалайзер -------------------------------------------------------- */
 #EqualizerDialog {{ background: {SURFACE}; }}
 #EqValue {{ color: {TEXT}; font-size: 12px; min-width: 34px; }}

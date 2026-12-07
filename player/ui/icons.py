@@ -131,7 +131,19 @@ def _download(p: QPainter) -> None:
     p.drawRoundedRect(QRectF(4, 18.5, 16, 2.5), 1.2, 1.2)
 
 
+def _link(p: QPainter) -> None:
+    # Два звена цепи под 45° — «Подключения».
+    pen = QPen(p.brush().color(), 2.2)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.translate(12, 12)
+    p.rotate(-45)
+    p.drawRoundedRect(QRectF(-9.5, -3.5, 11, 7), 3.5, 3.5)
+    p.drawRoundedRect(QRectF(-1.5, -3.5, 11, 7), 3.5, 3.5)
+
+
 SHAPES: dict[str, Callable[[QPainter], None]] = {
+    "link": _link,
     "downloaded": _downloaded, "download": _download,
     "video": _video,
     "eq": _eq,

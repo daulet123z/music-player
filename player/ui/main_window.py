@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import random
+import time
 from typing import Callable
 
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -53,8 +54,10 @@ from ..lyrics import Lyrics, find_lyrics
 from ..queue import PlayQueue, Repeat
 from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
+from ..vault import Vault
 from .bridge import EngineBridge
 from .collection import COVER, CollectionHeader, fmt_size
+from .connections import ConnectionsPage, LoginDialog, Platform
 from .downloads import DownloadManager
 from .equalizer_dialog import EqualizerDialog
 from .icons import icon, liked_cover, offline_cover
@@ -75,7 +78,10 @@ NOW_PLAYING_ICON = 48  # обложка в панели плеера
 # Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
 # Номер страницы = номер строки в верхнем меню (Поиск, Понравившиеся, Скачанное);
 # страница плейлиста — последней: она открывается из списка плейлистов.
-PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_PLAYLIST = range(4)
+PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST = range(5)
+SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
+# Площадки, которые ещё не сделаны, — показываем на странице «Подключения» как «скоро».
+PLANNED_PLATFORMS = [Platform("soundcloud", "SoundCloud", "Твои плейлисты и лайки SoundCloud.", available=False)]
 
 
 class ElidedLabel(QLabel):
@@ -138,6 +144,20 @@ class MainWindow(QMainWindow):
         self._offline_keys = library.downloaded_keys()  # один набор на все списки (значок «скачано»)
         self._track_lists: list[TrackList] = []
 
+        # Подключённые аккаунты площадок: данные входа — в зашифрованном
+        # хранилище (vault.py), рядом с остальными локальными данными.
+        self.vault = Vault(Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppLocalDataLocation)) / "accounts")
+        self._syncing: set[str] = set()          # источники, у которых идёт синхронизация
+        self._sync_detail: dict[str, str] = {}   # вторая строка статуса на карточке
+        for source in self._account_sources():
+            secret = self.vault.load(source.name)
+            if secret:
+                try:
+                    source.restore_login(secret)
+                except Exception as err:  # испорченная запись — просто «не подключено»
+                    print(f"Не удалось восстановить вход {source.name}: {err}")
+
         self.setWindowTitle("Music Player")
         self.resize(1280, 780)
         self.setMinimumSize(900, 560)
@@ -159,6 +179,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._build_search_page())    # PAGE_SEARCH
         self.pages.addWidget(self._build_liked_page())     # PAGE_LIKED
         self.pages.addWidget(self._build_downloads_page()) # PAGE_DOWNLOADS
+        self.pages.addWidget(self._build_connections_page())  # PAGE_CONNECTIONS
         self.pages.addWidget(self._build_playlist_page())  # PAGE_PLAYLIST
 
         self.queue_panel = self._build_queue_panel()
@@ -193,9 +214,12 @@ class MainWindow(QMainWindow):
         # Два списка: разделы (Поиск, Понравившиеся) и плейлисты. Выделена
         # всегда одна строка из двух списков — это поддерживает _sync_nav.
         self.nav_list = QListWidget(objectName="NavList")
-        for name, text in (("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное")):
+        for name, text in (("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное"),
+                           ("link", "Подключения")):
             self.nav_list.addItem(QListWidgetItem(icon(name, 20), text))
-        self.nav_list.setFixedHeight(3 * 44 + 6)
+        # Высота — ровно под все разделы. Высоту строки (с отступами из стиля)
+        # спрашиваем у самого списка: числом «на глаз» строки не влезали.
+        self.nav_list.setFixedHeight(self.nav_list.count() * self.nav_list.sizeHintForRow(0) + 6)
         self.nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav_list.currentRowChanged.connect(lambda row: row >= 0 and self._open_page(row))
 
@@ -239,7 +263,7 @@ class MainWindow(QMainWindow):
             lst.blockSignals(True)
             lst.clearSelection()
             lst.setCurrentRow(-1)
-        if page == PAGE_PLAYLIST:
+        if page == PAGE_PLAYLIST and self._playlist_id is not None:
             for row in range(self.playlists_list.count()):
                 if self.playlists_list.item(row).data(Qt.ItemDataRole.UserRole) == self._playlist_id:
                     self.playlists_list.setCurrentRow(row)
@@ -333,6 +357,15 @@ class MainWindow(QMainWindow):
         )
         return self._page(header, self.downloads_list, margins=False)
 
+    def _build_connections_page(self) -> QWidget:
+        platforms = [Platform(s.name, s.title, "Твои плейлисты и «Понравившиеся» из аккаунта.")
+                     for s in self._account_sources()] + PLANNED_PLATFORMS
+        page = self.connections_page = ConnectionsPage(platforms)
+        page.connect_requested.connect(self.connect_account)
+        page.sync_requested.connect(self.sync_account)
+        page.disconnect_requested.connect(self.disconnect_account)
+        return page
+
     def _build_playlist_page(self) -> QWidget:
         header = self.playlist_header = CollectionHeader()
         header.play_btn.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
@@ -340,9 +373,9 @@ class MainWindow(QMainWindow):
         self._download_all_button(header, lambda: self.playlist_tracks.tracks())
         self.refresh_playlist_btn = header.add_button("⟳  Обновить", "Загрузить свежую версию из YouTube Music")
         self.refresh_playlist_btn.clicked.connect(self.refresh_playlist)
-        rename_btn = header.add_button("Переименовать")
+        rename_btn = self.rename_playlist_btn = header.add_button("Переименовать")
         rename_btn.clicked.connect(self.rename_playlist)
-        delete_btn = header.add_button("Удалить")
+        delete_btn = self.delete_playlist_btn = header.add_button("Удалить")
         delete_btn.clicked.connect(self.delete_playlist)
         self.playlist_title = header.title  # имя для тестов и старого кода
 
@@ -713,7 +746,9 @@ class MainWindow(QMainWindow):
 
         # Подменю строим каждый раз заново — список плейлистов мог измениться.
         submenu = menu.addMenu("Добавить в плейлист")
-        playlists = self.library.playlists()
+        # Синхронизированные не предлагаем: их состав ведёт площадка, и
+        # добавленное здесь пропало бы при следующей синхронизации.
+        playlists = [p for p in self.library.playlists() if not self.library.playlist_synced(p[0])]
         for playlist_id, name, _count in playlists:
             # pid=playlist_id: «замораживаем» значение для каждой лямбды. Без этого
             # все пункты добавляли бы в ПОСЛЕДНИЙ плейлист цикла — классическая
@@ -968,6 +1003,8 @@ class MainWindow(QMainWindow):
             self._refresh_playlists()
 
     def remove_from_playlist(self) -> None:
+        if self._playlist_id is not None and self._readonly_playlist_hint():
+            return
         if self._playlist_id is not None:
             self.library.remove_from_playlist(self._playlist_id, self.playlist_tracks.selected_rows())
             self._refresh_playlists()
@@ -979,15 +1016,38 @@ class MainWindow(QMainWindow):
         # blockSignals: заполнение списка дёргает currentRowChanged на каждой строке.
         self.playlists_list.blockSignals(True)
         self.playlists_list.clear()
+        # Сначала свои (и импортированные по ссылке), потом — группами по
+        # площадкам — синхронизированные с аккаунтами.
+        groups: dict[str, list[tuple[int, str, int]]] = {}
         for pid, name, count in playlists:
+            synced = self.library.playlist_synced(pid)
+            if synced:
+                groups.setdefault(synced, []).append((pid, name, count))
+                continue
             imported = self.library.playlist_remote(pid) is not None
             item = QListWidgetItem(("☁  " if imported else "") + name)
             item.setData(Qt.ItemDataRole.UserRole, pid)
             hint = f"{name}\n{count} тр."
             if imported:
-                hint += " • импортирован из YouTube Music"
+                hint += " • импортирован по ссылке"
             item.setToolTip(hint)
             self.playlists_list.addItem(item)
+        for source_name, items in groups.items():
+            source = self.sources.get(source_name)
+            title = source.title if source and source.title else source_name
+            header = QListWidgetItem(title.upper())
+            header.setFlags(Qt.ItemFlag.NoItemFlags)  # заголовок группы: не выбирается
+            font = header.font()
+            font.setPointSizeF(font.pointSizeF() * 0.8)
+            font.setBold(True)
+            header.setFont(font)
+            header.setForeground(QColor("#717171"))
+            self.playlists_list.addItem(header)
+            for pid, name, count in items:
+                item = QListWidgetItem(name)
+                item.setData(Qt.ItemDataRole.UserRole, pid)
+                item.setToolTip(f"{name}\n{count} тр. • из аккаунта {title}")
+                self.playlists_list.addItem(item)
         self.playlists_list.blockSignals(False)
         if self._playlist_id is None and self.pages.currentIndex() == PAGE_PLAYLIST:
             self.pages.setCurrentIndex(PAGE_LIKED)  # удалили последний плейлист
@@ -996,7 +1056,7 @@ class MainWindow(QMainWindow):
 
     def _on_playlist_selected(self, row: int) -> None:
         item = self.playlists_list.item(row)
-        if item is None:
+        if item is None or item.data(Qt.ItemDataRole.UserRole) is None:  # нет строки или заголовок группы
             return
         self._playlist_id = item.data(Qt.ItemDataRole.UserRole)
         self._show_playlist()
@@ -1009,11 +1069,19 @@ class MainWindow(QMainWindow):
             return
         name = next(n for pid, n, _ in self.library.playlists() if pid == self._playlist_id)
         remote = self.library.playlist_remote(self._playlist_id)
+        synced = self.library.playlist_synced(self._playlist_id)
         tracks = self.library.playlist_tracks(self._playlist_id)
-        self.playlist_header.set_info("Плейлист • YouTube Music" if remote else "Плейлист", name, tracks)
+        if synced:
+            kind = f"Плейлист • из аккаунта {self._source_title(synced)}"
+        else:
+            kind = f"Плейлист • {self._source_title(remote[0])}" if remote else "Плейлист"
+        self.playlist_header.set_info(kind, name, tracks)
         self.playlist_tracks.set_tracks(tracks)
-        # «Обновить» имеет смысл только для импортированных плейлистов.
+        # «Обновить» имеет смысл только для плейлистов с площадки. Свой состав и
+        # название синхронизированного ведёт площадка — менять их здесь нельзя.
         self.refresh_playlist_btn.setVisible(remote is not None)
+        self.rename_playlist_btn.setVisible(not synced)
+        self.delete_playlist_btn.setVisible(not synced)
         self._show_playlist_cover(tracks)
 
     def _show_playlist_cover(self, tracks: list[Track]) -> None:
@@ -1070,6 +1138,115 @@ class MainWindow(QMainWindow):
         if remote.skipped:
             message += f" (пропущено недоступных: {remote.skipped})"
         self.statusBar().showMessage(message, 8000)
+
+    # =========================================================================
+    # Подключения: аккаунты площадок и синхронизация их плейлистов
+    # =========================================================================
+
+    def _account_sources(self) -> list[Source]:
+        return [s for s in self.sources.values() if s.supports_account]
+
+    def _source_title(self, name: str) -> str:
+        source = self.sources.get(name)
+        return source.title if source and source.title else name
+
+    def _readonly_playlist_hint(self) -> bool:
+        """Открыт синхронизированный плейлист? Тогда подсказать, где его менять."""
+        synced = self.library.playlist_synced(self._playlist_id)
+        if synced:
+            self.statusBar().showMessage(
+                f"Этот плейлист — из аккаунта {self._source_title(synced)}: меняй его там, "
+                "здесь он обновится сам", 6000)
+        return bool(synced)
+
+    def _update_connection_card(self, name: str) -> None:
+        source = self.sources[name]
+        self.connections_page.set_state(name, source.account, self._sync_detail.get(name, ""),
+                                        busy=name in self._syncing)
+
+    def _start_account_sync(self) -> None:
+        """Синхронизация при запуске и потом по таймеру."""
+        for source in self._account_sources():
+            last = self.library.get_setting(f"last_sync_{source.name}")
+            if last:
+                self._sync_detail[source.name] = f"Обновлено: {time.strftime('%d.%m %H:%M', time.localtime(last))}"
+            self._update_connection_card(source.name)
+        self._sync_timer = QTimer(self, interval=SYNC_INTERVAL_MS)
+        self._sync_timer.timeout.connect(self._sync_all)
+        self._sync_timer.start()
+        QTimer.singleShot(3000, self._sync_all)  # дать окну спокойно открыться
+
+    def _sync_all(self) -> None:
+        for source in self._account_sources():
+            if source.account:
+                self.sync_account(source.name, quiet=True)
+
+    def connect_account(self, name: str) -> None:
+        source = self.sources[name]
+        dialog = LoginDialog(source, self)
+        if dialog.exec() != LoginDialog.DialogCode.Accepted or not dialog.secret:
+            return
+        self.vault.save(name, dialog.secret)
+        self._sync_detail[name] = ""
+        self._update_connection_card(name)
+        self.statusBar().showMessage(f"{source.title}: вход выполнен ({source.account})", 5000)
+        self.sync_account(name)
+
+    def disconnect_account(self, name: str) -> None:
+        source = self.sources[name]
+        answer = QMessageBox.question(
+            self, "Отключить площадку",
+            f"Отключить {source.title} ({source.account})?\n\n"
+            "Данные входа будут удалены с этого компьютера, а плейлисты аккаунта "
+            "уберутся из меню. Скачанные треки останутся.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        source.logout()
+        self.vault.delete(name)
+        self.library.remove_synced_playlists(name)
+        self.library.set_setting(f"last_sync_{name}", None)
+        self._sync_detail[name] = ""
+        self._update_connection_card(name)
+        self._refresh_playlists()
+
+    def sync_account(self, name: str, quiet: bool = False) -> None:
+        source = self.sources[name]
+        if name in self._syncing or not source.account:
+            return
+        self._syncing.add(name)
+        self._update_connection_card(name)
+        if not quiet:
+            self.statusBar().showMessage(f"{source.title}: синхронизирую плейлисты…")
+        run_in_background(source.get_account_playlists,
+                          lambda result: self._on_account_synced(name, *result),
+                          lambda error: self._on_account_sync_failed(name, error))
+
+    def _on_account_synced(self, name: str, playlists: list[RemotePlaylist], failed: int) -> None:
+        self._syncing.discard(name)
+        source = self.sources[name]
+        if not source.account:  # пока грузилось, площадку отключили
+            return
+        created, updated, deleted = self.library.sync_playlists(name, playlists, complete=failed == 0)
+        now = time.time()
+        self.library.set_setting(f"last_sync_{name}", now)
+        detail = f"Обновлено: {time.strftime('%d.%m %H:%M', time.localtime(now))} • плейлистов: {len(playlists)}"
+        if failed:
+            detail += f" • не загрузилось: {failed}"
+        self._sync_detail[name] = detail
+        self._update_connection_card(name)
+        self._refresh_playlists()
+        changes = [f"новых: {created}"] if created else []
+        if deleted:
+            changes.append(f"удалено: {deleted}")
+        self.statusBar().showMessage(
+            f"{source.title}: плейлисты обновлены" + (f" ({', '.join(changes)})" if changes else ""), 6000)
+
+    def _on_account_sync_failed(self, name: str, error: str) -> None:
+        self._syncing.discard(name)
+        source = self.sources[name]
+        self._sync_detail[name] = f"Не удалось обновить: {error.split(': ', 1)[-1][:160]}"
+        self._update_connection_card(name)
+        self.statusBar().showMessage(f"{source.title}: синхронизация не удалась — подробности в «Подключениях»", 8000)
 
     # =========================================================================
     # Очередь
@@ -1365,6 +1542,7 @@ class MainWindow(QMainWindow):
         self._refresh_playlists()
         self._update_like_button()
         self._show_panel_tab(self.library.get_setting("panel_tab", 0))  # текст или очередь — как было
+        self._start_account_sync()
 
     # =========================================================================
     # Текст песни
