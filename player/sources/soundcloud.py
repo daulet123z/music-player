@@ -15,6 +15,8 @@ mpv играет HLS сам; скачивание — через yt-dlp, он с
 """
 from __future__ import annotations
 
+import base64
+import json
 import re
 import threading
 import time
@@ -31,8 +33,14 @@ API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
 LIKES_ID = "likes"  # «Понравившиеся» аккаунта: в SoundCloud это не плейлист, id наш
-# Токен вида 2-123456-789012-AbCdEfGh... (из cookie oauth_token или заголовка Authorization).
-_TOKEN = re.compile(r"\b(2-\d+-\d+-[A-Za-z0-9]+)\b")
+TOKEN_URL = "https://secure.soundcloud.com/oauth/token"
+REFRESH_BEFORE = 300  # обновлять токен за 5 минут до истечения
+# Токены доступа (cookie oauth_token, заголовок «Authorization: OAuth …»):
+# с 2026 года — JWT («eyJ…», живёт меньше суток), раньше — «2-123-456-AbC…» (долгий).
+_JWT = re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]+")
+_LEGACY_TOKEN = re.compile(r"\b(2-\d+-\d+-[A-Za-z0-9]+)\b")
+_REFRESH_COOKIE = re.compile(r"oauth_refresh_token=([\w-]+)")
+_BARE_WORD = re.compile(r"[\w-]{20,200}")
 _ARTWORK_SIZE = re.compile(r"-(large|t\d+x\d+|crop|original|mini|tiny|small|badge)\.(jpg|png)")
 
 
@@ -40,14 +48,46 @@ class LoginError(Exception):
     """Вход не удался — текст можно показывать пользователю как есть."""
 
 
-def parse_token(text: str) -> str:
-    """Достать OAuth-токен из того, что вставил пользователь: значение cookie
-    oauth_token, строка «oauth_token=...», заголовок «Authorization: OAuth ...»
-    или целиком cURL-запрос к api-v2.soundcloud.com."""
-    match = _TOKEN.search(text)
-    if not match:
-        raise LoginError("Не нашёл токен. Нужно значение cookie oauth_token — оно начинается с «2-»")
-    return match.group(1)
+def parse_credentials(text: str) -> tuple[str, str]:
+    """Достать (токен доступа, токен обновления) из того, что вставил пользователь.
+
+    Подходит: значение cookie oauth_refresh_token и/или oauth_token (через
+    пробел или с новой строки), строка cookie «oauth_token=…; oauth_refresh_token=…»,
+    или целиком cURL-запрос к api-v2.soundcloud.com (там есть и то и другое).
+    Любой из двух может отсутствовать: тогда вернётся "".
+    """
+    access = ""
+    if match := _JWT.search(text):
+        access = match.group(0)
+    elif match := _LEGACY_TOKEN.search(text):
+        access = match.group(1)
+    refresh = ""
+    if match := _REFRESH_COOKIE.search(text):
+        refresh = match.group(1)
+    else:
+        # Голые значения: всё, что похоже на токен и не является токеном доступа.
+        rest = text.replace(access, " ") if access else text
+        words = [w for w in re.split(r"[\s;,'\"]+", rest) if w]
+        candidates = [w for w in words if _BARE_WORD.fullmatch(w) and "=" not in w]
+        if len(candidates) == 1 and len(words) <= 3:
+            refresh = candidates[0]
+    if not access and not refresh:
+        raise LoginError("Не нашёл токен. Нужно значение cookie oauth_refresh_token "
+                         "(или oauth_token) с сайта soundcloud.com")
+    return access, refresh
+
+
+def token_claims(token: str) -> dict:
+    """Данные внутри JWT (без проверки подписи — нам нужны только срок и client_id).
+    Для старых токенов «2-…» — {}: они не истекают так быстро."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return {}
+    try:
+        payload = parts[1] + "=" * (-len(parts[1]) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload))
+    except ValueError:
+        return {}
 
 
 def artwork(url: str, px: int = 500) -> str:
@@ -81,7 +121,9 @@ class SoundCloudAPI:
     def __init__(self) -> None:
         self.session = requests.Session()
         self.session.headers["User-Agent"] = USER_AGENT
-        self.token = ""
+        # Откуда брать токен входа для запросов ("" — без входа). Задаёт источник:
+        # перед выдачей он сам обновит истекающий токен.
+        self.auth: Callable[[], str] = lambda: ""
         self._client_id = ""
         self._lock = threading.Lock()
 
@@ -103,9 +145,9 @@ class SoundCloudAPI:
 
     def get(self, path: str, token: str | None = None, **params) -> dict | list:
         """GET к API. path — «/search/tracks» или полный next_href.
-        token — свой (проверка входа), иначе — сохранённый self.token."""
+        token — свой (проверка входа), иначе — из self.auth()."""
         url = path if path.startswith("http") else API + path
-        token = self.token if token is None else token
+        token = self.auth() if token is None else token
         headers = {"Authorization": f"OAuth {token}"} if token else {}
         for attempt in (0, 1):
             response = self.session.get(url, params={**params, "client_id": self.client_id(fresh=attempt == 1)},
@@ -137,8 +179,16 @@ class SoundCloudSource(Source):
 
     def __init__(self) -> None:
         self.api = SoundCloudAPI()
+        self.api.auth = self._access_token
         self._account = ""
         self._user_id = 0
+        self._access = ""      # токен доступа (JWT, живёт меньше суток)
+        self._refresh = ""     # токен обновления (одноразовый: каждый раз выдают новый)
+        self._session_dead = False  # обновить не дали — нужен новый вход
+        self._auth_lock = threading.Lock()
+        # Окно подписывается, чтобы сохранять обновлённые токены в хранилище:
+        # старый токен обновления после использования больше не действует.
+        self.secret_changed: Callable[[dict], None] | None = None
         self._cache: dict[str, tuple[Stream, float]] = {}
         self._lock = threading.Lock()
 
@@ -235,26 +285,95 @@ class SoundCloudSource(Source):
     def account(self) -> str:
         return self._account
 
+    def account_warning(self) -> str:
+        if self._session_dead:
+            return "Вход устарел — нажми «Отключить» и подключись заново"
+        if self._account and not self._refresh:
+            exp = token_claims(self._access).get("exp")
+            if exp:
+                left = exp - time.time()
+                return ("Токен истёк — подключись заново, вставив oauth_refresh_token" if left <= 0 else
+                        f"Без oauth_refresh_token вход истечёт через {left / 3600:.0f} ч")
+        return ""
+
     def login(self, text: str) -> dict:
-        token = parse_token(text)
+        access, refresh = parse_credentials(text)
+        with self._auth_lock:
+            self._access, self._refresh, self._session_dead = access, refresh, False
+            if refresh:
+                # Сразу обновляем: так проверяем токен обновления и получаем
+                # свежую пару (вставленная могла уже наполовину истечь).
+                self._do_refresh()
+            elif self._expires_soon():
+                raise LoginError("Этот oauth_token уже истёк. Вставь значение oauth_refresh_token — "
+                                 "с ним вход будет обновляться сам")
+            access = self._access
         try:
-            me = self.api.get("/me", token=token)
+            me = self.api.get("/me", token=access)
         except requests.HTTPError as err:
             raise LoginError("SoundCloud не принял токен: он устарел или скопирован не целиком") from err
         name = me.get("username") or me.get("full_name") or "аккаунт"
         with self._lock:
-            self.api.token, self._account, self._user_id = token, name, int(me["id"])
-        return {"token": token, "account": name, "user_id": int(me["id"])}
+            self._account, self._user_id = name, int(me["id"])
+        return self._secret()
+
+    def _secret(self) -> dict:
+        return {"access": self._access, "refresh": self._refresh,
+                "account": self._account, "user_id": self._user_id}
 
     def restore_login(self, secret: dict) -> None:
+        with self._auth_lock:
+            self._access = secret.get("access") or secret.get("token") or ""  # «token» — старый формат
+            self._refresh = secret.get("refresh") or ""
+            self._session_dead = False
         with self._lock:
-            self.api.token = secret["token"]
             self._account = secret.get("account") or "аккаунт"
             self._user_id = int(secret["user_id"])
 
     def logout(self) -> None:
+        with self._auth_lock:
+            self._access = self._refresh = ""
         with self._lock:
-            self.api.token, self._account, self._user_id = "", "", 0
+            self._account, self._user_id = "", 0
+
+    def _expires_soon(self) -> bool:
+        exp = token_claims(self._access).get("exp")
+        if not exp:
+            return not self._access  # старый токен «2-…» не истекает; нет никакого — нужен
+        return exp - time.time() < REFRESH_BEFORE
+
+    def _access_token(self) -> str:
+        """Токен для запроса; истекающий — сначала обновить. Ошибка обновления
+        не ломает поиск и игру: они работают и без входа."""
+        with self._auth_lock:
+            if self._refresh and not self._session_dead and self._expires_soon():
+                try:
+                    self._do_refresh()
+                except LoginError:
+                    pass  # _session_dead уже отмечен
+                except requests.RequestException:
+                    pass  # нет сети — попробуем в следующий раз
+            if not self._access or (token_claims(self._access).get("exp", time.time() + 1) <= time.time()):
+                return ""
+            return self._access
+
+    def _do_refresh(self) -> None:
+        """Обменять токен обновления на новую пару. Вызывать под _auth_lock."""
+        client_id = token_claims(self._access).get("client_id") or self.api.client_id()
+        response = self.api.session.post(TOKEN_URL, data={
+            "client_id": client_id, "grant_type": "refresh_token", "refresh_token": self._refresh,
+        }, timeout=20)
+        if response.status_code in (400, 401, 403):
+            self._session_dead = True
+            raise LoginError("SoundCloud не принял oauth_refresh_token: он уже использован или устарел. "
+                             "Возьми свежий (см. инструкцию)")
+        response.raise_for_status()
+        data = response.json()
+        # Новый токен обновления запоминаем первым делом: старый уже недействителен.
+        self._refresh = data.get("refresh_token") or self._refresh
+        self._access = data["access_token"]
+        if self.secret_changed and self._account:
+            self.secret_changed(self._secret())
 
     def _likes(self) -> RemotePlaylist:
         items = self.api.pages(f"/users/{self._user_id}/track_likes")
@@ -266,6 +385,8 @@ class SoundCloudSource(Source):
         """«Понравившиеся» + свои плейлисты и альбомы + плейлисты, которые ты лайкнул."""
         if not self._account:
             raise LoginError("Вход в SoundCloud не выполнен")
+        if not self._access_token():
+            raise LoginError("Вход в SoundCloud устарел — отключи площадку и подключись заново")
         playlists, failed = [], 0
         try:
             playlists.append(self._likes())

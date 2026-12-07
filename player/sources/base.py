@@ -112,6 +112,9 @@ class Source(ABC):
 
     supports_account = False
     title = ""                     # название площадки для людей: «YouTube Music»
+    # Данные входа поменялись сами (например, обновился токен) — их надо
+    # пересохранить. Окно подставляет сюда запись в хранилище. Вызывается из фона.
+    secret_changed: Callable[[dict], None] | None = None
 
     @property
     def account(self) -> str:
@@ -126,6 +129,10 @@ class Source(ABC):
 
     def restore_login(self, secret: dict) -> None:
         """Восстановить вход из сохранённого secret (без сети)."""
+
+    def account_warning(self) -> str:
+        """Что-то не так со входом (скоро истечёт, устарел) — строка для карточки."""
+        return ""
 
     def logout(self) -> None:
         """Забыть вход (сам secret удаляет окно)."""

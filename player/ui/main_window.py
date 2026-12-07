@@ -155,6 +155,9 @@ class MainWindow(QMainWindow):
         self._syncing: set[str] = set()          # источники, у которых идёт синхронизация
         self._sync_detail: dict[str, str] = {}   # вторая строка статуса на карточке
         for source in self._account_sources():
+            # Токены, обновлённые источником сам (SoundCloud — раз в сутки), сразу
+            # в хранилище: старые после обновления уже не действуют.
+            source.secret_changed = lambda secret, name=source.name: self.vault.save(name, secret)
             secret = self.vault.load(source.name)
             if secret:
                 try:
@@ -1203,8 +1206,8 @@ class MainWindow(QMainWindow):
 
     def _update_connection_card(self, name: str) -> None:
         source = self.sources[name]
-        self.connections_page.set_state(name, source.account, self._sync_detail.get(name, ""),
-                                        busy=name in self._syncing)
+        detail = "\n".join(filter(None, [self._sync_detail.get(name, ""), source.account_warning()]))
+        self.connections_page.set_state(name, source.account, detail, busy=name in self._syncing)
 
     def _start_account_sync(self) -> None:
         """Синхронизация при запуске и потом по таймеру."""
