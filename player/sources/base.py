@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,47 @@ class Track:
     duration: float | None = None  # секунды, если источник знает заранее
     kind: str = "song"             # "song" или "video" (загруженное видео: ремиксы, каверы...)
     thumbnail: str = ""            # URL обложки (самой крупной из доступных), "" — нет
+    # Исполнители со ссылкой на их страницу: ((имя, id в источнике), ...).
+    # artist выше — то, что показываем; здесь — куда вести по клику на имя.
+    # Пусто — источник не знает id (старые записи, локальные файлы): тогда
+    # исполнителя ищем по имени. В сравнении треков не участвует: трек из
+    # поиска и тот же трек из базы — один и тот же трек.
+    artists: tuple[tuple[str, str], ...] = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
+class BrowseItem:
+    """Карточка на странице исполнителя: альбом, плейлист или другой исполнитель."""
+    kind: str        # "album", "playlist" или "artist"
+    id: str          # для album/playlist — то, что понимает Source.get_playlist; для artist — Source.get_artist
+    title: str
+    subtitle: str = ""
+    thumbnail: str = ""
+
+
+@dataclass(frozen=True)
+class ArtistSection:
+    """Раздел страницы исполнителя: либо треки, либо карточки."""
+    title: str                              # «Популярное», «Альбомы»...
+    tracks: list[Track] = field(default_factory=list)
+    items: list[BrowseItem] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ArtistPage:
+    source: str
+    id: str
+    name: str
+    thumbnail: str = ""
+    about: str = ""       # «190K подписчиков» и т.п.
+    kind: str = "Исполнитель"  # или «Канал» — у YouTube загрузивший видео не всегда исполнитель
+    sections: list[ArtistSection] = field(default_factory=list)
+
+
+def split_artist_names(text: str) -> list[str]:
+    """«YASMI, MACAN feat. Скриптонит» -> три имени — для старых записей без id."""
+    parts = re.split(r",\s*|\s+&\s+|\s+(?:feat\.?|ft\.?|x)\s+", text, flags=re.IGNORECASE)
+    return [p.strip() for p in parts if p.strip()]
 
 
 @dataclass(frozen=True)
@@ -101,8 +143,21 @@ class Source(ABC):
         raise NotImplementedError(f"Источник {self.name} не поддерживает поиск")
 
     def get_playlist(self, ref: str) -> RemotePlaylist:
-        """Загрузить плейлист по ссылке или id. Медленно (сеть) — только из фона."""
+        """Загрузить плейлист (или альбом) по ссылке или id. Медленно (сеть) — только из фона."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает плейлисты")
+
+    # --- Исполнители ---------------------------------------------------------------
+
+    supports_artists = False
+
+    def get_artist(self, artist_id: str, name: str = "") -> ArtistPage:
+        """Страница исполнителя: популярное, альбомы, похожие... Сеть — только из фона.
+        name — имя, по которому кликнули (подсказка, если id ведёт не туда)."""
+        raise NotImplementedError(f"Источник {self.name} не умеет показывать исполнителей")
+
+    def find_artist(self, name: str) -> str | None:
+        """id исполнителя по имени (для треков, у которых id не сохранён)."""
+        return None
 
     # --- Аккаунт (страница «Подключения») ---------------------------------------
     # Источник с аккаунтом умеет войти по данным из браузера и отдать плейлисты

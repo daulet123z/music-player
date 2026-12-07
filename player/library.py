@@ -117,16 +117,34 @@ SCHEMA_V5 = """
 ALTER TABLE playlists ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
 """
 
-MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5]  # шаг N = MIGRATIONS[N - 1]
+# Шаг 6: исполнители трека со ссылками на их страницы (Track.artists) —
+# JSON [[имя, id], ...]; '' — неизвестны (старые записи, локальные файлы).
+SCHEMA_V6 = """
+ALTER TABLE tracks ADD COLUMN artists TEXT NOT NULL DEFAULT '';
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
 
-_TRACK_COLUMNS = "t.source, t.id, t.title, t.artist, t.album, t.duration, t.kind, t.thumbnail"
+_TRACK_COLUMNS = "t.source, t.id, t.title, t.artist, t.album, t.duration, t.kind, t.thumbnail, t.artists"
+
+
+def _artists_to_json(artists: tuple[tuple[str, str], ...]) -> str:
+    return json.dumps([list(a) for a in artists], ensure_ascii=False) if artists else ""
+
+
+def _artists_from_json(data: str) -> tuple[tuple[str, str], ...]:
+    try:
+        return tuple((str(name), str(aid)) for name, aid in json.loads(data)) if data else ()
+    except (ValueError, TypeError):
+        return ()  # испорченная запись — просто без ссылок
 
 
 def _row_to_track(row: tuple) -> Track:
-    return Track(*row)  # порядок колонок = порядок полей Track
+    *fields, artists = row  # порядок колонок = порядок полей Track
+    return Track(*fields, artists=_artists_from_json(artists))
 
 
 class Library:
@@ -168,13 +186,16 @@ class Library:
     def _save_track(self, track: Track) -> None:
         # Вставить или обновить: метаданные могли поменяться (новая обложка и т.п.).
         self._db.execute(
-            """INSERT INTO tracks VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO tracks (source, id, title, artist, album, duration, kind, thumbnail, artists)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (source, id) DO UPDATE SET
                  title = excluded.title, artist = excluded.artist, album = excluded.album,
                  duration = COALESCE(excluded.duration, duration),
-                 kind = excluded.kind, thumbnail = excluded.thumbnail""",
+                 kind = excluded.kind, thumbnail = excluded.thumbnail,
+                 -- Трек без ссылок (например, из старой очереди) не стирает уже известные.
+                 artists = CASE WHEN excluded.artists != '' THEN excluded.artists ELSE artists END""",
             (track.source, track.id, track.title, track.artist, track.album,
-             track.duration, track.kind, track.thumbnail),
+             track.duration, track.kind, track.thumbnail, _artists_to_json(track.artists)),
         )
 
     # --- Лайки ----------------------------------------------------------------

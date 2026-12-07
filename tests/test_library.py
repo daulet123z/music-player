@@ -209,3 +209,13 @@ def test_remove_synced_keeps_tracks_elsewhere():
     assert lib.remove_synced_playlists("ytmusic") == 1
     assert [n for _, n, _ in lib.playlists()] == ["Мой"]
     assert [t.id for t in lib.playlist_tracks(mine)] == ["a"]
+
+
+def test_artist_links_survive_and_are_not_erased(lib):
+    track = t("a", artist="YASMI, MACAN", artists=(("YASMI", "1"), ("MACAN", "2")))
+    lib.set_liked(track, True)
+    assert lib.liked_tracks()[0].artists == (("YASMI", "1"), ("MACAN", "2"))
+    # Тот же трек без ссылок (старая очередь) — известные ссылки не стираются.
+    lib.save_queue([t("a", artist="YASMI, MACAN")])
+    assert lib.load_queue()[0].artists == (("YASMI", "1"), ("MACAN", "2"))
+    assert track == t("a", artist="YASMI, MACAN")  # ссылки не влияют на «тот же трек»

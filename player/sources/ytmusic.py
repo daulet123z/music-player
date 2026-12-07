@@ -22,7 +22,7 @@ from ytmusicapi import YTMusic
 from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
-from .base import RemotePlaylist, Source, Stream, Track
+from .base import ArtistPage, ArtistSection, BrowseItem, RemotePlaylist, Source, Stream, Track
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
 # Видео не выше 720p (экономим трафик: окно клипа обычно небольшое). H.264
@@ -50,6 +50,18 @@ def parse_playlist_id(text: str) -> str:
     if not text or not all(c.isalnum() or c in "-_" for c in text):
         raise ValueError(f"Не похоже на id плейлиста: {text!r}")
     return text
+
+
+def artist_refs(item: dict) -> tuple[tuple[str, str], ...]:
+    """Исполнители из ответа ytmusicapi со ссылками: ((имя, channelId), ...).
+    У части записей id нет (просто подпись) — такие пропускаем."""
+    return tuple((a["name"].strip(), a["id"]) for a in item.get("artists") or []
+                 if a.get("id") and (a.get("name") or "").strip())
+
+
+def count_words(text: str, word: str) -> str:
+    """«190K» -> «190K подписчиков»; пусто — пусто."""
+    return f"{text} {word}" if text else ""
 
 
 def clean_author(name: str) -> str:
@@ -240,22 +252,25 @@ class YouTubeMusicSource(Source):
         if not missing:
             return tracks
 
-        def author(video_id: str) -> str:
+        def author(video_id: str) -> tuple[str, str]:
             try:
                 details = self._yt.get_song(video_id).get("videoDetails") or {}
             except Exception:
-                return ""  # не вышло — оставим без исполнителя, это не повод ронять поиск
-            return clean_author(details.get("author") or "")
+                return "", ""  # не вышло — оставим без исполнителя, это не повод ронять поиск
+            return clean_author(details.get("author") or ""), details.get("channelId") or ""
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            names = list(pool.map(author, [tracks[i].id for i in missing]))
+            found = list(pool.map(author, [tracks[i].id for i in missing]))
         tracks = list(tracks)
-        for i, name in zip(missing, names):
+        for i, (name, channel) in zip(missing, found):
             if name:
-                tracks[i] = replace(tracks[i], artist=name)  # Track неизменяемый — делаем копию
+                # Track неизменяемый — делаем копию.
+                tracks[i] = replace(tracks[i], artist=name, artists=((name, channel),) if channel else ())
         return tracks
 
     def get_playlist(self, ref: str) -> RemotePlaylist:
+        if ref.startswith("MPREb"):  # альбом со страницы исполнителя
+            return self._get_album(ref)
         playlist_id = parse_playlist_id(ref)
         # limit=None — все треки. Для больших плейлистов ytmusicapi сам
         # догружает их порциями по 100 (так же листает и сайт).
@@ -273,6 +288,7 @@ class YouTubeMusicSource(Source):
                 id=item["videoId"],
                 title=item.get("title") or "?",
                 artist=", ".join(a["name"] for a in item.get("artists") or []),
+                artists=artist_refs(item),
                 album=(item.get("album") or {}).get("name", ""),
                 duration=item.get("duration_seconds"),
                 # ATV (Audio Track Video) — песня с обложкой альбома;
@@ -282,6 +298,121 @@ class YouTubeMusicSource(Source):
             ))
         tracks = self._fill_missing_artists(tracks)
         return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
+
+    def _get_album(self, browse_id: str) -> RemotePlaylist:
+        data = self._yt.get_album(browse_id)
+        cover = self._best_thumbnail(data)
+        album_artists = artist_refs(data)
+        tracks, skipped = [], 0
+        for item in data.get("tracks") or []:
+            if not item.get("videoId") or item.get("isAvailable") is False:
+                skipped += 1
+                continue
+            refs = artist_refs(item) or album_artists
+            tracks.append(Track(
+                source=self.name,
+                id=item["videoId"],
+                title=item.get("title") or "?",
+                artist=", ".join(name for name, _ in refs) or ", ".join(a["name"] for a in item.get("artists") or []),
+                album=data.get("title") or "",
+                duration=item.get("duration_seconds"),
+                kind="song",  # трек альбома — песня, даже если у неё есть клип
+                thumbnail=self._best_thumbnail(item) or cover,  # у треков альбома своих обложек нет
+                artists=refs,
+            ))
+        return RemotePlaylist(self.name, browse_id, data.get("title") or "Альбом", tracks, skipped)
+
+    # --- Исполнители --------------------------------------------------------------
+
+    supports_artists = True
+
+    def get_artist(self, artist_id: str, name: str = "") -> ArtistPage:
+        """Страница исполнителя как на сайте. Если это не исполнитель, а просто
+        канал (автор загруженного видео), — страница канала с его видео.
+
+        name — имя, по которому кликнули. У некоторых песен YouTube ссылается
+        на обычный канал исполнителя, а не на его музыкальную страницу; тогда
+        ищем исполнителя с ТОЧНО таким именем и показываем его страницу."""
+        try:
+            data = self._yt.get_artist(artist_id)
+        except Exception:
+            other = self._find_artist(name, exact=True) if name else None
+            if other and other != artist_id:
+                try:
+                    return self.get_artist(other)
+                except Exception:
+                    pass
+            return self._get_channel(artist_id)
+        sections = []
+        songs = data.get("songs") or {}
+        popular = self._to_tracks([{**r, "resultType": "song"} for r in songs.get("results") or []])
+        if songs.get("browseId"):
+            # Полный список песен исполнителя — это плейлист; берём первые 100.
+            try:
+                full = self._yt.get_playlist(parse_playlist_id(songs["browseId"]), limit=100)
+                more = [self._playlist_item(i) for i in full.get("tracks") or []]
+                popular = [t for t in more if t is not None] or popular
+            except Exception:
+                pass  # не вышло — останутся 5 самых популярных
+        if popular:
+            sections.append(ArtistSection("Популярное", tracks=popular))
+        for key, title in (("albums", "Альбомы"), ("singles", "Синглы и EP")):
+            items = [BrowseItem("album", r["browseId"], r.get("title") or "?", str(r.get("year") or ""),
+                                self._best_thumbnail(r))
+                     for r in (data.get(key) or {}).get("results") or [] if r.get("browseId")]
+            if items:
+                sections.append(ArtistSection(title, items=items))
+        videos = self._to_tracks([{**r, "resultType": "video"} for r in (data.get("videos") or {}).get("results") or []])
+        if videos:
+            sections.append(ArtistSection("Клипы и видео", tracks=videos))
+        related = [BrowseItem("artist", r["browseId"], r.get("title") or "?",
+                              count_words(r.get("subscribers") or "", "подписчиков"), self._best_thumbnail(r))
+                   for r in (data.get("related") or {}).get("results") or [] if r.get("browseId")]
+        if related:
+            sections.append(ArtistSection("Похожие исполнители", items=related))
+        return ArtistPage(self.name, artist_id, data.get("name") or "?",
+                          thumbnail=self._best_thumbnail(data),
+                          about=count_words(data.get("subscribers") or "", "подписчиков"),
+                          sections=sections)
+
+    def _get_channel(self, channel_id: str) -> ArtistPage:
+        data = self._yt.get_user(channel_id)
+        videos = data.get("videos") or {}
+        results = videos.get("results") or []
+        if videos.get("browseId") and videos.get("params"):
+            try:  # на странице — только первые 10; полный список отдельным запросом
+                results = self._yt.get_user_videos(videos["browseId"], videos["params"]) or results
+            except Exception:
+                pass
+        tracks = self._to_tracks([{**r, "resultType": "video", "artists": r.get("artists") or
+                                   [{"name": data.get("name") or "", "id": channel_id}]} for r in results])
+        cover = next((t.thumbnail for t in tracks if t.thumbnail), "")
+        return ArtistPage(self.name, channel_id, (data.get("name") or "?").strip(), thumbnail=cover,
+                          kind="Канал", sections=[ArtistSection("Видео", tracks=tracks)] if tracks else [])
+
+    def _playlist_item(self, item: dict) -> Track | None:
+        if not item.get("videoId") or item.get("isAvailable") is False:
+            return None
+        return Track(
+            source=self.name,
+            id=item["videoId"],
+            title=item.get("title") or "?",
+            artist=", ".join(a["name"] for a in item.get("artists") or []),
+            album=(item.get("album") or {}).get("name", ""),
+            duration=item.get("duration_seconds"),
+            kind="song" if item.get("videoType") == "MUSIC_VIDEO_TYPE_ATV" else "video",
+            thumbnail=self._best_thumbnail(item),
+            artists=artist_refs(item),
+        )
+
+    def find_artist(self, name: str) -> str | None:
+        return self._find_artist(name, exact=False)
+
+    def _find_artist(self, name: str, exact: bool) -> str | None:
+        results = self._yt.search(name, filter="artists", limit=5)
+        same = [r for r in results if (r.get("artist") or "").strip().lower() == name.strip().lower()]
+        best = (same or ([] if exact else results) or [{}])[0]
+        return best.get("browseId")
 
     # --- Аккаунт ------------------------------------------------------------------
 
@@ -374,6 +505,7 @@ class YouTubeMusicSource(Source):
             id=item["videoId"],
             title=item.get("title") or "?",
             artist=", ".join(a["name"].strip() for a in item.get("artists") or []),
+            artists=artist_refs(item),
             album=(item.get("album") or {}).get("name", ""),
             duration=parse_length(item.get("length") or ""),
             kind="song" if item.get("videoType") == "MUSIC_VIDEO_TYPE_ATV" else "video",
@@ -396,6 +528,7 @@ class YouTubeMusicSource(Source):
                 id=r["videoId"],
                 title=r.get("title") or "?",
                 artist=", ".join(a["name"] for a in r.get("artists") or []),
+                artists=artist_refs(r),
                 album=(r.get("album") or {}).get("name", ""),
                 duration=r.get("duration_seconds"),
                 kind=r["resultType"],

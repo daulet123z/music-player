@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from .base import RemotePlaylist, Source, Stream, Track
+from .base import ArtistPage, ArtistSection, BrowseItem, RemotePlaylist, Source, Stream, Track
 
 API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -111,7 +111,32 @@ def to_track(data: dict) -> Track | None:
         duration=(data.get("full_duration") or data.get("duration") or 0) / 1000 or None,
         kind="song",
         thumbnail=artwork(data.get("artwork_url") or user.get("avatar_url") or ""),
+        # Ссылка — на того, кто загрузил: в SoundCloud страница есть у него.
+        artists=((user["username"], str(user["id"])),) if user.get("id") and user.get("username") else (),
     )
+
+
+def followers(n: int | None) -> str:
+    """12345 -> «12,3K подписчиков» — коротко, как на сайте."""
+    if not n:
+        return ""
+    if n >= 1_000_000:
+        short = f"{n / 1_000_000:.1f}M"
+    elif n >= 1000:
+        short = f"{n / 1000:.1f}K"
+    else:
+        short = str(n)
+    return short.replace(".0", "").replace(".", ",") + " подписчиков"
+
+
+def to_item(data: dict) -> BrowseItem | None:
+    """Плейлист/альбом из API -> карточка страницы исполнителя."""
+    if not data.get("id"):
+        return None
+    kind = "album" if data.get("is_album") or data.get("set_type") in ("album", "ep", "single") else "playlist"
+    count = data.get("track_count")
+    return BrowseItem(kind, str(data["id"]), data.get("title") or "?",
+                      f"{count} треков" if count else "", artwork(data.get("artwork_url") or ""))
 
 
 class SoundCloudAPI:
@@ -214,6 +239,42 @@ class SoundCloudSource(Source):
                 raise ValueError("Это не плейлист и не альбом SoundCloud")
         tracks, skipped = self._full_tracks(data.get("tracks") or [])
         return RemotePlaylist(self.name, str(data["id"]), data.get("title") or "Плейлист", tracks, skipped)
+
+    # --- Исполнители (в SoundCloud — пользователи, загрузившие треки) ---------------
+
+    supports_artists = True
+
+    def get_artist(self, artist_id: str, name: str = "") -> ArtistPage:
+        user = self.api.get(f"/users/{artist_id}")
+        sections = []
+        top = [t for t in map(to_track, self.api.get(f"/users/{artist_id}/toptracks", limit=50)
+                              .get("collection") or []) if t]
+        if top:
+            sections.append(ArtistSection("Популярное", tracks=top))
+        # Все треки — одна большая страница (до 200), новые сверху.
+        everything = [t for t in map(to_track, self.api.get(f"/users/{artist_id}/tracks", limit=200)
+                                     .get("collection") or []) if t]
+        if everything and {t.id for t in everything} != {t.id for t in top}:  # не повторять тот же набор
+            sections.append(ArtistSection("Все треки", tracks=everything))
+        for path, title in (("albums", "Альбомы"), ("playlists_without_albums", "Плейлисты")):
+            try:
+                items = [i for i in map(to_item, self.api.get(f"/users/{artist_id}/{path}", limit=50)
+                                        .get("collection") or []) if i]
+            except Exception:
+                items = []  # не самое важное — без этого раздела
+            if items:
+                sections.append(ArtistSection(title, items=items))
+        return ArtistPage(self.name, str(artist_id), user.get("username") or name or "?",
+                          thumbnail=artwork(user.get("avatar_url") or ""),
+                          about=followers(user.get("followers_count")),
+                          kind="Исполнитель" if user.get("verified") else "Автор",
+                          sections=sections)
+
+    def find_artist(self, name: str) -> str | None:
+        users = self.api.get("/search/users", q=name, limit=5).get("collection") or []
+        same = [u for u in users if (u.get("username") or "").strip().lower() == name.strip().lower()]
+        best = (same or users or [{}])[0]
+        return str(best["id"]) if best.get("id") else None
 
     def _full_tracks(self, items: list[dict]) -> tuple[list[Track], int]:
         """В плейлисте полные данные есть только у первых треков, у остальных —
