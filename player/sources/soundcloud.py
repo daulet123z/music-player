@@ -25,7 +25,6 @@ from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 import requests
-from yt_dlp import YoutubeDL
 
 from .base import RemotePlaylist, Source, Stream, Track
 
@@ -271,6 +270,7 @@ class SoundCloudSource(Source):
             "progress_hooks": [hook],
             "quiet": True, "no_warnings": True, "noprogress": True, "fixup": "never",
         }
+        from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(f"https://api.soundcloud.com/tracks/{track.id}", download=True)
         downloads = info.get("requested_downloads") or [{}]

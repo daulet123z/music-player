@@ -20,7 +20,6 @@ from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
 from ytmusicapi.helpers import initialize_headers
-from yt_dlp import YoutubeDL
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
 from .base import RemotePlaylist, Source, Stream, Track
@@ -480,6 +479,7 @@ class YouTubeMusicSource(Source):
             "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
             "fixup": "never",  # «починки» контейнера требуют ffmpeg, которого нет
         }
+        from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(WATCH_URL.format(track.id), download=True)
         downloads = info.get("requested_downloads") or [{}]
@@ -496,6 +496,7 @@ class YouTubeMusicSource(Source):
     def _fetch(self, video_id: str, video: bool) -> tuple[Stream, float]:
         opts = {"format": VIDEO_FORMAT if video else "bestaudio/best",
                 "quiet": True, "no_warnings": True, "noplaylist": True}
+        from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(WATCH_URL.format(video_id), download=False)
         # Видео и звук раздельно (DASH) -> requested_formats из двух частей;

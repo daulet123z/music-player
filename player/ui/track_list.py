@@ -13,7 +13,7 @@ Music (название белым, под ним исполнитель сер�
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -175,6 +175,9 @@ class TrackList(QListWidget):
         # (source, id) скачанных треков — общий набор окна; по нему делегат
         # рисует значок. Окно меняет набор и просит списки перерисоваться.
         self.offline_keys: set[tuple[str, str]] = set()
+        self._rows_by_url: dict[str, list[int]] = {}  # URL ещё не загруженной обложки -> строки
+        self._asked: set[str] = set()                 # уже запрошенные (одна обложка альбома — на много строк)
+        self._covers_pending = False
         self._delegate = TrackDelegate(self)  # держим ссылку: setItemDelegate не владеет им
         self.setItemDelegate(self._delegate)
         self.setUniformItemSizes(True)        # все строки одной высоты — Qt не меряет каждую
@@ -190,7 +193,10 @@ class TrackList(QListWidget):
         """Заполнить список заново. marked_row — строка играющего трека (▶ на обложке).
         markers оставлен для совместимости: метка теперь рисуется на обложке."""
         scroll = self.verticalScrollBar().value()
+        self.setUpdatesEnabled(False)  # не перерисовывать после каждой из тысяч строк
         self.clear()
+        self._rows_by_url = {}
+        self._asked = set()
         for row, track in enumerate(tracks):
             item = QListWidgetItem(track_text(track))
             item.setData(TRACK_ROLE, track)
@@ -198,8 +204,10 @@ class TrackList(QListWidget):
             if track.album:
                 item.setToolTip(f"Альбом: {track.album}")
             self.addItem(item)
-            self._set_cover(item, track)
+            self._set_cover(item, row, track)
+        self.setUpdatesEnabled(True)
         self.verticalScrollBar().setValue(scroll)  # чтобы список не прыгал наверх
+        self._schedule_covers()
 
     # --- Перетаскивание строк ---------------------------------------------------
 
@@ -268,21 +276,62 @@ class TrackList(QListWidget):
 
     # --- Обложки ---------------------------------------------------------------
 
-    def _set_cover(self, item: QListWidgetItem, track: Track) -> None:
-        """Обложка строки: из кэша сразу или после загрузки."""
+    # Обложки грузятся только для строк, которые видно (плюс запас), — а не для
+    # всех сразу: в плейлисте на 1000+ треков запрос каждой картинки при
+    # открытии занимал секунды и подвешивал окно. Прокрутил — догрузились.
+
+    COVER_MARGIN = 15  # сколько строк выше и ниже видимых грузить заранее
+
+    def _set_cover(self, item: QListWidgetItem, row: int, track: Track) -> None:
+        """Обложка строки: из кэша сразу, иначе заглушка до прокрутки к строке."""
         url = sized(track.thumbnail, 120)  # 120px хватает для 44px, в т.ч. на HiDPI
         item.setData(COVER_ROLE, url)
         cached = self._images.cached(url)
         item.setIcon(QIcon(cached) if cached else self._placeholder)
         if url and not cached:
-            self._images.load(url, lambda pm, url=url: self._on_cover_loaded(url, pm))
+            self._rows_by_url.setdefault(url, []).append(row)
+
+    def _schedule_covers(self) -> None:
+        # Одна загрузка на «пачку» событий: прокрутка шлёт их десятками.
+        if not self._covers_pending:
+            self._covers_pending = True
+            QTimer.singleShot(0, self._load_visible_covers)
+
+    def _load_visible_covers(self) -> None:
+        self._covers_pending = False
+        if not self._rows_by_url or not self.isVisible():
+            return
+        viewport = self.viewport().rect()
+        first = self.indexAt(viewport.topLeft()).row()
+        last = self.indexAt(viewport.bottomLeft()).row()
+        if first < 0:
+            first = 0
+        if last < 0:
+            last = self.count() - 1
+        for row in range(max(0, first - self.COVER_MARGIN), min(self.count(), last + self.COVER_MARGIN + 1)):
+            url = self.item(row).data(COVER_ROLE)
+            if url in self._rows_by_url and url not in self._asked:
+                self._asked.add(url)
+                self._images.load(url, lambda pm, url=url: self._on_cover_loaded(url, pm))
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        self._schedule_covers()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._schedule_covers()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._schedule_covers()
 
     def _on_cover_loaded(self, url: str, pixmap: QPixmap) -> None:
         # Сам элемент в callback не держим: к моменту ответа список могли
-        # очистить (новый поиск), и элемент был бы уже удалён. Вместо этого
-        # ищем строки с этим URL среди тех, что есть СЕЙЧАС.
+        # заполнить заново (новый поиск). Номера строк берём из СВЕЖЕГО
+        # словаря и сверяем URL — без перебора всех строк на каждую картинку.
         icon = QIcon(pixmap)
-        for row in range(self.count()):
+        for row in self._rows_by_url.pop(url, []):
             item = self.item(row)
-            if item.data(COVER_ROLE) == url:
+            if item is not None and item.data(COVER_ROLE) == url:
                 item.setIcon(icon)
