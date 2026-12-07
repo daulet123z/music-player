@@ -199,3 +199,63 @@ def test_cycle_repeat():
 def test_empty_queue():
     q = PlayQueue()
     assert q.next() is None and q.previous() is None and q.peek_next() is None
+
+
+# --- Перестановка (перетаскивание мышкой) -----------------------------------
+
+def test_move_down_and_up():
+    q = PlayQueue()
+    q.add(tracks("a", "b", "c", "d"))
+    assert q.move([0], 3) == [2]            # «a» перед «d»
+    assert titles(q) == ["b", "c", "a", "d"]
+    assert q.move([3], 0) == [0]            # «d» в начало
+    assert titles(q) == ["d", "b", "c", "a"]
+    assert q.move([1], 4) == [3]            # в самый конец
+    assert titles(q) == ["d", "c", "a", "b"]
+
+
+def test_move_several_rows_keeps_their_order():
+    q = PlayQueue()
+    q.add(tracks("a", "b", "c", "d", "e"))
+    assert q.move([3, 0], 2) == [1, 2]      # выделены не подряд; порядок между ними — как был
+    assert titles(q) == ["b", "a", "d", "c", "e"]
+
+
+def test_move_under_current_plays_next():
+    q = PlayQueue()
+    q.add(tracks("a", "b", "c", "d"))
+    q.next()                                # играет «a»
+    q.move([3], 1)                          # «d» сразу под играющим
+    assert q.current.track.title == "a"     # играющий не сменился
+    assert play_all(q) == ["d", "b", "c"]
+
+
+def test_move_current_track_itself():
+    q = PlayQueue()
+    q.add(tracks("a", "b", "c"))
+    q.next(); q.next()                      # играет «b»
+    q.move([1], 3)                          # унесли играющий в конец
+    assert q.current.track.title == "b" and q.current_row == 2
+    assert q.next(auto=True) is None        # после него ничего — он последний
+    assert q.previous().title == "c"
+
+
+def test_move_while_current_was_removed():
+    q = PlayQueue()
+    q.add(tracks("a", "b", "c", "d"))
+    q.next(); q.next()                      # играет «b»
+    q.remove(1)                             # удалили его — доигрывает, следующим будет «c»
+    q.move([2], 0)                          # «d» в начало: следующим всё равно «c»
+    assert titles(q) == ["d", "a", "c"]
+    assert play_all(q) == ["c"]
+
+
+def test_move_with_shuffle_keeps_play_order():
+    q = PlayQueue(rng=random.Random(1))
+    q.add(tracks("a", "b", "c", "d", "e"))
+    q.next()
+    q.set_shuffle(True)
+    order_before = list(q._order)
+    q.move([4], 0)
+    assert titles(q)[0] == "e"              # на экране переставили
+    assert q._order == order_before         # а порядок игры при shuffle свой — не тронут

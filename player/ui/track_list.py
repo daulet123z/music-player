@@ -13,7 +13,7 @@ Music (название белым, под ним исполнитель сер�
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -151,6 +151,11 @@ class TrackDelegate(QStyledItemDelegate):
 
 
 class TrackList(QListWidget):
+    # Пользователь перетащил строки rows так, что они встают перед строкой
+    # to_row (номер до переноса; count() — в конец). Сами строки список НЕ
+    # двигает: переставляет владелец данных (очередь) и перерисовывает список.
+    rows_moved = Signal(list, int)
+
     def __init__(self, images: ImageLoader) -> None:
         super().__init__()
         self._images = images
@@ -180,6 +185,61 @@ class TrackList(QListWidget):
             self.addItem(item)
             self._set_cover(item, track)
         self.verticalScrollBar().setValue(scroll)  # чтобы список не прыгал наверх
+
+    # --- Перетаскивание строк ---------------------------------------------------
+
+    def enable_reorder(self) -> None:
+        """Разрешить перетаскивать строки мышкой (только внутри этого списка).
+
+        Перетаскивание объявлено как «копирование», а не «перемещение»: при
+        перемещении Qt после броска сам удаляет исходные строки — а мы к тому
+        моменту уже перерисовали список из очереди, и он удалил бы не те.
+        Строки переставляет очередь (rows_moved), списку остаётся показать.
+        """
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.setDefaultDropAction(Qt.DropAction.CopyAction)
+        self.setDropIndicatorShown(True)  # линия, куда встанет трек
+
+    def startDrag(self, supported_actions) -> None:
+        super().startDrag(Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.source() is not self:
+            event.ignore()  # чужое (файлы из проводника и т.п.) не принимаем
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:
+        if event.source() is not self:
+            event.ignore()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        if event.source() is not self:
+            event.ignore()
+            return
+        pos = event.position().toPoint()
+        item = self.itemAt(pos)
+        if item is None:
+            to_row = self.count()  # ниже последней строки — в конец
+        else:
+            row = self.row(item)
+            # Над серединой строки — встаём перед ней, под серединой — после.
+            to_row = row if pos.y() < self.visualItemRect(item).center().y() else row + 1
+        rows = self.selected_rows()
+        event.setDropAction(Qt.DropAction.CopyAction)  # см. enable_reorder
+        event.accept()
+        if rows and not (len(rows) == 1 and to_row in (rows[0], rows[0] + 1)):  # бросили на место
+            self.rows_moved.emit(rows, to_row)
+
+    def select_rows(self, rows: list[int]) -> None:
+        self.clearSelection()
+        for row in rows:
+            self.item(row).setSelected(True)
+        if rows:
+            self.setCurrentRow(rows[0], self.selectionModel().SelectionFlag.NoUpdate)
+            self.scrollToItem(self.item(rows[0]))
 
     def tracks(self) -> list[Track]:
         return [self.item(row).data(TRACK_ROLE) for row in range(self.count())]

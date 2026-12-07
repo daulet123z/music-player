@@ -102,6 +102,39 @@ class PlayQueue:
             self._pos -= 1
             self._detached = True
 
+    def move(self, rows: list[int], to_row: int) -> list[int]:
+        """Перенести строки rows (можно несколько, не подряд) так, чтобы они
+        встали перед строкой to_row — номер в списке ДО переноса, как его
+        показывает линия-указатель при перетаскивании (len — в самый конец).
+        Возвращает новые номера перенесённых строк (чтобы их выделить).
+
+        Без shuffle порядок игры = список на экране, поэтому меняется и он:
+        перетащил трек под играющий — он заиграет следующим. С shuffle порядок
+        игры свой и от списка на экране не зависит — его не трогаем.
+        """
+        picked = sorted(set(rows))
+        moving = [self._entries[r] for r in picked]
+        rest = [e for i, e in enumerate(self._entries) if i not in set(picked)]
+        at = to_row - sum(1 for r in picked if r < to_row)  # строки выше места вставки ушли
+        self._entries = rest[:at] + moving + rest[at:]
+        if not self.shuffle:
+            self._sync_order_with_entries()
+        return list(range(at, at + len(moving)))
+
+    def _sync_order_with_entries(self) -> None:
+        """Без shuffle: сделать порядок игры равным списку, сохранив, что играет
+        и что заиграет следующим."""
+        if self._detached:
+            # Текущий удалён: помним, кто должен заиграть следующим.
+            after = self._order[self._pos + 1] if self._pos + 1 < len(self._order) else None
+        cur = self.current
+        self._order = [e.uid for e in self._entries]
+        if cur is not None:
+            self._pos = self._order.index(cur.uid)
+        elif self._detached:
+            self._pos = (self._order.index(after) if after is not None else len(self._order)) - 1
+        # _pos == -1 (ещё ничего не играло) остаётся как есть
+
     def clear(self) -> None:
         self._entries.clear()
         self._order.clear()

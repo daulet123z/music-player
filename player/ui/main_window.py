@@ -347,7 +347,12 @@ class MainWindow(QMainWindow):
         self.queue_list = self._new_track_list([
             ("Играть", None, lambda: self.play_from_queue(self.queue_list.currentRow())),
             ("Удалить из очереди", "Delete", self.queue_remove_selected),
+            ("Переместить выше", "Alt+Up", lambda: self.queue_shift_selected(-1)),
+            ("Переместить ниже", "Alt+Down", lambda: self.queue_shift_selected(+1)),
         ])
+        # Порядок меняется перетаскиванием строк мышкой.
+        self.queue_list.enable_reorder()
+        self.queue_list.rows_moved.connect(self.queue_move)
         self.queue_list.itemActivated.connect(lambda item: self.play_from_queue(self.queue_list.row(item)))
         self.lyrics_view = LyricsView()
         self.lyrics_view.seek_requested.connect(self._seek_from_lyrics)
@@ -1055,6 +1060,21 @@ class MainWindow(QMainWindow):
         for row in reversed(self.queue_list.selected_rows()):  # с конца — номера не сдвигаются
             self.queue.remove(row)
         self._refresh_queue()
+
+    def queue_move(self, rows: list[int], to_row: int) -> None:
+        new_rows = self.queue.move(rows, to_row)
+        self._refresh_queue()   # перерисует список и заранее загрузит новый «следующий»
+        self.queue_list.select_rows(new_rows)
+
+    def queue_shift_selected(self, step: int) -> None:
+        """Alt+↑ / Alt+↓: сдвинуть выделенные строки на одну."""
+        rows = self.queue_list.selected_rows()
+        if not rows:
+            return
+        if step < 0 and rows[0] > 0:
+            self.queue_move(rows, rows[0] - 1)
+        elif step > 0 and rows[-1] < len(self.queue) - 1:
+            self.queue_move(rows, rows[-1] + 2)
 
     def queue_clear(self) -> None:
         self.queue.clear()  # текущий трек доиграет, но дальше ничего не будет
