@@ -163,3 +163,49 @@ def test_download_file_deleted_by_hand(tmp_path):
     f.unlink()                                      # файл стёрли руками
     assert lib.download_path(song) is None          # трек сыграет из сети
     assert lib.downloaded_keys() == set()           # и запись забыта
+
+
+# --- Синхронизация плейлистов аккаунта ------------------------------------------
+
+def _remote(pid, title, ids):
+    from player.sources import RemotePlaylist
+    return RemotePlaylist("ytmusic", pid, title, [Track("ytmusic", i, f"Песня {i}") for i in ids])
+
+
+def test_sync_creates_updates_and_deletes():
+    lib = Library(":memory:")
+    mine = lib.create_playlist("Мой")                                   # свой — не трогаем
+    imported = lib.create_playlist("Старый импорт", remote=("ytmusic", "PL1"))
+    other = lib.create_playlist("Импорт не из аккаунта", remote=("ytmusic", "PLX"))
+
+    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a", "b"]),
+                                          _remote("PL1", "Новое имя", ["c"])]) == (1, 1, 0)
+    names = [n for _, n, _ in lib.playlists()]
+    assert names == ["Мой", "Новое имя", "Импорт не из аккаунта", "Лайки"]
+    liked = lib.find_remote_playlist("ytmusic", "LM")
+    assert [t.id for t in lib.playlist_tracks(liked)] == ["a", "b"]
+    assert lib.playlist_synced(imported) == "ytmusic"   # импорт по ссылке стал синхронизированным
+    assert lib.playlist_synced(mine) is None and lib.playlist_synced(other) is None
+
+    # На площадке PL1 удалили, в лайках поменялся состав.
+    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["b", "d"])]) == (0, 1, 1)
+    assert lib.find_remote_playlist("ytmusic", "PL1") is None
+    assert lib.find_remote_playlist("ytmusic", "PLX") == other          # обычный импорт остался
+    assert [t.id for t in lib.playlist_tracks(liked)] == ["b", "d"]
+
+
+def test_sync_incomplete_does_not_delete():
+    lib = Library(":memory:")
+    lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a"]), _remote("PL1", "П", ["b"])])
+    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a"])], complete=False) == (0, 1, 0)
+    assert lib.find_remote_playlist("ytmusic", "PL1") is not None
+
+
+def test_remove_synced_keeps_tracks_elsewhere():
+    lib = Library(":memory:")
+    lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a"])])
+    mine = lib.create_playlist("Мой")
+    lib.add_to_playlist(mine, [Track("ytmusic", "a", "Песня a")])
+    assert lib.remove_synced_playlists("ytmusic") == 1
+    assert [n for _, n, _ in lib.playlists()] == ["Мой"]
+    assert [t.id for t in lib.playlist_tracks(mine)] == ["a"]

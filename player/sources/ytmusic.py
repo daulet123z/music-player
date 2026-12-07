@@ -1,4 +1,4 @@
-"""Источник: YouTube Music (без входа в аккаунт).
+"""Источник: YouTube Music (поиск — без входа; плейлисты аккаунта — со входом).
 
 Две неофициальные библиотеки, у каждой своя роль:
   ytmusicapi — поиск и метаданные (название, исполнитель, длительность);
@@ -8,6 +8,7 @@ JS-«задачки», которыми YouTube защищает ссылки. �
 """
 from __future__ import annotations
 
+import json
 import locale
 import threading
 import time
@@ -18,6 +19,8 @@ from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
+from ytmusicapi.auth.browser import setup_browser
+from ytmusicapi.helpers import initialize_headers
 from yt_dlp import YoutubeDL
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
@@ -71,6 +74,60 @@ def parse_length(text: str) -> float | None:
     return float(seconds)
 
 
+LIKED_ID = "LM"  # «Понравившаяся музыка» аккаунта — тоже плейлист, со своим id
+# Служебные «плейлисты» библиотеки, которые нечем играть: эпизоды подкастов «на потом».
+SKIP_LIBRARY_IDS = {"SE"}
+
+
+class LoginError(Exception):
+    """Вход не удался — текст можно показывать пользователю как есть."""
+
+
+def parse_login_text(text: str) -> dict[str, str]:
+    """Превратить вставленное пользователем в заголовки для ytmusicapi.
+
+    Принимает:
+    - заголовки запроса, скопированные из DevTools (Chrome «Copy request
+      headers», Firefox «Raw»; в т.ч. формат Chrome «имя:» и значение на
+      следующей строке) — их разбирает сам ytmusicapi (setup_browser);
+    - или только значение cookie («a=1; b=2; ...»).
+
+    Главное в cookie — __Secure-3PAPISID: из него ytmusicapi на каждый запрос
+    сам вычисляет подпись (заголовок authorization: SAPISIDHASH ...).
+    """
+    text = text.strip().strip("'\"")
+    if not text:
+        raise LoginError("Вставь заголовки запроса или cookie")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # Несколько строк — это заголовки целиком; одна строка — только cookie.
+    if len(lines) > 1:
+        if not any(line.lower().startswith("x-goog-authuser") for line in lines):
+            # Номер аккаунта в браузере. Без него ytmusicapi не примет заголовки;
+            # 0 — первый (обычно единственный) аккаунт.
+            text += "\nx-goog-authuser: 0"
+        try:
+            headers = dict(json.loads(setup_browser(headers_raw=text)))
+        except Exception as err:
+            raise LoginError(f"Не получилось разобрать заголовки: {err}") from err
+    else:
+        cookie = text.removeprefix("cookie:").removeprefix("Cookie:").strip()
+        if "=" not in cookie:
+            raise LoginError("Это не похоже ни на заголовки запроса, ни на cookie")
+        headers = dict(initialize_headers())
+        headers.update({"cookie": cookie, "x-goog-authuser": "0"})
+
+    headers = {k.lower(): v for k, v in headers.items()}
+    if "__Secure-3PAPISID=" not in headers.get("cookie", ""):
+        raise LoginError("В cookie нет __Secure-3PAPISID. Скопируй запрос со страницы "
+                         "music.youtube.com, на которой ты вошёл в аккаунт")
+    headers.setdefault("origin", "https://music.youtube.com")
+    # ytmusicapi узнаёт вход «через браузер» по слову SAPISIDHASH в authorization.
+    # Значение не важно — настоящую подпись он сам считает на каждый запрос.
+    if "SAPISIDHASH" not in headers.get("authorization", ""):
+        headers["authorization"] = "SAPISIDHASH 0_0"
+    return headers
+
+
 def reset_numeric_locale() -> None:
     """libmpv требует LC_NUMERIC="C" (точка как разделитель дробей).
     YTMusic() при создании переключает локаль всего процесса — возвращаем."""
@@ -79,6 +136,8 @@ def reset_numeric_locale() -> None:
 
 class YouTubeMusicSource(Source):
     name = "ytmusic"
+    title = "YouTube Music"
+    supports_account = True
 
     def __init__(self) -> None:
         # Язык оставляем английским: ytmusicapi разбирает ответы по служебным
@@ -90,6 +149,12 @@ class YouTubeMusicSource(Source):
         self._cache: dict[tuple[str, bool], tuple[Stream, float]] = {}
         self._inflight: dict[tuple[str, bool], Future] = {}  # (videoId, видео?) -> «результат, который ещё грузится»
         self._lock = threading.Lock()  # resolve может идти из нескольких потоков
+        # Второй клиент — с входом в аккаунт. Поиск и автоплей остаются на
+        # анонимном: так выдача не зависит от истории аккаунта, а сбой входа
+        # (cookie устарели) не ломает основное.
+        self._account_yt: YTMusic | None = None
+        self._account_headers: dict | None = None  # из хранилища; клиент создаётся по первому запросу
+        self._account = ""
 
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск как на сайте YouTube Music, но только то, что можно сыграть.
@@ -148,7 +213,8 @@ class YouTubeMusicSource(Source):
         playlist_id = parse_playlist_id(ref)
         # limit=None — все треки. Для больших плейлистов ytmusicapi сам
         # догружает их порциями по 100 (так же листает и сайт).
-        data = self._yt.get_playlist(playlist_id, limit=None)
+        # Со входом — через аккаунт: так открываются и приватные плейлисты.
+        data = (self._account_client() or self._yt).get_playlist(playlist_id, limit=None)
         tracks, skipped = [], 0
         for item in data.get("tracks") or []:
             # Удалённые и недоступные в регионе треки остаются в плейлисте
@@ -170,6 +236,79 @@ class YouTubeMusicSource(Source):
             ))
         tracks = self._fill_missing_artists(tracks)
         return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
+
+    # --- Аккаунт ------------------------------------------------------------------
+
+    @property
+    def account(self) -> str:
+        return self._account
+
+    def login(self, text: str) -> dict:
+        headers = parse_login_text(text)
+        client = self._make_account_client(headers)
+        try:
+            info = client.get_account_info()
+        except Exception as err:
+            # Устаревшие cookie Google не отвергает явно, а отдаёт страницу
+            # «без входа» — ytmusicapi тогда не находит в ней имя и падает.
+            print(f"Вход в YouTube Music не удался: {type(err).__name__}: {err}")  # подробности — в лог
+            raise LoginError("YouTube Music не пустил с этими данными: cookie устарели "
+                             "или скопированы не со страницы, где выполнен вход") from err
+        name = info.get("accountName") or info.get("channelHandle") or "аккаунт"
+        with self._lock:
+            self._account_yt, self._account_headers, self._account = client, headers, name
+        return {"headers": headers, "account": name}
+
+    def restore_login(self, secret: dict) -> None:
+        # Без сети: сам клиент создаётся при первом запросе (_account_client) —
+        # ytmusicapi при создании ходит в сеть за «visitor id», а restore
+        # вызывается при запуске, в главном потоке.
+        with self._lock:
+            self._account_yt, self._account_headers = None, dict(secret["headers"])
+            self._account = secret.get("account") or "аккаунт"
+
+    def logout(self) -> None:
+        with self._lock:
+            self._account_yt, self._account_headers, self._account = None, None, ""
+
+    def _account_client(self) -> YTMusic | None:
+        """Клиент со входом (None — входа нет). Сеть при первом вызове — только из фона."""
+        with self._lock:
+            if self._account_yt is None and self._account_headers:
+                self._account_yt = self._make_account_client(self._account_headers)
+            return self._account_yt
+
+    @staticmethod
+    def _make_account_client(headers: dict) -> YTMusic:
+        try:
+            return YTMusic(auth=dict(headers))
+        except Exception as err:
+            raise LoginError(f"Данные входа не подошли: {err}") from err
+        finally:
+            reset_numeric_locale()
+
+    def get_account_playlists(self) -> tuple[list[RemotePlaylist], int]:
+        """«Понравившаяся музыка» + все плейлисты библиотеки аккаунта (свои и
+        добавленные чужие). Плейлисты — по одному: 1000 треков это ~10
+        запросов, а параллельные запросы с одного входа YouTube не любит."""
+        client = self._account_client()
+        if client is None:
+            raise LoginError("Вход в YouTube Music не выполнен")
+        items = client.get_library_playlists(limit=None)
+        ids = [LIKED_ID] + [i["playlistId"] for i in items
+                            if i.get("playlistId") and i["playlistId"] not in SKIP_LIBRARY_IDS | {LIKED_ID}]
+        playlists, failed = [], 0
+        for playlist_id in ids:
+            try:
+                remote = self.get_playlist(playlist_id)
+            except Exception:
+                failed += 1
+                continue
+            if playlist_id == LIKED_ID:
+                # В меню он и так под заголовком площадки — длинное имя не нужно.
+                remote = replace(remote, title="Понравившиеся")
+            playlists.append(remote)
+        return playlists, failed
 
     def get_related(self, track: Track, limit: int = 20) -> list[Track]:
         """Похожие: очередь «Далее», которую YouTube Music строит после трека

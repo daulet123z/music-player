@@ -110,7 +110,14 @@ CREATE TABLE downloads (
 );
 """
 
-MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]  # шаг N = MIGRATIONS[N - 1]
+# Шаг 5: плейлисты, которые плеер сам держит в соответствии с аккаунтом
+# площадки (страница «Подключения»). Отличаются от импортированных по ссылке:
+# их состав и название ведёт площадка, а удалённые там — удаляются и здесь.
+SCHEMA_V5 = """
+ALTER TABLE playlists ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -233,6 +240,69 @@ class Library:
                     "INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
                     (playlist_id, position, track.source, track.id),
                 )
+
+    # --- Синхронизация с аккаунтами площадок -------------------------------------
+
+    def sync_playlists(self, source: str, remotes: list, complete: bool = True) -> tuple[int, int, int]:
+        """Привести синхронизированные плейлисты источника к тому, что на площадке.
+
+        remotes — RemotePlaylist'ы аккаунта (в порядке площадки). Найденные по
+        (source, id) плейлисты обновляются (название и треки), новых — создаются.
+        Импортированный раньше по ссылке плейлист, который есть в аккаунте,
+        становится синхронизированным, а не дублируется.
+        complete=False — часть плейлистов загрузить не удалось: тогда ничего
+        не удаляем (не знаем, удалён плейлист на площадке или просто не дошёл).
+        Вернуть (создано, обновлено, удалено). Всё — одной транзакцией.
+        """
+        created = updated = deleted = 0
+        seen: set[int] = set()
+        with self._db:
+            for order, remote in enumerate(remotes):
+                row = self._db.execute(
+                    "SELECT id FROM playlists WHERE remote_source = ? AND remote_id = ?", (source, remote.id)
+                ).fetchone()
+                if row is None:
+                    # created_at задаёт порядок в меню: держим порядок площадки.
+                    cur = self._db.execute(
+                        """INSERT INTO playlists (name, created_at, remote_source, remote_id, synced)
+                           VALUES (?, ?, ?, ?, 1)""",
+                        (remote.title, time.time() + order * 1e-3, source, remote.id),
+                    )
+                    playlist_id = cur.lastrowid
+                    created += 1
+                else:
+                    playlist_id = row[0]
+                    self._db.execute("UPDATE playlists SET name = ?, synced = 1 WHERE id = ?",
+                                     (remote.title, playlist_id))
+                    updated += 1
+                seen.add(playlist_id)
+                self._db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", (playlist_id,))
+                for position, track in enumerate(remote.tracks):
+                    self._save_track(track)
+                    self._db.execute("INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
+                                     (playlist_id, position, track.source, track.id))
+            if complete:
+                for (playlist_id,) in self._db.execute(
+                    "SELECT id FROM playlists WHERE remote_source = ? AND synced = 1", (source,)
+                ).fetchall():
+                    if playlist_id not in seen:
+                        self._db.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
+                        deleted += 1
+        return created, updated, deleted
+
+    def remove_synced_playlists(self, source: str) -> int:
+        """Отключили площадку — убрать её синхронизированные плейлисты.
+        Треки остаются в базе (на них могут ссылаться лайки, очередь, скачанное)."""
+        with self._db:
+            cur = self._db.execute("DELETE FROM playlists WHERE remote_source = ? AND synced = 1", (source,))
+        return cur.rowcount
+
+    def playlist_synced(self, playlist_id: int) -> str | None:
+        """Имя источника, с аккаунтом которого синхронизирован плейлист, иначе None."""
+        row = self._db.execute(
+            "SELECT remote_source FROM playlists WHERE id = ? AND synced = 1", (playlist_id,)
+        ).fetchone()
+        return row[0] if row else None
 
     def rename_playlist(self, playlist_id: int, name: str) -> None:
         with self._db:
