@@ -19,7 +19,9 @@ from __future__ import annotations
 import random
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QSize, Qt
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -53,6 +55,7 @@ from ..sources import LocalFileSource, RemotePlaylist, Source, Stream, Track
 from ..sources.local import AUDIO_EXTENSIONS
 from .bridge import EngineBridge
 from .collection import COVER, CollectionHeader
+from .downloads import DownloadManager
 from .equalizer_dialog import EqualizerDialog
 from .icons import icon, liked_cover
 from .images import ImageLoader, scaled, sized
@@ -125,6 +128,14 @@ class MainWindow(QMainWindow):
         self._icon_play = icon("play", 36)
         self._icon_pause = icon("pause", 36)
 
+        # Скачанное для офлайна: файлы — в локальной (не перемещаемой) папке
+        # данных: на Windows Roaming — для маленьких настроек, не для музыки.
+        offline_dir = Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppLocalDataLocation)) / "offline"
+        self.downloads = DownloadManager(sources, library, offline_dir)
+        self._offline_keys = library.downloaded_keys()  # один набор на все списки (значок «скачано»)
+        self._track_lists: list[TrackList] = []
+
         self.setWindowTitle("Music Player")
         self.resize(1280, 780)
         self.setMinimumSize(900, 560)
@@ -166,6 +177,12 @@ class MainWindow(QMainWindow):
         central.setLayout(layout)
         self.setCentralWidget(central)
         self.statusBar()  # строка состояния внизу: «Ищу…», ошибки и т.п.
+        # Прогресс загрузок — отдельной надписью справа: временные сообщения
+        # («Загрузка…», «Автоплей…») его не затирают.
+        self.download_label = QLabel()
+        self.statusBar().addPermanentWidget(self.download_label)
+        self.downloads.status.connect(self._on_download_status)
+        self.downloads.changed.connect(self._on_downloads_changed)
 
     # --- Боковое меню -----------------------------------------------------------
 
@@ -237,6 +254,8 @@ class MainWindow(QMainWindow):
         для всех списков — см. _show_track_menu.
         """
         lst = TrackList(self.images)
+        lst.offline_keys = self._offline_keys
+        self._track_lists.append(lst)
         for text, shortcut, slot in actions:
             action = QAction(text, lst)
             if shortcut:
@@ -278,6 +297,7 @@ class MainWindow(QMainWindow):
         self.liked_header.set_cover(liked_cover(COVER * 2))
         self.liked_header.play_btn.clicked.connect(lambda: self.play_list(self.liked_list.tracks(), 0))
         self.liked_header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.liked_list.tracks()))
+        self._download_all_button(self.liked_header, lambda: self.liked_list.tracks())
 
         self.liked_list = self._new_track_list(
             [("Играть", None, lambda: self.play_list(self.liked_list.tracks(), self.liked_list.currentRow()))]
@@ -294,6 +314,7 @@ class MainWindow(QMainWindow):
         header = self.playlist_header = CollectionHeader()
         header.play_btn.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
         header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.playlist_tracks.tracks()))
+        self._download_all_button(header, lambda: self.playlist_tracks.tracks())
         self.refresh_playlist_btn = header.add_button("⟳  Обновить", "Загрузить свежую версию из YouTube Music")
         self.refresh_playlist_btn.clicked.connect(self.refresh_playlist)
         rename_btn = header.add_button("Переименовать")
@@ -657,6 +678,16 @@ class MainWindow(QMainWindow):
         menu.addAction("Убрать из понравившихся" if liked else "♥ Нравится",
                        lambda: self.set_liked(tracks, not liked))
 
+        downloadable = [t for t in tracks if self.downloads.can_download(t)]
+        downloaded = [t for t in downloadable if (t.source, t.id) in self._offline_keys]
+        if len(downloaded) < len(downloadable):
+            count = len(downloadable) - len(downloaded)
+            menu.addAction(icon("download", 16), "Скачать" + (f" ({count})" if count > 1 else ""),
+                           lambda: self.download_tracks(downloadable))
+        if downloaded:
+            menu.addAction("Удалить скачанное" + (f" ({len(downloaded)})" if len(downloaded) > 1 else ""),
+                           lambda: self.remove_downloads(downloaded))
+
         # Подменю строим каждый раз заново — список плейлистов мог измениться.
         submenu = menu.addMenu("Добавить в плейлист")
         playlists = self.library.playlists()
@@ -749,7 +780,7 @@ class MainWindow(QMainWindow):
         track = self.track
         position = self._last_position  # где этот трек играл до ошибки
         self.sources[track.source].forget(track)
-        self.play_track(track, start=position if position > 1 else None)
+        self.play_track(track, start=position if position > 1 else None, offline=False)
         # Запоминаем номер ЭТОГО запуска: если и он упадёт — повтора не будет.
         self._retried_request = self._play_request
         self.statusBar().showMessage("Поток не открылся — пробую ещё раз со свежей ссылкой…")
@@ -1128,6 +1159,37 @@ class MainWindow(QMainWindow):
         self._prefetched = nxt.id
         self._warm_up(nxt)
 
+    # --- Скачивание для офлайна ---------------------------------------------------
+
+    def _download_all_button(self, header: CollectionHeader, tracks: Callable[[], list[Track]]) -> None:
+        # Иконка нарисована кодом: символ ⬇ Windows рисует цветным эмодзи.
+        btn = header.add_button("Скачать всё", "Скачать для прослушивания без интернета")
+        btn.setIcon(icon("download", 16))
+        btn.clicked.connect(lambda: self.download_tracks(tracks()))
+
+    def download_tracks(self, tracks: list[Track]) -> None:
+        added = self.downloads.enqueue(tracks)
+        if not added:
+            self.statusBar().showMessage("Уже скачано (или уже в очереди на скачивание).", 4000)
+
+    def remove_downloads(self, tracks: list[Track]) -> None:
+        removed = self.downloads.remove(tracks)
+        self.statusBar().showMessage(f"Удалено скачанных: {removed}.", 4000)
+
+    def _on_download_status(self, text: str) -> None:
+        self.download_label.setText(text)
+        self.download_label.setToolTip("\n".join(self.downloads.last_errors))
+        if text and not self.downloads.busy:
+            # Итог пачки («Скачано: 20») висит 10 с, потом исчезает.
+            QTimer.singleShot(10000, lambda: self.download_label.text() == text and self.download_label.clear())
+
+    def _on_downloads_changed(self) -> None:
+        # Набор общий для всех списков — меняем его на месте и перерисовываем.
+        self._offline_keys.clear()
+        self._offline_keys.update(self.library.downloaded_keys())
+        for lst in self._track_lists:
+            lst.viewport().update()
+
     # --- Автоплей ---------------------------------------------------------------
 
     def set_autoplay(self, on: bool) -> None:
@@ -1184,6 +1246,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Автоплей: не удалось подобрать похожие ({error}).", 6000)
 
     def _warm_up(self, track: Track) -> None:
+        if (track.source, track.id) in self._offline_keys:
+            return  # скачан — ссылка не нужна
         source = self.sources[track.source]
         video = self._wants_video(track)
         run_in_background(lambda: source.resolve(track, video=video), lambda _: None, lambda _: None)
@@ -1336,8 +1400,9 @@ class MainWindow(QMainWindow):
                 self.cover_label.setPixmap(pm)
         self.images.load(url, apply)
 
-    def play_track(self, track: Track, start: float | None = None) -> None:
-        """Получить поток (в фоне — это может идти в сеть) и начать играть."""
+    def play_track(self, track: Track, start: float | None = None, offline: bool = True) -> None:
+        """Получить поток (в фоне — это может идти в сеть) и начать играть.
+        offline=False — не брать скачанный файл (повтор после ошибки: вдруг он битый)."""
         self.track = track
         self._resume_position = None
         self._last_position = start or 0.0
@@ -1353,8 +1418,11 @@ class MainWindow(QMainWindow):
         self._show_video_state()
         source = self.sources[track.source]
         video = self._wants_video(track)
+        # Скачан — играем с диска: без сети и без ~5 с ожидания ссылки. Клип —
+        # всё равно из сети: скачиваем только звук.
+        path = self.library.download_path(track) if offline and not video else None
         run_in_background(
-            lambda: source.resolve(track, video=video),
+            lambda: Stream(uri=str(path)) if path else source.resolve(track, video=video),
             lambda stream: self._on_resolved(request, stream, start),
             lambda error: self._on_resolve_failed(request, error),
         )

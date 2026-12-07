@@ -95,7 +95,22 @@ CREATE TABLE lyrics (
 );
 """
 
-MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]  # шаг N = MIGRATIONS[N - 1]
+# Шаг 4: скачанные для офлайна треки. Сам файл — на диске (path, полный путь),
+# в базе — какой трек где лежит. Метаданные — в tracks (по внешнему ключу):
+# так скачанное можно показать списком даже без сети.
+SCHEMA_V4 = """
+CREATE TABLE downloads (
+    source        TEXT NOT NULL,
+    id            TEXT NOT NULL,
+    path          TEXT NOT NULL,
+    size          INTEGER NOT NULL,
+    downloaded_at REAL NOT NULL,
+    PRIMARY KEY (source, id),
+    FOREIGN KEY (source, id) REFERENCES tracks (source, id)
+);
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -308,6 +323,57 @@ class Library:
                    ON CONFLICT (source, id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at""",
                 (track.source, track.id, data, time.time()),
             )
+
+    # --- Скачанное для офлайна ---------------------------------------------------
+    # Файлы библиотека не трогает (ни качает, ни удаляет) — только помнит, где они.
+
+    def save_download(self, track: Track, path: Path, size: int) -> None:
+        with self._db:
+            self._save_track(track)
+            self._db.execute(
+                """INSERT INTO downloads VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT (source, id) DO UPDATE SET
+                     path = excluded.path, size = excluded.size, downloaded_at = excluded.downloaded_at""",
+                (track.source, track.id, str(path), size, time.time()),
+            )
+
+    def download_path(self, track: Track) -> Path | None:
+        """Где лежит скачанный трек. Файл удалили руками — забываем запись и
+        отвечаем None: тогда трек просто сыграет из сети."""
+        row = self._db.execute(
+            "SELECT path FROM downloads WHERE source = ? AND id = ?", (track.source, track.id)
+        ).fetchone()
+        if row is None:
+            return None
+        path = Path(row[0])
+        if not path.is_file():
+            self.forget_download(track)
+            return None
+        return path
+
+    def forget_download(self, track: Track) -> Path | None:
+        """Убрать запись о скачанном; вернуть путь, чтобы вызывающий удалил файл."""
+        row = self._db.execute(
+            "SELECT path FROM downloads WHERE source = ? AND id = ?", (track.source, track.id)
+        ).fetchone()
+        with self._db:
+            self._db.execute("DELETE FROM downloads WHERE source = ? AND id = ?", (track.source, track.id))
+        return Path(row[0]) if row else None
+
+    def downloaded_keys(self) -> set[tuple[str, str]]:
+        """(source, id) всех скачанных — чтобы быстро отметить их в списках."""
+        return set(self._db.execute("SELECT source, id FROM downloads").fetchall())
+
+    def downloaded_tracks(self) -> list[Track]:
+        rows = self._db.execute(
+            f"""SELECT {_TRACK_COLUMNS} FROM downloads d
+                JOIN tracks t ON t.source = d.source AND t.id = d.id
+                ORDER BY d.downloaded_at DESC"""
+        )
+        return [_row_to_track(r) for r in rows]
+
+    def downloads_size(self) -> int:
+        return self._db.execute("SELECT COALESCE(SUM(size), 0) FROM downloads").fetchone()[0]
 
     def get_setting(self, key: str, default: Any = None) -> Any:
         row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()

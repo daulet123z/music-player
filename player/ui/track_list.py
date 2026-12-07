@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..sources import Track
 from . import theme
+from .icons import icon
 from .images import ImageLoader, sized
 
 LIST_ICON = 44   # размер обложки в списках, px
@@ -72,6 +73,10 @@ def placeholder(px: int) -> QPixmap:
 
 class TrackDelegate(QStyledItemDelegate):
     PAD = 8
+
+    def __init__(self, parent) -> None:
+        super().__init__(parent)
+        self._offline_icon = icon("downloaded", 16, theme.TEXT_2)
 
     def sizeHint(self, option, index) -> QSize:
         return QSize(option.rect.width(), ROW_HEIGHT)
@@ -123,10 +128,17 @@ class TrackDelegate(QStyledItemDelegate):
         dur_rect = QRect(rect.right() - self.PAD - dur_w, rect.top(), dur_w, rect.height())
         painter.setPen(QColor(theme.TEXT_2))
         painter.drawText(dur_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, duration)
+        # Скачан для офлайна — значок слева от длительности.
+        text_right = dur_rect.left()
+        if (track.source, track.id) in getattr(self.parent(), "offline_keys", ()):
+            size = 16
+            mark = QRect(dur_rect.left() - 10 - size, rect.top() + (rect.height() - size) // 2, size, size)
+            self._offline_icon.paint(painter, mark)
+            text_right = mark.left()
 
         # Посередине — две строки текста, обрезанные «…», если не влезают.
         left = cover.right() + 12
-        width = max(dur_rect.left() - 12 - left, 10)
+        width = max(text_right - 12 - left, 10)
         half = rect.height() // 2
         title_font = QFont(font)
         title_font.setWeight(QFont.Weight.Bold if playing else QFont.Weight.DemiBold)
@@ -160,6 +172,9 @@ class TrackList(QListWidget):
         super().__init__()
         self._images = images
         self._placeholder = QIcon(placeholder(LIST_ICON))
+        # (source, id) скачанных треков — общий набор окна; по нему делегат
+        # рисует значок. Окно меняет набор и просит списки перерисоваться.
+        self.offline_keys: set[tuple[str, str]] = set()
         self._delegate = TrackDelegate(self)  # держим ссылку: setItemDelegate не владеет им
         self.setItemDelegate(self._delegate)
         self.setUniformItemSizes(True)        # все строки одной высоты — Qt не меряет каждую

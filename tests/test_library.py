@@ -133,3 +133,33 @@ def test_persists_on_disk(tmp_path):
     lib = Library(path)                       # «перезапуск плеера»
     assert [x.id for x in lib.liked_tracks()] == ["a"]
     lib.close()
+
+
+# --- Скачанное для офлайна ----------------------------------------------------
+
+def test_downloads_remember_and_forget(tmp_path):
+    lib = Library(":memory:")
+    song = Track("ytmusic", "abc", "Май", "MACAN", duration=157)
+    other = Track("ytmusic", "xyz", "Кино", "MACAN")
+    assert lib.download_path(song) is None
+    f = tmp_path / "abc.webm"
+    f.write_bytes(b"x" * 1000)
+    lib.save_download(song, f, 1000)
+    assert lib.download_path(song) == f
+    assert lib.downloaded_keys() == {("ytmusic", "abc")}
+    assert lib.downloaded_tracks() == [song]       # метаданные сохранены — список есть и без сети
+    assert lib.downloads_size() == 1000
+    assert lib.download_path(other) is None
+    assert lib.forget_download(song) == f           # путь отдаём — файл удаляет вызывающий
+    assert lib.download_path(song) is None and f.exists()
+
+
+def test_download_file_deleted_by_hand(tmp_path):
+    lib = Library(":memory:")
+    song = Track("ytmusic", "abc", "Май")
+    f = tmp_path / "abc.webm"
+    f.write_bytes(b"x")
+    lib.save_download(song, f, 1)
+    f.unlink()                                      # файл стёрли руками
+    assert lib.download_path(song) is None          # трек сыграет из сети
+    assert lib.downloaded_keys() == set()           # и запись забыта

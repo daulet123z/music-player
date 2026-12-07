@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:  # только для подсказок типов: lyrics сам импортирует sources
     from ..lyrics import Lyrics
@@ -80,6 +81,15 @@ class Source(ABC):
         """Текст песни от самого источника (если умеет). Сеть — только из фона.
         По умолчанию нет: тогда текст ищется только во внешней базе (LRCLIB)."""
         return None
+
+    def can_download(self, track: Track) -> bool:
+        """Можно ли скачать трек для офлайна. Локальные файлы и так на диске."""
+        return False
+
+    def download(self, track: Track, folder: Path, progress: Callable[[float], None]) -> Path:
+        """Скачать звук трека в folder и вернуть путь к файлу. progress(0..1)
+        вызывается по ходу — из того же фонового потока. Долго — только из фона."""
+        raise NotImplementedError(f"Источник {self.name} не умеет скачивать")
 
     def get_related(self, track: Track, limit: int = 20) -> list[Track]:
         """Похожие треки — для автоплея, когда очередь закончилась.

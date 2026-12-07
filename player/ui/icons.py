@@ -117,7 +117,22 @@ def _video(p: QPainter) -> None:
     p.fillPath(screen.subtracted(_poly((10, 8.5), (16, 12), (10, 15.5))), p.brush())
 
 
+def _downloaded(p: QPainter) -> None:
+    # Круг со стрелкой вниз (вырезана) — как значок скачанного на сайте.
+    circle = QPainterPath()
+    circle.addEllipse(QRectF(2, 2, 20, 20))
+    arrow = _poly((10.6, 6), (13.4, 6), (13.4, 12), (16.5, 12), (12, 17), (7.5, 12), (10.6, 12))
+    p.fillPath(circle.subtracted(arrow), p.brush())
+
+
+def _download(p: QPainter) -> None:
+    # Стрелка вниз над «лотком» — кнопка «Скачать».
+    p.fillPath(_poly((10.5, 3), (13.5, 3), (13.5, 11), (17.5, 11), (12, 16.5), (6.5, 11), (10.5, 11)), p.brush())
+    p.drawRoundedRect(QRectF(4, 18.5, 16, 2.5), 1.2, 1.2)
+
+
 SHAPES: dict[str, Callable[[QPainter], None]] = {
+    "downloaded": _downloaded, "download": _download,
     "video": _video,
     "eq": _eq,
     "lyrics": _lyrics,

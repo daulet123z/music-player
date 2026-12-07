@@ -13,6 +13,8 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
@@ -266,6 +268,39 @@ class YouTubeMusicSource(Source):
             lines = [LyricLine(line.start_time / 1000, line.text) for line in data["lyrics"]]
             return Lyrics(lines, True, source)
         return Lyrics(plain_lines(data["lyrics"]), False, source)
+
+    def can_download(self, track: Track) -> bool:
+        return True
+
+    def download(self, track: Track, folder: Path, progress: Callable[[float], None]) -> Path:
+        """Скачать лучший звук как есть, без перекодирования: обычно это Opus
+        ~160 кбит/с (≈3–4 МБ за трек). В mp3 пришлось бы гнать через ffmpeg —
+        это ещё ~100 МБ к сборке и потеря качества, а mpv Opus и так играет.
+
+        yt-dlp сначала пишет «<id>.webm.part» и переименовывает только в самом
+        конце, так что недокачанный файл никогда не выдаст себя за готовый.
+        Оборвалось — следующая попытка докачает с того же места."""
+        folder.mkdir(parents=True, exist_ok=True)
+
+        def hook(d: dict) -> None:
+            total = d.get("total_bytes") or d.get("total_bytes_estimate")
+            if d.get("status") == "downloading" and total:
+                progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
+
+        opts = {
+            "format": "bestaudio/best",
+            "outtmpl": str(folder / f"{track.id}.%(ext)s"),
+            "progress_hooks": [hook],
+            "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
+            "fixup": "never",  # «починки» контейнера требуют ffmpeg, которого нет
+        }
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(WATCH_URL.format(track.id), download=True)
+        downloads = info.get("requested_downloads") or [{}]
+        path = Path(downloads[0].get("filepath") or ydl.prepare_filename(info))
+        if not path.is_file():
+            raise RuntimeError(f"yt-dlp не сохранил файл ({path.name})")
+        return path
 
     def forget(self, track: Track) -> None:
         with self._lock:
