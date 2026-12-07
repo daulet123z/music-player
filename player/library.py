@@ -17,7 +17,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .sources import Track
 
@@ -123,7 +123,13 @@ SCHEMA_V6 = """
 ALTER TABLE tracks ADD COLUMN artists TEXT NOT NULL DEFAULT '';
 """
 
-MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6]  # шаг N = MIGRATIONS[N - 1]
+# Шаг 7: сдвиг текста песни (секунды; + — строки позже). Бывает, текст из
+# базы спешит или отстаёт от записи; поправил один раз — запомнили для трека.
+SCHEMA_V7 = """
+ALTER TABLE lyrics ADD COLUMN shift REAL NOT NULL DEFAULT 0;
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -140,6 +146,24 @@ def _artists_from_json(data: str) -> tuple[tuple[str, str], ...]:
         return tuple((str(name), str(aid)) for name, aid in json.loads(data)) if data else ()
     except (ValueError, TypeError):
         return ()  # испорченная запись — просто без ссылок
+
+
+class SyncResult(NamedTuple):
+    created: int
+    updated: int              # сколько существующих плейлистов реально изменилось
+    deleted: int
+    changed: frozenset[int]   # id плейлистов, которые создали или изменили, — их и перерисовать
+
+
+def _same_track(old: tuple, new: Track) -> bool:
+    """Трек в базе (строка _TRACK_COLUMNS) совпадает с пришедшим с площадки?
+    Пустые длительность и ссылки у нового не считаются отличием: _save_track
+    их и так не затирает."""
+    source, tid, title, artist, album, duration, kind, thumbnail, artists = old
+    return ((source, tid, title, artist, album, kind, thumbnail) ==
+            (new.source, new.id, new.title, new.artist, new.album, new.kind, new.thumbnail)
+            and (new.duration is None or duration == new.duration)
+            and (not new.artists or _artists_to_json(new.artists) == artists))
 
 
 def _row_to_track(row: tuple) -> Track:
@@ -264,7 +288,7 @@ class Library:
 
     # --- Синхронизация с аккаунтами площадок -------------------------------------
 
-    def sync_playlists(self, source: str, remotes: list, complete: bool = True) -> tuple[int, int, int]:
+    def sync_playlists(self, source: str, remotes: list, complete: bool = True) -> SyncResult:
         """Привести синхронизированные плейлисты источника к тому, что на площадке.
 
         remotes — RemotePlaylist'ы аккаунта (в порядке площадки). Найденные по
@@ -273,10 +297,12 @@ class Library:
         становится синхронизированным, а не дублируется.
         complete=False — часть плейлистов загрузить не удалось: тогда ничего
         не удаляем (не знаем, удалён плейлист на площадке или просто не дошёл).
-        Вернуть (создано, обновлено, удалено). Всё — одной транзакцией.
+        Плейлист, у которого на площадке ничего не поменялось, не трогаем вовсе.
+        Вернуть SyncResult. Всё — одной транзакцией.
         """
         created = updated = deleted = 0
         seen: set[int] = set()
+        changed: set[int] = set()
         with self._db:
             for order, remote in enumerate(remotes):
                 row = self._db.execute(
@@ -293,15 +319,20 @@ class Library:
                     created += 1
                 else:
                     playlist_id = row[0]
+                    if self._synced_unchanged(playlist_id, remote):
+                        seen.add(playlist_id)
+                        continue
                     self._db.execute("UPDATE playlists SET name = ?, synced = 1 WHERE id = ?",
                                      (remote.title, playlist_id))
                     updated += 1
                 seen.add(playlist_id)
+                changed.add(playlist_id)
                 self._db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", (playlist_id,))
-                for position, track in enumerate(remote.tracks):
+                for track in remote.tracks:
                     self._save_track(track)
-                    self._db.execute("INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
-                                     (playlist_id, position, track.source, track.id))
+                self._db.executemany("INSERT INTO playlist_tracks VALUES (?, ?, ?, ?)",
+                                     [(playlist_id, position, t.source, t.id)
+                                      for position, t in enumerate(remote.tracks)])
             if complete:
                 for (playlist_id,) in self._db.execute(
                     "SELECT id FROM playlists WHERE remote_source = ? AND synced = 1", (source,)
@@ -309,7 +340,19 @@ class Library:
                     if playlist_id not in seen:
                         self._db.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
                         deleted += 1
-        return created, updated, deleted
+        return SyncResult(created, updated, deleted, frozenset(changed))
+
+    def _synced_unchanged(self, playlist_id: int, remote) -> bool:
+        """Название, состав, порядок и данные треков — те же, что пришли?"""
+        name, synced = self._db.execute(
+            "SELECT name, synced FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+        if name != remote.title or not synced:
+            return False
+        rows = self._db.execute(
+            f"""SELECT {_TRACK_COLUMNS} FROM playlist_tracks pt
+                JOIN tracks t ON (t.source, t.id) = (pt.source, pt.id)
+                WHERE pt.playlist_id = ? ORDER BY pt.position""", (playlist_id,)).fetchall()
+        return len(rows) == len(remote.tracks) and all(map(_same_track, rows, remote.tracks))
 
     def remove_synced_playlists(self, source: str) -> int:
         """Отключили площадку — убрать её синхронизированные плейлисты.
@@ -410,9 +453,23 @@ class Library:
     def save_lyrics(self, track: Track, data: str | None) -> None:
         with self._db:
             self._db.execute(
-                """INSERT INTO lyrics VALUES (?, ?, ?, ?)
+                """INSERT INTO lyrics (source, id, data, fetched_at) VALUES (?, ?, ?, ?)
                    ON CONFLICT (source, id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at""",
                 (track.source, track.id, data, time.time()),
+            )  # сдвиг (shift) при обновлении текста не трогаем
+
+    def lyrics_shift(self, track: Track) -> float:
+        row = self._db.execute(
+            "SELECT shift FROM lyrics WHERE source = ? AND id = ?", (track.source, track.id)
+        ).fetchone()
+        return row[0] if row else 0.0
+
+    def set_lyrics_shift(self, track: Track, shift: float) -> None:
+        with self._db:
+            self._db.execute(
+                """INSERT INTO lyrics (source, id, data, fetched_at, shift) VALUES (?, ?, NULL, 0, ?)
+                   ON CONFLICT (source, id) DO UPDATE SET shift = excluded.shift""",
+                (track.source, track.id, shift),
             )
 
     # --- Скачанное для офлайна ---------------------------------------------------

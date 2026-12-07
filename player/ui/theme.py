@@ -118,6 +118,11 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #VideoTitle {{ color: {TEXT}; font-weight: 600; }}
 #PillButton::menu-indicator {{ image: none; width: 0; }}  /* «⋯» — без стрелки меню */
 #PillButton:checked {{ background: {TEXT}; color: #000000; border-color: {TEXT}; }}
+/* Сдвиг текста песни: кнопки под текстом */
+#QueuePanel #ShiftButton {{ color: {TEXT_2}; border: 1px solid #3a3a3a; border-radius: 12px; padding: 3px 10px; }}
+#QueuePanel #ShiftButton:hover {{ color: {TEXT}; background: {HOVER}; }}
+#QueuePanel #ShiftLabel {{ color: {TEXT_3}; border: none; padding: 3px 6px; }}
+#QueuePanel #ShiftLabel:hover {{ color: {TEXT}; }}
 
 /* --- Подключения ------------------------------------------------------ */
 #ConnectionCard {{ background: #151515; border: 1px solid #262626; border-radius: 12px; }}

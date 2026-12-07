@@ -77,6 +77,8 @@ from .track_list import TrackList, fmt, placeholder
 from .tray import TrayIcon
 
 SEEK_STEP = 10         # секунд на одно нажатие ← / →
+LYRICS_SHIFT_STEP = 0.5  # шаг сдвига текста песни, с
+LYRICS_SHIFT_MAX = 30.0
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
 NOW_PLAYING_ICON = 48  # обложка в панели плеера
 
@@ -583,6 +585,8 @@ class MainWindow(QMainWindow):
         self.queue_list.itemActivated.connect(lambda item: self.play_from_queue(self.queue_list.row(item)))
         self.lyrics_view = LyricsView()
         self.lyrics_view.seek_requested.connect(self._seek_from_lyrics)
+        self.lyrics_shift_bar = self._build_lyrics_shift_bar()
+        self.lyrics_view.content_changed.connect(self._update_lyrics_shift_bar)
 
         self.panel_stack = QStackedWidget()
         self.panel_stack.addWidget(self.queue_list)   # 0
@@ -601,8 +605,56 @@ class MainWindow(QMainWindow):
         layout.addLayout(header)
         layout.addWidget(self.panel_stack, stretch=1)
         layout.addWidget(self.autoplay_btn)
+        layout.addWidget(self.lyrics_shift_bar)
         self._show_panel_tab(0)
         return panel
+
+    def _build_lyrics_shift_bar(self) -> QWidget:
+        """Под текстом: «Раньше −0,5 / сдвиг / Позже +0,5». Текст из базы иногда
+        спешит или отстаёт от записи — тут его можно подогнать."""
+        earlier = QToolButton(text="−0,5 с", objectName="ShiftButton")
+        earlier.setToolTip("Текст отстаёт — показывать строки раньше (Alt+←)")
+        earlier.clicked.connect(lambda: self.shift_lyrics(-LYRICS_SHIFT_STEP))
+        later = QToolButton(text="+0,5 с", objectName="ShiftButton")
+        later.setToolTip("Текст спешит — показывать строки позже (Alt+→)")
+        later.clicked.connect(lambda: self.shift_lyrics(+LYRICS_SHIFT_STEP))
+        self.lyrics_shift_label = QToolButton(objectName="ShiftLabel")
+        self.lyrics_shift_label.setToolTip("Сбросить сдвиг")
+        self.lyrics_shift_label.clicked.connect(lambda: self.shift_lyrics(None))
+        for btn in (earlier, later, self.lyrics_shift_label):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(8, 4, 8, 8)
+        row.addWidget(earlier)
+        row.addStretch()
+        row.addWidget(self.lyrics_shift_label)
+        row.addStretch()
+        row.addWidget(later)
+        bar.hide()
+        return bar
+
+    def shift_lyrics(self, step: float | None) -> None:
+        """Сдвинуть текст текущей песни на step секунд (None — сбросить) и запомнить."""
+        track = self._lyrics_track
+        if track is None or not self.lyrics_view.synced:
+            return
+        shift = 0.0 if step is None else round(self.library.lyrics_shift(track) + step, 1)
+        shift = max(-LYRICS_SHIFT_MAX, min(LYRICS_SHIFT_MAX, shift))
+        self.library.set_lyrics_shift(track, shift)
+        self._apply_lyrics_shift(shift)
+
+    def _apply_lyrics_shift(self, shift: float) -> None:
+        self.lyrics_view.set_shift(shift)
+        if abs(shift) < 0.05:
+            text = "Текст: синхронно"
+        else:
+            text = f"Текст: на {abs(shift):.1f} с {'позже' if shift > 0 else 'раньше'}".replace(".", ",")
+        self.lyrics_shift_label.setText(text)
+
+    def _update_lyrics_shift_bar(self) -> None:
+        """Кнопки сдвига — только на вкладке «Текст» и только у синхронного текста."""
+        self.lyrics_shift_bar.setVisible(self.panel_stack.currentIndex() == 1 and self.lyrics_view.synced)
 
     def _show_panel_tab(self, index: int) -> None:
         self.panel_stack.setCurrentIndex(index)
@@ -612,6 +664,7 @@ class MainWindow(QMainWindow):
         self.autoplay_btn.setVisible(index == 0)
         if index == 1:
             self._ensure_lyrics()
+        self._update_lyrics_shift_bar()
 
     def _lyrics_visible(self) -> bool:
         return not self.queue_panel.isHidden() and self.panel_stack.currentIndex() == 1
@@ -852,6 +905,8 @@ class MainWindow(QMainWindow):
             "Ctrl+O": self.open_file_dialog,
             "Ctrl+Q": self.toggle_queue_panel,
             "Ctrl+T": self.toggle_lyrics,
+            "Alt+Left": lambda: self._lyrics_visible() and self.shift_lyrics(-LYRICS_SHIFT_STEP),
+            "Alt+Right": lambda: self._lyrics_visible() and self.shift_lyrics(+LYRICS_SHIFT_STEP),
             "Ctrl+E": self.show_equalizer,
             # Не Ctrl+V: он нужен полю поиска для вставки.
             "Ctrl+Shift+V": self._shortcut_video,
@@ -1178,10 +1233,13 @@ class MainWindow(QMainWindow):
             self.library.remove_from_playlist(self._playlist_id, self.playlist_tracks.selected_rows())
             self._refresh_playlists()
 
-    def _refresh_playlists(self) -> None:
+    def _refresh_playlists(self, reload_open: bool = True) -> None:
+        """Перестроить меню плейлистов. reload_open=False — открытый плейлист не
+        поменялся, перерисовывать его не нужно (если он вообще ещё есть)."""
         playlists = self.library.playlists()
         if self._playlist_id not in {pid for pid, _, _ in playlists}:
             self._playlist_id = playlists[0][0] if playlists else None
+            reload_open = True
         # blockSignals: заполнение списка дёргает currentRowChanged на каждой строке.
         self.playlists_list.blockSignals(True)
         self.playlists_list.clear()
@@ -1220,7 +1278,8 @@ class MainWindow(QMainWindow):
         self.playlists_list.blockSignals(False)
         if self._playlist_id is None and self.pages.currentIndex() == PAGE_PLAYLIST:
             self.pages.setCurrentIndex(PAGE_LIKED)  # удалили последний плейлист
-        self._show_playlist()
+        if reload_open:
+            self._show_playlist()
         self._sync_nav()
 
     def _on_playlist_selected(self, row: int) -> None:
@@ -1590,7 +1649,8 @@ class MainWindow(QMainWindow):
         source = self.sources[name]
         if not source.account:  # пока грузилось, площадку отключили
             return
-        created, updated, deleted = self.library.sync_playlists(name, playlists, complete=failed == 0)
+        result = self.library.sync_playlists(name, playlists, complete=failed == 0)
+        created, deleted = result.created, result.deleted
         now = time.time()
         self.library.set_setting(f"last_sync_{name}", now)
         detail = f"Обновлено: {time.strftime('%d.%m %H:%M', time.localtime(now))} • плейлистов: {len(playlists)}"
@@ -1598,8 +1658,13 @@ class MainWindow(QMainWindow):
             detail += f" • не загрузилось: {failed}"
         self._sync_detail[name] = detail
         self._update_connection_card(name)
-        self._refresh_playlists()
+        # Ничего не поменялось — ничего и не перерисовываем: открытый плейлист
+        # остаётся как был (прокрутка, выделение), меню слева не мигает.
+        if result.changed or deleted:
+            self._refresh_playlists(reload_open=self._playlist_id in result.changed)
         changes = [f"новых: {created}"] if created else []
+        if result.updated:
+            changes.append(f"изменилось: {result.updated}")
         if deleted:
             changes.append(f"удалено: {deleted}")
         self.statusBar().showMessage(
@@ -1956,6 +2021,7 @@ class MainWindow(QMainWindow):
             self.lyrics_view.show_message("Текст для этой песни не найден")
             return
         self.lyrics_view.set_lyrics(lyrics)
+        self._apply_lyrics_shift(self.library.lyrics_shift(track))
         if track == self.track:
             self.lyrics_view.set_position(self._resume_position or self._last_position)
 

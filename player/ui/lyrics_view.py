@@ -25,6 +25,7 @@ PAD_X, PAD_Y = 14, 7     # отступы строки; те же, что #Lyric
 
 class LyricsView(QListWidget):
     seek_requested = Signal(float)  # клик по строке синхронного текста
+    content_changed = Signal()      # показали текст или сообщение — окно обновит кнопки сдвига
 
     def __init__(self) -> None:
         super().__init__(objectName="LyricsView")
@@ -38,6 +39,8 @@ class LyricsView(QListWidget):
         self.setMouseTracking(True)
         self._lyrics: Lyrics | None = None
         self._current = -1
+        self._shift = 0.0          # сдвиг текста, с: + — строки загораются позже
+        self._position = 0.0       # последняя позиция — чтобы сразу применить новый сдвиг
         self._user_scrolled_at = 0.0
         self._font = QFont(self.font())
         self._font.setPixelSize(19)
@@ -56,6 +59,7 @@ class LyricsView(QListWidget):
         item.setForeground(QColor(theme.TEXT_2))
         item.setFlags(Qt.ItemFlag.NoItemFlags)
         self.addItem(item)
+        self.content_changed.emit()
 
     def set_lyrics(self, lyrics: Lyrics) -> None:
         self._lyrics = lyrics
@@ -79,6 +83,7 @@ class LyricsView(QListWidget):
             self.addItem(footer)
         self._fit_rows()
         self.scrollToTop()
+        self.content_changed.emit()
 
     def _fit_rows(self) -> None:
         """Высота каждой строки — под её текст с переносами при ТЕКУЩЕЙ ширине.
@@ -104,10 +109,19 @@ class LyricsView(QListWidget):
 
     # --- Следим за позицией ----------------------------------------------------
 
+    @property
+    def synced(self) -> bool:
+        return self._lyrics is not None and self._lyrics.synced
+
+    def set_shift(self, shift: float) -> None:
+        self._shift = shift
+        self.set_position(self._position)
+
     def set_position(self, seconds: float) -> None:
+        self._position = seconds
         if self._lyrics is None or not self._lyrics.synced:
             return
-        index = self._lyrics.line_at(seconds)
+        index = self._lyrics.line_at(seconds - self._shift)
         if index == self._current:
             return  # строка не сменилась — ничего не перерисовываем
         if 0 <= self._current < self.count():
@@ -128,4 +142,4 @@ class LyricsView(QListWidget):
         seconds = item.data(TIME_ROLE)
         if self._lyrics is not None and self._lyrics.synced and seconds is not None:
             self._user_scrolled_at = 0.0  # после клика снова следим за текстом
-            self.seek_requested.emit(float(seconds))
+            self.seek_requested.emit(max(0.0, float(seconds) + self._shift))

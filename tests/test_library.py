@@ -179,7 +179,7 @@ def test_sync_creates_updates_and_deletes():
     other = lib.create_playlist("Импорт не из аккаунта", remote=("ytmusic", "PLX"))
 
     assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a", "b"]),
-                                          _remote("PL1", "Новое имя", ["c"])]) == (1, 1, 0)
+                                          _remote("PL1", "Новое имя", ["c"])])[:3] == (1, 1, 0)
     names = [n for _, n, _ in lib.playlists()]
     assert names == ["Мой", "Новое имя", "Импорт не из аккаунта", "Лайки"]
     liked = lib.find_remote_playlist("ytmusic", "LM")
@@ -188,7 +188,8 @@ def test_sync_creates_updates_and_deletes():
     assert lib.playlist_synced(mine) is None and lib.playlist_synced(other) is None
 
     # На площадке PL1 удалили, в лайках поменялся состав.
-    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["b", "d"])]) == (0, 1, 1)
+    result = lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["b", "d"])])
+    assert result[:3] == (0, 1, 1) and result.changed == {liked}
     assert lib.find_remote_playlist("ytmusic", "PL1") is None
     assert lib.find_remote_playlist("ytmusic", "PLX") == other          # обычный импорт остался
     assert [t.id for t in lib.playlist_tracks(liked)] == ["b", "d"]
@@ -197,7 +198,7 @@ def test_sync_creates_updates_and_deletes():
 def test_sync_incomplete_does_not_delete():
     lib = Library(":memory:")
     lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a"]), _remote("PL1", "П", ["b"])])
-    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a"])], complete=False) == (0, 1, 0)
+    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a"])], complete=False)[:3] == (0, 0, 0)
     assert lib.find_remote_playlist("ytmusic", "PL1") is not None
 
 
@@ -219,3 +220,20 @@ def test_artist_links_survive_and_are_not_erased(lib):
     lib.save_queue([t("a", artist="YASMI, MACAN")])
     assert lib.load_queue()[0].artists == (("YASMI", "1"), ("MACAN", "2"))
     assert track == t("a", artist="YASMI, MACAN")  # ссылки не влияют на «тот же трек»
+
+
+def test_sync_skips_unchanged_playlists():
+    lib = Library(":memory:")
+    first = lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a", "b"]), _remote("PL1", "П", ["c"])])
+    assert first.created == 2 and len(first.changed) == 2
+    again = lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a", "b"]), _remote("PL1", "П", ["c"])])
+    assert again[:3] == (0, 0, 0) and not again.changed          # ничего не поменялось — ничего не трогаем
+    # Поменялись только данные трека (например, пришли ссылки на исполнителя) — это изменение.
+    linked = _remote("PL1", "П", ["c"])
+    linked = linked.__class__(linked.source, linked.id, linked.title,
+                              [Track("ytmusic", "c", "Песня c", artists=(("X", "UC1"),))])
+    assert lib.sync_playlists("ytmusic", [_remote("LM", "Лайки", ["a", "b"]), linked]).updated == 1
+    pl1 = lib.find_remote_playlist("ytmusic", "PL1")
+    assert lib.playlist_tracks(pl1)[0].artists == (("X", "UC1"),)
+    renamed = lib.sync_playlists("ytmusic", [_remote("LM", "Любимое", ["a", "b"]), linked])
+    assert renamed.updated == 1 and lib.find_remote_playlist("ytmusic", "LM") in renamed.changed
