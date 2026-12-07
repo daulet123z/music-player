@@ -71,6 +71,7 @@ def test_to_track():
 class FakeResponse:
     def __init__(self, status, data):
         self.status_code, self._data = status, data
+        self.text = json.dumps(data)
 
     def json(self):
         return self._data
@@ -184,8 +185,17 @@ def test_login_with_access_token_only_warns():
 
 def test_used_refresh_token():
     src = make_source(dict(ME), valid_refresh="some-other")
-    with pytest.raises(LoginError, match="oauth_refresh_token"):
+    with pytest.raises(LoginError, match="oauth_token"):   # подсказка вставить и oauth_token
         src.login(REFRESH)
+
+
+def test_refresh_rejected_but_access_valid_logs_in_without_refresh():
+    src = make_source(dict(ME), valid_refresh="some-other")
+    access = jwt(6 * 3600)
+    secret = src.login(access + " " + REFRESH)
+    assert src.account == "мой мрак" and secret["access"] == access and secret["refresh"] == ""
+    assert "без автообновления" in src.account_warning()
+    assert src.api.session.posts[0][1]["client_id"] == "cid-from-jwt"  # ключ — из токена доступа
 
 
 def test_dead_session_falls_back_to_anonymous():

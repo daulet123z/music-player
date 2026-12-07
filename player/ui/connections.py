@@ -123,14 +123,14 @@ SOUNDCLOUD_HELP = """\
 <li>Открой окно <b>инкогнито</b> (Ctrl+Shift+N), зайди на <b>soundcloud.com</b> и войди в аккаунт.</li>
 <li>Нажми <b>F12</b> → вкладка <b>Application</b> («Приложение»; в Firefox — «Хранилище»).
     Если её не видно — она за кнопкой <b>&gt;&gt;</b>.</li>
-<li>Слева: <b>Cookies</b> → <b>https://soundcloud.com</b>. Кликни строку <b>oauth_refresh_token</b>,
-    внизу появится «Cookie Value» — выдели его и скопируй (Ctrl+C).</li>
-<li>Вставь сюда и нажми «Войти». Потом просто <b>закрой окно инкогнито</b> — на сайте
-    «Выйти» не нажимай.</li>
+<li>Слева: <b>Cookies</b> → <b>https://soundcloud.com</b>. Нужны <b>два</b> значения:
+    кликни строку <b>oauth_token</b>, внизу в «Cookie Value» выдели всё и скопируй — вставь сюда;
+    затем так же <b>oauth_refresh_token</b> — вставь <b>с новой строки</b>.</li>
+<li>Нажми «Войти». Потом просто <b>закрой окно инкогнито</b> — на сайте «Выйти» не нажимай.</li>
 </ol>
 <p style="color:#9a9a9a">Почему инкогнито: SoundCloud выдаёт входу одноразовый токен обновления,
 и плеер с браузером не могут делить один — браузер бы тебя разлогинил. В инкогнито у плеера
-будет свой вход. Можно вставить и <b>oauth_token</b> (с новой строки), и cURL из вкладки «Сеть».</p>"""
+будет свой вход. Вместо двух значений подойдёт и cURL любой строки api-v2 из вкладки «Сеть».</p>"""
 
 PRIVACY_NOTE = """<p style="color:#9a9a9a">Данные входа шифруются и хранятся только на этом
 компьютере. Пароль плееру не нужен. Если выйдешь из аккаунта в этом браузере, вход здесь
@@ -140,7 +140,7 @@ PRIVACY_NOTE = """<p style="color:#9a9a9a">Данные входа шифрую�
 LOGIN_HELP = {
     "ytmusic": (YTM_HELP, "curl 'https://music.youtube.com/youtubei/v1/browse…' \\\n  -H …\n\n"
                           "(или заголовки запроса, или только cookie)"),
-    "soundcloud": (SOUNDCLOUD_HELP, "значение oauth_refresh_token\n(можно и oauth_token — с новой строки)"),
+    "soundcloud": (SOUNDCLOUD_HELP, "eyJ…  (значение oauth_token)\nAbCd…  (значение oauth_refresh_token)"),
 }
 
 

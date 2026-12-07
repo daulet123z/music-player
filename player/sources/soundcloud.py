@@ -292,8 +292,8 @@ class SoundCloudSource(Source):
             exp = token_claims(self._access).get("exp")
             if exp:
                 left = exp - time.time()
-                return ("Токен истёк — подключись заново, вставив oauth_refresh_token" if left <= 0 else
-                        f"Без oauth_refresh_token вход истечёт через {left / 3600:.0f} ч")
+                return ("Токен истёк — подключись заново" if left <= 0 else
+                        f"Вход без автообновления — истечёт через {max(left / 3600, 1):.0f} ч")
         return ""
 
     def login(self, text: str) -> dict:
@@ -303,10 +303,18 @@ class SoundCloudSource(Source):
             if refresh:
                 # Сразу обновляем: так проверяем токен обновления и получаем
                 # свежую пару (вставленная могла уже наполовину истечь).
-                self._do_refresh()
-            elif self._expires_soon():
-                raise LoginError("Этот oauth_token уже истёк. Вставь значение oauth_refresh_token — "
-                                 "с ним вход будет обновляться сам")
+                try:
+                    self._do_refresh()
+                except LoginError:
+                    if not access:
+                        raise LoginError("SoundCloud не принял oauth_refresh_token. Вставь ещё и значение "
+                                         "oauth_token — с новой строки: в нём ключ, для которого выдан "
+                                         "токен обновления") from None
+                    # Доступ ещё действует — входим без автообновления (карточка предупредит).
+                    self._access, self._refresh, self._session_dead = access, "", False
+            if self._expires_soon():
+                raise LoginError("Этот oauth_token уже истёк. Обнови страницу soundcloud.com (F5) и "
+                                 "скопируй свежие oauth_token и oauth_refresh_token")
             access = self._access
         try:
             me = self.api.get("/me", token=access)
@@ -359,11 +367,17 @@ class SoundCloudSource(Source):
 
     def _do_refresh(self) -> None:
         """Обменять токен обновления на новую пару. Вызывать под _auth_lock."""
-        client_id = token_claims(self._access).get("client_id") or self.api.client_id()
+        # Токен обновления выдан конкретному приложению SoundCloud — его ключ
+        # записан в токене доступа. Ключ со страницы — только запасной вариант.
+        claims = token_claims(self._access)
+        client_id = claims.get("client_id") or claims.get("azp") or claims.get("cid") or self.api.client_id()
         response = self.api.session.post(TOKEN_URL, data={
             "client_id": client_id, "grant_type": "refresh_token", "refresh_token": self._refresh,
         }, timeout=20)
         if response.status_code in (400, 401, 403):
+            # В журнал — причину (без токенов): invalid_grant / invalid_client и т.п.
+            print(f"SoundCloud: обновление токена отклонено: {response.status_code} {response.text[:120]} "
+                  f"(client_id из {'токена' if claims.get('client_id') else 'страницы'})")
             self._session_dead = True
             raise LoginError("SoundCloud не принял oauth_refresh_token: он уже использован или устарел. "
                              "Возьми свежий (см. инструкцию)")
