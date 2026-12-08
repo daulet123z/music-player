@@ -71,6 +71,7 @@ from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
 from .slider import JumpSlider
 from .switch import SwitchRow
+from .system_media import SystemMediaControls
 from .tasks import run_in_background
 from .video_window import VideoWindow
 from .track_list import TrackList, fmt, placeholder
@@ -1099,6 +1100,12 @@ class MainWindow(QMainWindow):
         self.play_btn.setIcon(self._icon_play if show_play else self._icon_pause)
         if self.tray is not None:
             self.tray.set_playing(not show_play)
+        if getattr(self, "system_media", None) is not None:
+            if not show_play:
+                self._system_stopped = False
+            self.system_media.set_state(
+                "stopped" if self.track is None or self._system_stopped
+                else "paused" if show_play else "playing")
 
     # =========================================================================
     # Трей и глобальные медиаклавиши
@@ -1131,6 +1138,28 @@ class MainWindow(QMainWindow):
         self.media_keys = GlobalMediaKeys({
             "play_pause": self.toggle_pause, "next": self.next_track,
             "previous": self.previous_track, "stop": stop,
+        })
+        # Карточка «Сейчас играет» в Windows: название/исполнитель для окошка
+        # громкости и виджетов рабочего стола, и их кнопки.
+        def play() -> None:
+            if self.track is None or self.engine.paused or self.engine.finished or self._resume_position is not None:
+                self.toggle_pause()
+
+        def pause() -> None:
+            if self.track is not None and not self._loading and not self.engine.paused and not self.engine.finished:
+                self.engine.toggle_pause()
+
+        def system_stop() -> None:  # «Стоп» из Windows/виджета: пауза и в начало трека
+            pause()
+            if self.track is not None and not self._loading and not self.engine.finished:
+                self.engine.seek_to(0)
+            self._system_stopped = True
+            self.system_media.set_state("stopped")
+
+        self._system_stopped = False
+        self.system_media = SystemMediaControls({
+            "play": play, "pause": pause, "stop": system_stop,
+            "next": self.next_track, "previous": self.previous_track,
         })
         # winId() создаёт окну его HWND — сообщения о клавишах приходят ему.
         busy = self.media_keys.register(int(self.winId()))
@@ -2138,6 +2167,7 @@ class MainWindow(QMainWindow):
         self._update_video_button()
         if self.tray is not None:
             self.tray.set_track(track.title, track.artist)
+        self.system_media.set_track(track.title, track.artist, track.album, track.thumbnail)
 
     def _show_now_playing_cover(self, track: Track) -> None:
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
@@ -2280,6 +2310,7 @@ class MainWindow(QMainWindow):
         self._save_state()
         self._closing = True
         self.media_keys.unregister()
+        self.system_media.close()
         if self.tray is not None:
             self.tray.hide()  # иначе значок «висит» у часов, пока на него не наведут мышь
         self.engine.close()

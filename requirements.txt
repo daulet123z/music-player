@@ -3,3 +3,9 @@ PySide6-Essentials>=6.8
 ytmusicapi>=1.10
 # YouTube часто меняется — держите yt-dlp свежим: pip install -U "yt-dlp[default]"
 yt-dlp[default]>=2026.11
+# Карточка «Сейчас играет» в Windows (окошко громкости, виджеты рабочего стола)
+winrt-runtime>=3.0; sys_platform == "win32"
+winrt-Windows.Foundation>=3.0; sys_platform == "win32"
+winrt-Windows.Media>=3.0; sys_platform == "win32"
+winrt-Windows.Media.Playback>=3.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=3.0; sys_platform == "win32"
