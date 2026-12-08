@@ -415,7 +415,7 @@ class SoundCloudSource(Source):
             self._session_dead = False
         with self._lock:
             self._account = secret.get("account") or "аккаунт"
-            self._user_id = int(secret["user_id"])
+            self._user_id = int(secret.get("user_id") or 0)  # нет — узнаем при первом запросе
 
     def logout(self) -> None:
         with self._auth_lock:
@@ -468,8 +468,25 @@ class SoundCloudSource(Source):
         if self.secret_changed and self._account:
             self.secret_changed(self._secret())
 
+    def _my_id(self) -> int:
+        """id своего аккаунта. Если его почему-то нет (старая запись входа),
+        спрашиваем у SoundCloud, а не шлём запрос про пользователя «0» —
+        на него сервер отвечает непонятной ошибкой 500."""
+        if self._user_id:
+            return self._user_id
+        token = self._access_token() if self._account else ""
+        if not token:
+            raise LoginError("«Понравившиеся» SoundCloud видны только после входа: "
+                             "страница «Подключения» → SoundCloud")
+        me = self.api.get("/me", token=token)
+        with self._lock:
+            self._user_id = int(me["id"])
+        if self.secret_changed:
+            self.secret_changed(self._secret())  # запомнить id на будущее
+        return self._user_id
+
     def _likes(self) -> RemotePlaylist:
-        items = self.api.pages(f"/users/{self._user_id}/track_likes")
+        items = self.api.pages(f"/users/{self._my_id()}/track_likes")
         tracks = [to_track(i["track"]) for i in items if i.get("track")]
         playable = [t for t in tracks if t]
         return RemotePlaylist(self.name, LIKES_ID, "Понравившиеся", playable, len(items) - len(playable))
@@ -481,13 +498,14 @@ class SoundCloudSource(Source):
         if not self._access_token():
             raise LoginError("Вход в SoundCloud устарел — отключи площадку и подключись заново")
         playlists, failed = [], 0
+        user_id = self._my_id()
         try:
             playlists.append(self._likes())
         except Exception:
             failed += 1
         ids: list[str] = []
-        for path, key in ((f"/users/{self._user_id}/playlists", None),
-                          (f"/users/{self._user_id}/playlist_likes", "playlist")):
+        for path, key in ((f"/users/{user_id}/playlists", None),
+                          (f"/users/{user_id}/playlist_likes", "playlist")):
             try:
                 items = self.api.pages(path, limit=50)
             except Exception:

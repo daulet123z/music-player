@@ -206,3 +206,21 @@ def test_dead_session_falls_back_to_anonymous():
     assert "устарел" in src.account_warning()
     with pytest.raises(LoginError, match="устарел"):
         src.get_account_playlists()
+
+
+def test_likes_without_user_id_asks_me_instead_of_user_zero():
+    src = make_source({**ME, "/users/42/track_likes": {"collection": [{"track": api_track(1)}]}})
+    saved = []
+    src.secret_changed = saved.append
+    src.restore_login({"token": LEGACY, "account": "мой мрак"})   # запись без user_id
+    pl = src.get_playlist(LIKES_ID)
+    assert [t.id for t in pl.tracks] == ["1"]
+    assert ("/users/0/track_likes", None) not in src.api.asked
+    assert saved and saved[-1]["user_id"] == 42                      # запомнили на будущее
+
+
+def test_likes_when_logged_out_explains_login():
+    src = make_source({})
+    with pytest.raises(LoginError, match="Подключения"):
+        src.get_playlist(LIKES_ID)
+    assert src.api.asked == []                                       # в сеть не ходили

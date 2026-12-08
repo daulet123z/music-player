@@ -73,9 +73,12 @@ class Vault:
 
     def load(self, name: str) -> dict | None:
         """None — записи нет или она не читается (например, другой пользователь Windows)."""
+        path = self._path(name)
         try:
-            return json.loads(unprotect(self._path(name).read_bytes()).decode("utf-8"))
-        except (OSError, ValueError):
+            return json.loads(unprotect(path.read_bytes()).decode("utf-8"))
+        except (OSError, ValueError) as err:
+            if path.exists():  # файл есть, но не читается — пусть будет видно в журнале
+                print(f"Хранилище: не удалось прочитать вход {name}: {type(err).__name__}: {err}")
             return None
 
     def delete(self, name: str) -> None:
