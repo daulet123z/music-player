@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 from ..engine import Engine
 from ..equalizer import EqualizerSettings
 from ..library import Library
+from ..desktop_lyrics import DesktopLyrics
 from ..lyrics import Lyrics, find_lyrics
 from ..queue import PlayQueue, Repeat
 from ..sources import (ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
@@ -177,6 +178,8 @@ class MainWindow(QMainWindow):
         self._retried_request = -1        # номер запуска, который уже повторяли после ошибки
         self._last_position = 0.0         # позиция текущего трека — для повтора с того же места
         self._lyrics_track: Track | None = None  # чей текст показан (или грузится) в панели
+        self._lyrics_loading: set = set()        # чей текст сейчас ищется в сети
+        self.desktop_lyrics = DesktopLyrics()    # строки для виджета на рабочем столе
         self.equalizer = EqualizerSettings()     # настоящие значения — в _restore_state
         self.eq_dialog: EqualizerDialog | None = None
         self.sound = SoundOptions()              # выравнивание и переход — тоже из _restore_state
@@ -658,6 +661,8 @@ class MainWindow(QMainWindow):
         shift = max(-LYRICS_SHIFT_MAX, min(LYRICS_SHIFT_MAX, shift))
         self.library.set_lyrics_shift(track, shift)
         self._apply_lyrics_shift(shift)
+        if track == self.track:
+            self.desktop_lyrics.set_shift(shift)
 
     def _apply_lyrics_shift(self, shift: float) -> None:
         self.lyrics_view.set_shift(shift)
@@ -1013,6 +1018,7 @@ class MainWindow(QMainWindow):
             self._last_position = seconds
             if self._lyrics_track is not None and self._lyrics_track == self.track:
                 self.lyrics_view.set_position(seconds)
+            self.desktop_lyrics.set_position(seconds)
             self._maybe_crossfade(seconds)
         if self.mini is not None:
             self.mini.set_position(seconds)
@@ -2248,6 +2254,13 @@ class MainWindow(QMainWindow):
             self._show_lyrics(track, Lyrics.from_json(data) if data else None)
             return
         self.lyrics_view.show_message("Ищу текст…")
+        self._fetch_lyrics(track)
+
+    def _fetch_lyrics(self, track: Track) -> None:
+        """Найти текст в сети; панель и виджет рабочего стола ждут один запрос."""
+        if track in self._lyrics_loading:
+            return
+        self._lyrics_loading.add(track)
         source = self.sources[track.source]
         run_in_background(
             lambda: find_lyrics(track, source),
@@ -2255,15 +2268,28 @@ class MainWindow(QMainWindow):
             lambda error: self._on_lyrics_failed(track, error),
         )
 
+    def _ensure_desktop_lyrics(self, track: Track) -> None:
+        """Текст для виджета на рабочем столе — ищем всегда, даже без панели."""
+        hit, data = self.library.cached_lyrics(track)
+        lyrics = Lyrics.from_json(data) if hit and data else None
+        self.desktop_lyrics.set_track(track.title, track.artist, lyrics, self.library.lyrics_shift(track))
+        if not hit:
+            self._fetch_lyrics(track)
+
     def _on_lyrics_found(self, track: Track, lyrics: Lyrics | None) -> None:
+        self._lyrics_loading.discard(track)
         if self._closing:
             return
         # В кэш — даже если трек уже переключили: пригодится, когда вернутся.
         self.library.save_lyrics(track, lyrics.to_json() if lyrics else None)
         if track == self._lyrics_track:
             self._show_lyrics(track, lyrics)
+        if track == self.track:
+            self.desktop_lyrics.set_track(track.title, track.artist, lyrics, self.library.lyrics_shift(track))
+            self.desktop_lyrics.set_position(self._last_position)
 
     def _on_lyrics_failed(self, track: Track, error: str) -> None:
+        self._lyrics_loading.discard(track)
         if track == self._lyrics_track and not self._closing:
             self.lyrics_view.show_message(f"Не удалось загрузить текст:\n{error}")
             self._lyrics_track = None  # в следующий раз попробуем снова
@@ -2296,6 +2322,7 @@ class MainWindow(QMainWindow):
         self.artist_label.set_link_enabled(bool(track.artist) and self._supports_artists(track))
         self.setWindowTitle(f"{track.title} — Music Player")
         self._ensure_lyrics()
+        self._ensure_desktop_lyrics(track)
         self._show_now_playing_cover(track)
         self._update_video_button()
         if self.tray is not None:
@@ -2448,6 +2475,7 @@ class MainWindow(QMainWindow):
         self._closing = True
         self.media_keys.unregister()
         self.system_media.close()
+        self.desktop_lyrics.clear()
         if self.tray is not None:
             self.tray.hide()  # иначе значок «висит» у часов, пока на него не наведут мышь
         self.engine.close()
