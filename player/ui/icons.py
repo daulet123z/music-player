@@ -142,8 +142,38 @@ def _link(p: QPainter) -> None:
     p.drawRoundedRect(QRectF(-1.5, -3.5, 11, 7), 3.5, 3.5)
 
 
+def _mini(p: QPainter) -> None:
+    # Большой экран-контур и маленькое окошко в правом нижнем углу — «мини-плеер».
+    frame = QPainterPath()
+    frame.addRoundedRect(QRectF(2.5, 4, 19, 16), 2.5, 2.5)
+    frame = frame.subtracted(_rounded(QRectF(4.3, 5.8, 15.4, 12.4), 1.2))
+    p.fillPath(frame, p.brush())
+    p.drawRoundedRect(QRectF(11.5, 11.5, 8, 6), 1, 1)
+
+
+def _expand(p: QPainter) -> None:
+    # Две стрелки в углы — «развернуть в большое окно».
+    p.fillPath(_poly((4, 4), (11, 4), (8.6, 6.4), (11.6, 9.4), (9.4, 11.6), (6.4, 8.6), (4, 11)), p.brush())
+    p.fillPath(_poly((20, 20), (13, 20), (15.4, 17.6), (12.4, 14.6), (14.6, 12.4), (17.6, 15.4), (20, 13)), p.brush())
+
+
+def _close(p: QPainter) -> None:
+    pen = QPen(p.brush().color(), 2.2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.drawLine(QPointF(6, 6), QPointF(18, 18))
+    p.drawLine(QPointF(18, 6), QPointF(6, 18))
+
+
+def _rounded(rect: QRectF, radius: float) -> QPainterPath:
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    return path
+
+
 SHAPES: dict[str, Callable[[QPainter], None]] = {
     "link": _link,
+    "mini": _mini, "expand": _expand, "close": _close,
     "downloaded": _downloaded, "download": _download,
     "video": _video,
     "eq": _eq,

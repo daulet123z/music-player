@@ -77,6 +77,12 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #PlayerBar QToolButton:hover {{ background: #333333; }}
 #NowTitle {{ font-size: 14px; font-weight: 600; }}
 #NowArtist, #TimeLabel {{ color: {TEXT_2}; }}
+/* Мини-плеер: окошко со скруглёнными углами поверх всех окон. */
+#MiniPlayer {{ background: {SURFACE}; border: 1px solid #3a3a3a; border-radius: 12px; }}
+#MiniPlayer QToolButton {{ border: none; border-radius: 14px; padding: 4px; }}
+#MiniPlayer QToolButton:hover {{ background: #3a3a3a; }}
+#MiniTitle {{ font-size: 14px; font-weight: 600; }}
+#MiniArtist {{ color: {TEXT_2}; }}
 #Toggle {{ color: {TEXT_3}; font-size: 18px; min-width: 30px; }}
 #Toggle:checked {{ color: {TEXT}; font-weight: bold; }}
 #Toggle:disabled {{ color: #444444; }}

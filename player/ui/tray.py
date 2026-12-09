@@ -16,7 +16,8 @@ class TrayIcon(QSystemTrayIcon):
     def __init__(self, app_icon: QIcon, parent: QWidget, *, toggle_window: Callable[[], None],
                  show_window: Callable[[], None], play_pause: Callable[[], None],
                  next_track: Callable[[], None], previous_track: Callable[[], None],
-                 set_close_to_tray: Callable[[bool], None], quit_app: Callable[[], None]) -> None:
+                 set_close_to_tray: Callable[[bool], None], quit_app: Callable[[], None],
+                 mini_player: Callable[[], None] | None = None) -> None:
         super().__init__(app_icon, parent)
         self._toggle_window = toggle_window
         self.setToolTip("Music Player")
@@ -32,6 +33,8 @@ class TrayIcon(QSystemTrayIcon):
         menu.addAction(QAction("Предыдущий", menu, triggered=previous_track))
         menu.addSeparator()
         menu.addAction(QAction("Показать плеер", menu, triggered=show_window))
+        if mini_player is not None:
+            menu.addAction(QAction("Мини-плеер", menu, triggered=mini_player))
         self.close_to_tray_action = QAction("Сворачивать в трей при закрытии", menu,
                                             checkable=True, toggled=set_close_to_tray)
         menu.addAction(self.close_to_tray_action)

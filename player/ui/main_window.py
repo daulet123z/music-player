@@ -64,6 +64,8 @@ from .browse import SMALL_COVER, ItemGrid
 from .collection import COVER, CollectionHeader, fmt_size
 from .connections import ConnectionsPage, LoginDialog, Platform
 from .downloads import DownloadManager
+from .labels import ElidedLabel
+from .mini_player import MiniPlayer
 from .equalizer_dialog import EqualizerDialog, SoundOptions
 from .icons import icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
@@ -116,20 +118,6 @@ def artist_links(track: Track) -> list[tuple[str, str]]:
     if track.artists:
         return list(track.artists)
     return [(name, "") for name in split_artist_names(track.artist)]
-
-
-class ElidedLabel(QLabel):
-    """Метка, которая обрезает длинный текст «…», а не растягивает окно."""
-
-    def __init__(self, text: str = "", **kwargs) -> None:
-        super().__init__(text, **kwargs)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setPen(self.palette().color(self.foregroundRole()))
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
-        p.drawText(self.rect(), int(self.alignment() | Qt.AlignmentFlag.AlignVCenter), text)
 
 
 class LinkLabel(ElidedLabel):
@@ -206,6 +194,7 @@ class MainWindow(QMainWindow):
         self._browse_cover_url = ""
         self._closing = False
         self.tray: TrayIcon | None = None  # значок в трее — создаётся в _setup_tray
+        self.mini: MiniPlayer | None = None  # мини-плеер — создаётся при первом открытии
         # Режим клипа: окно с видео открыто — треки с клипом грузим вместе с картинкой.
         # Не сохраняется между запусками: видео тяжелее звука, включать — осознанно.
         self._video_mode = False
@@ -755,6 +744,8 @@ class MainWindow(QMainWindow):
         self.repeat_btn.clicked.connect(self.cycle_repeat)
         self.open_btn = self._tool_button(icon("folder", 22, "#aaaaaa"), "Открыть файл с диска (Ctrl+O)", size=22)
         self.queue_btn = self._tool_button(icon("queue", 22, "#aaaaaa"), "Показать/скрыть очередь (Ctrl+Q)", size=22)
+        self.mini_btn = self._tool_button(icon("mini", 22, "#aaaaaa"), "Мини-плеер поверх окон (Ctrl+M)", size=22)
+        self.mini_btn.clicked.connect(self.show_mini_player)
         self.queue_btn.clicked.connect(self.toggle_queue_panel)
         self.lyrics_btn = self._tool_button(icon("lyrics", 22, "#aaaaaa"), "Текст песни (Ctrl+T)", size=22)
         self.lyrics_btn.clicked.connect(self.toggle_lyrics)
@@ -768,7 +759,8 @@ class MainWindow(QMainWindow):
         self.video_btn.setEnabled(False)
         self.video_btn.toggled.connect(self.set_video_mode)
         right = self._row(self.volume_icon, self.volume_slider, 12, self.shuffle_btn, self.repeat_btn,
-                          self.eq_btn, self.video_btn, self.open_btn, self.lyrics_btn, self.queue_btn)
+                          self.eq_btn, self.video_btn, self.open_btn, self.lyrics_btn, self.queue_btn,
+                          self.mini_btn)
 
         row = QHBoxLayout()
         row.setContentsMargins(12, 2, 16, 8)
@@ -930,6 +922,7 @@ class MainWindow(QMainWindow):
             "Ctrl+O": self.open_file_dialog,
             "Ctrl+Q": self.toggle_queue_panel,
             "Ctrl+T": self.toggle_lyrics,
+            "Ctrl+M": self.show_mini_player,
             "Alt+Left": lambda: self._lyrics_visible() and self.shift_lyrics(-LYRICS_SHIFT_STEP),
             "Alt+Right": lambda: self._lyrics_visible() and self.shift_lyrics(+LYRICS_SHIFT_STEP),
             "Ctrl+E": self.show_equalizer,
@@ -1012,6 +1005,8 @@ class MainWindow(QMainWindow):
             if self._lyrics_track is not None and self._lyrics_track == self.track:
                 self.lyrics_view.set_position(seconds)
             self._maybe_crossfade(seconds)
+        if self.mini is not None:
+            self.mini.set_position(seconds)
         # Пока пользователь тянет ручку, не дёргаем её обратно.
         if not self.position_slider.isSliderDown():
             self.position_slider.setValue(int(seconds * 1000))
@@ -1022,6 +1017,8 @@ class MainWindow(QMainWindow):
         self.position_slider.setPageStep(SEEK_STEP * 1000)
         self.position_slider.setEnabled(seconds > 0)
         self.duration_label.setText(fmt(seconds))
+        if self.mini is not None:
+            self.mini.set_duration(seconds)
         if seconds > 0:
             self._errors_in_row = 0  # трек реально заиграл
 
@@ -1098,6 +1095,8 @@ class MainWindow(QMainWindow):
 
     def _update_play_icon(self, show_play: bool) -> None:
         self.play_btn.setIcon(self._icon_play if show_play else self._icon_pause)
+        if self.mini is not None:
+            self.mini.set_playing(not show_play)
         if self.tray is not None:
             self.tray.set_playing(not show_play)
         if getattr(self, "system_media", None) is not None:
@@ -1122,7 +1121,7 @@ class MainWindow(QMainWindow):
             toggle_window=self.toggle_window, show_window=self.show_window,
             play_pause=self.toggle_pause, next_track=self.next_track, previous_track=self.previous_track,
             set_close_to_tray=lambda on: self.library.set_setting("close_to_tray", on),
-            quit_app=self.quit_app,
+            quit_app=self.quit_app, mini_player=self.show_mini_player,
         )
         self.tray.close_to_tray_action.setChecked(self.library.get_setting("close_to_tray", True))
         self.tray.show()
@@ -1173,7 +1172,74 @@ class MainWindow(QMainWindow):
             return True, 0
         return super().nativeEvent(event_type, message)
 
+    # --- Мини-плеер -----------------------------------------------------------
+
+    def show_mini_player(self) -> None:
+        """Спрятать большое окно и показать маленькое поверх всех окон."""
+        if self.mini is None:
+            self.mini = MiniPlayer(self._icon_play, self._icon_pause)
+            self.mini.play_pause.connect(self.toggle_pause)
+            self.mini.next_track.connect(self.next_track)
+            self.mini.previous_track.connect(self.previous_track)
+            self.mini.expand.connect(self.show_window)
+            self.mini.closed.connect(self._on_mini_closed)
+            self.mini.seek.connect(self._mini_seek)
+            self._sync_mini()
+        pos = self.library.get_setting("mini_pos")
+        if pos:
+            self.mini.move(*pos)
+        else:  # первый раз — в правый нижний угол экрана, над панелью задач
+            area = self.screen().availableGeometry()
+            self.mini.adjustSize()
+            self.mini.move(area.right() - self.mini.width() - 24, area.bottom() - self.mini.height() - 24)
+        self._keep_on_screen(self.mini)
+        self.mini.show()
+        self.mini.raise_()
+        self.hide()
+
+    def _sync_mini(self) -> None:
+        """Показать в мини-плеере то же, что сейчас в панели большого окна."""
+        mini = self.mini
+        if self.track is not None:
+            mini.set_track(self.track.title, self.track.artist)
+            self._load_mini_cover(self.track)
+        mini.set_playing(self.track is not None and not self.engine.paused and not self.engine.finished)
+        mini.set_duration(self.position_slider.maximum() / 1000 if self.position_slider.isEnabled() else 0)
+        mini.set_position(self.position_slider.value() / 1000)
+
+    def _load_mini_cover(self, track: Track) -> None:
+        if self.mini is None or not track.thumbnail:
+            return
+        def apply(pixmap: QPixmap) -> None:
+            if self.track is track and self.mini is not None:
+                self.mini.set_cover(pixmap)
+        self.images.load(sized(track.thumbnail, 544), apply)
+
+    @staticmethod
+    def _keep_on_screen(widget: QWidget) -> None:
+        """Окно могло остаться за краем (сняли второй монитор) — вернуть на экран."""
+        screen = QApplication.screenAt(widget.geometry().center()) or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        x = min(max(widget.x(), area.left()), area.right() - widget.width())
+        y = min(max(widget.y(), area.top()), area.bottom() - widget.height())
+        widget.move(x, y)
+
+    def _hide_mini(self) -> None:
+        if self.mini is not None and self.mini.isVisible():
+            self.library.set_setting("mini_pos", [self.mini.x(), self.mini.y()])
+            self.mini.hide()
+
+    def _on_mini_closed(self) -> None:
+        self.library.set_setting("mini_pos", [self.mini.x(), self.mini.y()])
+        if self.tray is None:
+            self.show_window()  # без трея вернуть плеер было бы неоткуда
+
+    def _mini_seek(self, seconds: float) -> None:
+        if self.track is not None and not self._loading and not self.engine.finished:
+            self.engine.seek_to(seconds)
+
     def show_window(self) -> None:
+        self._hide_mini()
         self.showNormal() if self.isMinimized() else self.show()
         self.raise_()
         self.activateWindow()
@@ -2167,6 +2233,9 @@ class MainWindow(QMainWindow):
         self._update_video_button()
         if self.tray is not None:
             self.tray.set_track(track.title, track.artist)
+        if self.mini is not None:
+            self.mini.set_track(track.title, track.artist)
+            self._load_mini_cover(track)
         self.system_media.set_track(track.title, track.artist, track.album, track.thumbnail)
 
     def _show_now_playing_cover(self, track: Track) -> None:
@@ -2308,6 +2377,7 @@ class MainWindow(QMainWindow):
         # чтобы его поток не слал сигналы в удалённое окно. Запоздалые фоновые
         # ответы игнорируются по флагу _closing.
         self._save_state()
+        self._hide_mini()  # заодно запомнит, где стоял мини-плеер
         self._closing = True
         self.media_keys.unregister()
         self.system_media.close()
