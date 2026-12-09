@@ -165,6 +165,19 @@ def _close(p: QPainter) -> None:
     p.drawLine(QPointF(18, 6), QPointF(6, 18))
 
 
+def _radio(p: QPainter) -> None:
+    # Точка и расходящиеся от неё дуги с двух сторон — «эфир».
+    p.drawEllipse(QRectF(9.5, 9.5, 5, 5))
+    pen = QPen(p.brush().color(), 2)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for r in (6, 10):
+        box = QRectF(12 - r, 12 - r, 2 * r, 2 * r)
+        p.drawArc(box, -45 * 16, 90 * 16)    # справа
+        p.drawArc(box, 135 * 16, 90 * 16)    # слева
+
+
 def _rounded(rect: QRectF, radius: float) -> QPainterPath:
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
@@ -173,7 +186,7 @@ def _rounded(rect: QRectF, radius: float) -> QPainterPath:
 
 SHAPES: dict[str, Callable[[QPainter], None]] = {
     "link": _link,
-    "mini": _mini, "expand": _expand, "close": _close,
+    "mini": _mini, "expand": _expand, "close": _close, "radio": _radio,
     "downloaded": _downloaded, "download": _download,
     "video": _video,
     "eq": _eq,

@@ -387,7 +387,7 @@ class YouTubeMusicSource(Source):
         return ArtistPage(self.name, artist_id, data.get("name") or "?",
                           thumbnail=self._best_thumbnail(data),
                           about=count_words(data.get("subscribers") or "", "подписчиков"),
-                          sections=sections)
+                          sections=sections, radio_id=data.get("radioId") or "")
 
     def _get_channel(self, channel_id: str) -> ArtistPage:
         data = self._yt.get_user(channel_id)
@@ -521,6 +521,19 @@ class YouTubeMusicSource(Source):
         data = self._yt.get_watch_playlist(videoId=track.id, limit=limit + 1)
         tracks = [self._watch_item_to_track(item) for item in data.get("tracks") or []]
         return [t for t in tracks if t is not None and t.id != track.id][:limit]
+
+    def get_radio(self, track: Track, limit: int = 50) -> list[Track]:
+        """Радио YouTube Music (RDAMVM…): тот же трек первым, дальше похожие."""
+        data = self._yt.get_watch_playlist(videoId=track.id, radio=True, limit=limit)
+        tracks = [t for t in map(self._watch_item_to_track, data.get("tracks") or []) if t]
+        rest = [t for t in tracks if t.id != track.id]
+        return [track] + rest  # наш трек — с нашими данными (обложка, id исполнителей)
+
+    def get_artist_radio(self, page: ArtistPage, limit: int = 100) -> list[Track]:
+        if not page.radio_id:
+            return super().get_artist_radio(page, limit)
+        data = self._yt.get_watch_playlist(playlistId=page.radio_id, limit=limit)
+        return [t for t in map(self._watch_item_to_track, data.get("tracks") or []) if t]
 
     def _watch_item_to_track(self, item: dict) -> Track | None:
         # Разметка тут своя: длительность строкой "2:37" (поле length), обложки —

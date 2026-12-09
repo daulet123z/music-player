@@ -68,6 +68,7 @@ class ArtistPage:
     about: str = ""       # «190K подписчиков» и т.п.
     kind: str = "Исполнитель"  # или «Канал» — у YouTube загрузивший видео не всегда исполнитель
     sections: list[ArtistSection] = field(default_factory=list)
+    radio_id: str = ""    # готовое радио исполнителя у площадки (YouTube Music: RDEM…), "" — нет
 
 
 def split_artist_names(text: str) -> list[str]:
@@ -137,6 +138,17 @@ class Source(ABC):
         """Похожие треки — для автоплея, когда очередь закончилась.
         Сам track в ответ не входит. Сеть — только из фона. По умолчанию — нет."""
         return []
+
+    def get_radio(self, track: Track, limit: int = 50) -> list[Track]:
+        """Радио по треку: сам трек первым, за ним похожие. Сеть — только из фона.
+        По умолчанию — из тех же похожих, что и автоплей."""
+        return [track] + self.get_related(track, limit)
+
+    def get_artist_radio(self, page: ArtistPage, limit: int = 100) -> list[Track]:
+        """Радио исполнителя: его песни вперемешку с похожими. Сеть — только из фона.
+        По умолчанию — радио по его самому популярному треку."""
+        top = next((s.tracks[0] for s in page.sections if s.tracks), None)
+        return self.get_radio(top, limit) if top else []
 
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск. Не все источники умеют искать — по умолчанию нет."""

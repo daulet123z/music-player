@@ -204,6 +204,10 @@ class MainWindow(QMainWindow):
         # дважды) и надо ли сразу играть, когда они придут (очередь уже кончилась).
         self._autoplay_seed: str | None = None
         self._autoplay_play_when_ready = False
+        # Играет радио: очередь продолжается похожими, даже если автоплей выключен.
+        # Сбрасывается, когда очередь заменили чем-то другим (плейлист, очистка).
+        self._radio = False
+        self._radio_request = 0
         # Иконки рисуются кодом (icons.py) — создаём один раз.
         self._icon_play = icon("play", 36)
         self._icon_pause = icon("pause", 36)
@@ -516,6 +520,9 @@ class MainWindow(QMainWindow):
         header.shuffle_btn.clicked.connect(lambda: self._play_browse(shuffle=True))
         self.save_album_btn = header.add_button("＋ В мои плейлисты", "Сохранить в боковое меню")
         self.save_album_btn.clicked.connect(self._save_browse_album)
+        self.artist_radio_btn = header.add_button("Радио", "Его песни вперемешку с похожими — без конца")
+        self.artist_radio_btn.setIcon(icon("radio", 16))
+        self.artist_radio_btn.clicked.connect(self._start_artist_radio)
 
         self.artist_sections = QHBoxLayout()
         self.artist_sections.setSpacing(8)
@@ -968,6 +975,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Удалить скачанное" + (f" ({len(downloaded)})" if len(downloaded) > 1 else ""),
                            lambda: self.remove_downloads(downloaded))
 
+        if self._supports_radio(tracks[0]):
+            menu.addAction(icon("radio", 16), "Радио по треку", lambda: self.start_radio(tracks[0]))
         self._add_artist_actions(menu, tracks[0])
 
         # Подменю строим каждый раз заново — список плейлистов мог измениться.
@@ -1691,6 +1700,9 @@ class MainWindow(QMainWindow):
             playable = bool(playlist and playlist.tracks)
         for btn in (header.play_btn, header.shuffle_btn):
             btn.setEnabled(playable)
+        page = state.artist if state.kind == "artist" else None
+        self.artist_radio_btn.setVisible(page is not None)
+        self.artist_radio_btn.setEnabled(bool(page and (page.radio_id or playable)))
 
     def _show_browse_section(self, index: int) -> None:
         state = self._browse_stack[-1]
@@ -1863,6 +1875,7 @@ class MainWindow(QMainWindow):
     def play_list(self, tracks: list[Track], start_row: int) -> None:
         """Заменить очередь списком (лайки, плейлист) и играть с start_row."""
         if tracks and 0 <= start_row < len(tracks):
+            self._radio = False
             self.play_track(self.queue.replace(tracks, start_row))
 
     def play_shuffled(self, tracks: list[Track]) -> None:
@@ -1910,6 +1923,7 @@ class MainWindow(QMainWindow):
 
     def queue_clear(self) -> None:
         self.queue.clear()  # текущий трек доиграет, но дальше ничего не будет
+        self._radio = False
         self._refresh_queue()
 
     def set_shuffle(self, on: bool) -> None:
@@ -2020,6 +2034,51 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.StandardButton.Yes:
             self.remove_downloads(tracks)
 
+    # --- Радио -------------------------------------------------------------------
+
+    def _supports_radio(self, track: Track) -> bool:
+        source = type(self.sources[track.source])
+        return source.get_radio is not Source.get_radio or source.get_related is not Source.get_related
+
+    def start_radio(self, track: Track) -> None:
+        """Очередь = этот трек и похожие на него; закончатся — подберутся ещё."""
+        source = self.sources[track.source]
+        self._run_radio(lambda: source.get_radio(track), f"Радио «{track.title}»", keep=track)
+
+    def _start_artist_radio(self) -> None:
+        state = self._browse_stack[-1] if self._browse_stack else None
+        if state is None or state.artist is None:
+            return
+        page, source = state.artist, self.sources[state.source]
+        self._run_radio(lambda: source.get_artist_radio(page), f"Радио: {page.name}")
+
+    def _run_radio(self, fetch: Callable[[], list[Track]], title: str, keep: Track | None = None) -> None:
+        self._radio_request += 1
+        request = self._radio_request
+        self.statusBar().showMessage(f"{title}: подбираю треки…")
+
+        def done(tracks: list[Track]) -> None:
+            if request != self._radio_request or self._closing:
+                return  # пока подбирали, включили другое радио
+            if not tracks:
+                self.statusBar().showMessage(f"{title}: похожих треков не нашлось.", 6000)
+                return
+            playing = keep is not None and keep == self.track and not self.engine.finished
+            if playing:
+                # Этот трек уже играет — не перезапускаем его, только меняем всё, что после.
+                self.queue.replace(tracks, 0)
+                self._refresh_queue()
+            else:
+                self.play_list(tracks, 0)
+            self._radio = True  # play_list сбросил — радио включаем после него
+            self._autoplay_seed = None
+            self.statusBar().showMessage(f"{title}: {len(tracks)} треков, дальше — без конца.", 6000)
+
+        def failed(error: str) -> None:
+            if request == self._radio_request and not self._closing:
+                self.statusBar().showMessage(f"{title}: не удалось подобрать ({error}).", 8000)
+        run_in_background(fetch, done, failed)
+
     # --- Автоплей ---------------------------------------------------------------
 
     def set_autoplay(self, on: bool) -> None:
@@ -2031,7 +2090,7 @@ class MainWindow(QMainWindow):
         """Подобрать похожие на текущий трек и дописать в конец очереди.
         True — подбор идёт (или уже шёл): ответ придёт в _on_related."""
         seed = self.track
-        if not self.autoplay_btn.isChecked() or seed is None or self.queue.repeat is not Repeat.OFF:
+        if not (self.autoplay_btn.isChecked() or self._radio) or seed is None or self.queue.repeat is not Repeat.OFF:
             return False  # с повтором очередь и так не кончается
         if play_when_ready:
             self._autoplay_play_when_ready = True
