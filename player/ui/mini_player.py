@@ -68,7 +68,7 @@ class MiniPlayer(QWidget):
         texts.addWidget(self.artist)
         texts.addLayout(controls)
 
-        self.expand_btn = self._button(icon("expand", 14, "#aaaaaa"), "Развернуть плеер (Ctrl+M)", self.expand, size=14)
+        self.expand_btn = self._button(icon("expand", 14, "#aaaaaa"), "Развернуть плеер (двойной клик по окошку)", self.expand, size=14)
         self.close_btn = self._button(icon("close", 14, "#aaaaaa"), "Закрыть мини-плеер", self._close, size=14)
         corner = QVBoxLayout()
         corner.setSpacing(2)

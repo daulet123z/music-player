@@ -1,15 +1,18 @@
 """Значок в трее (область уведомлений возле часов).
 
 Окно можно закрыть крестиком — плеер спрячется сюда и продолжит играть.
-Левый клик по значку — показать/спрятать окно, правый — меню управления.
+Клик по значку — мини-плеер (показать/спрятать), двойной клик — большое
+окно, правый клик — меню управления. Без мини-плеера клик, как раньше,
+показывает и прячет окно.
 Сам значок ничего не решает: все действия — функции главного окна.
 """
 from __future__ import annotations
 
 from typing import Callable
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QIcon
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 
 class TrayIcon(QSystemTrayIcon):
@@ -17,9 +20,17 @@ class TrayIcon(QSystemTrayIcon):
                  show_window: Callable[[], None], play_pause: Callable[[], None],
                  next_track: Callable[[], None], previous_track: Callable[[], None],
                  set_close_to_tray: Callable[[bool], None], quit_app: Callable[[], None],
-                 mini_player: Callable[[], None] | None = None) -> None:
+                 mini_player: Callable[[], None] | None = None,
+                 toggle_mini: Callable[[], None] | None = None) -> None:
         super().__init__(app_icon, parent)
         self._toggle_window = toggle_window
+        self._show_window = show_window
+        self._toggle_mini = toggle_mini
+        # Двойной клик Windows присылает как «клик» + «двойной клик». Чтобы
+        # двойной не мигнул мини-плеером, одиночный ждём: вдруг будет второй.
+        self._click_timer = QTimer(self, singleShot=True,
+                                   interval=QApplication.doubleClickInterval())
+        self._click_timer.timeout.connect(lambda: self._toggle_mini and self._toggle_mini())
         self.setToolTip("Music Player")
 
         menu = QMenu(parent)
@@ -44,8 +55,14 @@ class TrayIcon(QSystemTrayIcon):
         self.activated.connect(self._on_activated)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:  # обычный левый клик
-            self._toggle_window()
+        if self._toggle_mini is None:
+            if reason == QSystemTrayIcon.ActivationReason.Trigger:  # обычный левый клик
+                self._toggle_window()
+        elif reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self._click_timer.start()
+        elif reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self._click_timer.stop()
+            self._show_window()
 
     def set_track(self, title: str, artist: str) -> None:
         text = f"{title} — {artist}" if artist else title

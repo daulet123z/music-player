@@ -922,7 +922,7 @@ class MainWindow(QMainWindow):
             "Ctrl+O": self.open_file_dialog,
             "Ctrl+Q": self.toggle_queue_panel,
             "Ctrl+T": self.toggle_lyrics,
-            "Ctrl+M": self.show_mini_player,
+            "Ctrl+M": self.toggle_mini_player,  # если глобально Ctrl+M занят — хотя бы в окне
             "Alt+Left": lambda: self._lyrics_visible() and self.shift_lyrics(-LYRICS_SHIFT_STEP),
             "Alt+Right": lambda: self._lyrics_visible() and self.shift_lyrics(+LYRICS_SHIFT_STEP),
             "Ctrl+E": self.show_equalizer,
@@ -1122,6 +1122,7 @@ class MainWindow(QMainWindow):
             play_pause=self.toggle_pause, next_track=self.next_track, previous_track=self.previous_track,
             set_close_to_tray=lambda on: self.library.set_setting("close_to_tray", on),
             quit_app=self.quit_app, mini_player=self.show_mini_player,
+            toggle_mini=self.toggle_mini_player,
         )
         self.tray.close_to_tray_action.setChecked(self.library.get_setting("close_to_tray", True))
         self.tray.show()
@@ -1136,7 +1137,7 @@ class MainWindow(QMainWindow):
                 self.engine.toggle_pause()
         self.media_keys = GlobalMediaKeys({
             "play_pause": self.toggle_pause, "next": self.next_track,
-            "previous": self.previous_track, "stop": stop,
+            "previous": self.previous_track, "stop": stop, "mini": self.toggle_mini_player,
         })
         # Карточка «Сейчас играет» в Windows: название/исполнитель для окошка
         # громкости и виджетов рабочего стола, и их кнопки.
@@ -1164,7 +1165,7 @@ class MainWindow(QMainWindow):
         busy = self.media_keys.register(int(self.winId()))
         if busy:
             self.statusBar().showMessage(
-                f"Медиаклавиши ({', '.join(busy)}) заняты другой программой — работают только в окне плеера.", 10000)
+                f"Клавиши ({', '.join(busy)}) заняты другой программой — работают только в окне плеера.", 10000)
 
     def nativeEvent(self, event_type, message):
         # Сюда Qt отдаёт «сырые» сообщения Windows, которые сам не понимает.
@@ -1173,6 +1174,13 @@ class MainWindow(QMainWindow):
         return super().nativeEvent(event_type, message)
 
     # --- Мини-плеер -----------------------------------------------------------
+
+    def toggle_mini_player(self) -> None:
+        """Ctrl+M и клик по значку в трее: открыт мини-плеер — спрятать, нет — показать."""
+        if self.mini is not None and self.mini.isVisible():
+            self._hide_mini()
+        else:
+            self.show_mini_player()
 
     def show_mini_player(self) -> None:
         """Спрятать большое окно и показать маленькое поверх всех окон."""

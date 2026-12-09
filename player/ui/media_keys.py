@@ -1,4 +1,5 @@
-"""Глобальные медиаклавиши (пауза, следующий, предыдущий, стоп) — работают, даже когда окно свёрнуто.
+"""Глобальные клавиши — работают, даже когда окно свёрнуто или спрятано в трей:
+медиаклавиши (пауза, следующий, предыдущий, стоп) и Ctrl+M — мини-плеер.
 
 Как: функция Windows RegisterHotKey говорит системе «эту клавишу присылай
 мне». Тогда при нажатии Windows кладёт в очередь нашего окна сообщение
@@ -20,24 +21,29 @@ from ctypes import wintypes
 from typing import Callable
 
 WM_HOTKEY = 0x0312
+MOD_CONTROL = 0x0002
 MOD_NOREPEAT = 0x4000  # зажатая клавиша не шлёт повторы
 
-# Виртуальные коды медиаклавиш Windows.
-KEYS = {
-    0xB3: "play_pause",
-    0xB0: "next",
-    0xB1: "previous",
-    0xB2: "stop",
+# Действие -> (id горячей клавиши, модификаторы, виртуальный код клавиши).
+# id медиаклавиш — их же коды (так было с первой версии), у остальных — свои.
+HOTKEYS = {
+    "play_pause": (0xB3, 0, 0xB3),
+    "next": (0xB0, 0, 0xB0),
+    "previous": (0xB1, 0, 0xB1),
+    "stop": (0xB2, 0, 0xB2),
+    # Ctrl+M по коду клавиши, а не по букве: работает и в русской раскладке.
+    "mini": (0x1001, MOD_CONTROL, ord("M")),
 }
 # Словами, а не значками ⏯ ⏭: Windows рисует их цветными эмодзи.
-NAMES = {"play_pause": "пауза", "next": "следующий", "previous": "предыдущий", "stop": "стоп"}
+NAMES = {"play_pause": "пауза", "next": "следующий", "previous": "предыдущий", "stop": "стоп",
+         "mini": "Ctrl+M"}
 
 
 class GlobalMediaKeys:
     def __init__(self, actions: dict[str, Callable[[], None]]) -> None:
         self.actions = actions
         self._hwnd = 0
-        self._registered: list[int] = []  # id горячих клавиш = их виртуальные коды
+        self._registered: dict[int, str] = {}  # id горячей клавиши -> действие
 
     def register(self, hwnd: int) -> list[str]:
         """Зарегистрировать клавиши для окна hwnd. Вернуть те, что заняты другими."""
@@ -46,11 +52,11 @@ class GlobalMediaKeys:
         self._hwnd = hwnd
         user32 = ctypes.windll.user32
         busy = []
-        for vk, name in KEYS.items():
+        for name, (hotkey_id, mods, vk) in HOTKEYS.items():
             if name not in self.actions:
                 continue
-            if user32.RegisterHotKey(wintypes.HWND(hwnd), vk, MOD_NOREPEAT, vk):
-                self._registered.append(vk)
+            if user32.RegisterHotKey(wintypes.HWND(hwnd), hotkey_id, mods | MOD_NOREPEAT, vk):
+                self._registered[hotkey_id] = name
             else:
                 busy.append(NAMES[name])
         return busy
@@ -65,5 +71,5 @@ class GlobalMediaKeys:
         msg = wintypes.MSG.from_address(message)
         if msg.message != WM_HOTKEY or msg.wParam not in self._registered:
             return False
-        self.actions[KEYS[msg.wParam]]()
+        self.actions[self._registered[msg.wParam]]()
         return True

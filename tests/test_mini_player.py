@@ -35,3 +35,37 @@ def test_state_and_signals():
     mini.close_btn.click()
     assert got == ["play_pause", "next_track", "previous_track", "expand", "closed"]
     assert not mini.isVisible()                  # крестик прячет окошко
+
+
+def test_tray_click_toggles_mini_double_click_opens_window():
+    import time
+    from PySide6.QtWidgets import QSystemTrayIcon, QWidget
+    from player.ui.tray import TrayIcon
+    calls = []
+    noop = lambda: None
+    owner = QWidget()  # держим ссылку: иначе Python удалит окно, а с ним и значок
+    tray = TrayIcon(icon("play"), owner, toggle_window=lambda: calls.append("window"),
+                    show_window=lambda: calls.append("show"), play_pause=noop, next_track=noop,
+                    previous_track=noop, set_close_to_tray=lambda on: None, quit_app=noop,
+                    mini_player=noop, toggle_mini=lambda: calls.append("mini"))
+    reason = QSystemTrayIcon.ActivationReason
+
+    def wait():
+        end = time.time() + 1.5
+        while time.time() < end:
+            app.processEvents()
+
+    tray.activated.emit(reason.Trigger)
+    assert calls == []                       # ждём: вдруг это начало двойного клика
+    wait()
+    assert calls == ["mini"]
+    tray.activated.emit(reason.Trigger)
+    tray.activated.emit(reason.DoubleClick)
+    wait()
+    assert calls == ["mini", "show"]         # двойной — только большое окно, без мини
+
+
+def test_hotkeys_have_unique_ids():
+    from player.ui.media_keys import HOTKEYS, NAMES
+    ids = [hotkey_id for hotkey_id, _mods, _vk in HOTKEYS.values()]
+    assert len(ids) == len(set(ids)) and set(HOTKEYS) == set(NAMES)
