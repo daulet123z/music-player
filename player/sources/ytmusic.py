@@ -179,7 +179,7 @@ def parse_login_text(text: str) -> dict[str, str]:
         parsed = {"cookie": text.strip("'\"").removeprefix("cookie:").removeprefix("Cookie:").strip()}
     if "cookie" not in parsed:
         raise LoginError("В скопированном нет cookie. Похоже, Chrome показал «предварительные "
-                         "заголовки» — обнови страницу (F5) при открытой панели и возьми новый запрос browse")
+                         "заголовки» — нажми на сайте «Библиотека» при открытой панели и возьми новый запрос browse")
 
     headers = dict(initialize_headers())
     headers = {k.lower(): v for k, v in headers.items()}

@@ -75,7 +75,7 @@ def test_parse_other_copy_formats(text):
 
 
 def test_parse_provisional_headers_without_cookie():
-    with pytest.raises(LoginError, match="F5"):
+    with pytest.raises(LoginError, match="Библиотека"):
         parse_login_text("Authorization\nSAPISIDHASH 1_a\nX-Goog-Authuser\n1")
 
 
