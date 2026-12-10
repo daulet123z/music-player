@@ -37,6 +37,11 @@ dependencies {
     // Обложки по сети: Coil (загрузка, кэш в памяти и на диске)
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
+    // Воспроизведение: ExoPlayer (+ HLS для SoundCloud) и сессия — шторка,
+    // экран блокировки, наушники, часы
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    implementation("androidx.media3:media3-session:1.11.1")
 }
 
 // --- Python (Chaquopy) ------------------------------------------------------

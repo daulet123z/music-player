@@ -17,6 +17,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,13 @@ fun App() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     val search = remember { SearchState() }
+    // Позиция песни для ползунков: плеер о ней не сообщает, спрашиваем сами, пока играет.
+    LaunchedEffect(NowPlaying.playing) {
+        while (NowPlaying.playing) {
+            NowPlaying.tick()
+            kotlinx.coroutines.delay(500)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Palette.Bg)) {
         Column(Modifier.fillMaxSize()) {

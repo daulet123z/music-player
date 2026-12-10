@@ -2,7 +2,12 @@ package io.github.daulet123z.musicplayer.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +24,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,20 +42,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.Player
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Track
 import kotlinx.coroutines.launch
 
+/** Кнопка «играть/пауза»; пока грузится — крутилка вместо значка. */
+@Composable
+private fun PlayIcon(size: androidx.compose.ui.unit.Dp, tint: androidx.compose.ui.graphics.Color) {
+    if (NowPlaying.buffering) CircularProgressIndicator(color = tint, strokeWidth = 2.dp, modifier = Modifier.size(size * 0.8f))
+    else Icon(if (NowPlaying.playing) AppIcons.Pause else AppIcons.Play, if (NowPlaying.playing) "Пауза" else "Играть",
+              tint = tint, modifier = Modifier.size(size))
+}
+
 /** Мини-плеер над навигацией. Нажатие или свайп вверх — полноэкранный плеер. */
 @Composable
 fun MiniPlayer(track: Track, onOpen: () -> Unit) {
-    val duration = track.duration ?: 0.0
+    val duration = NowPlaying.duration
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(Palette.Surface)
+            .clip(RoundedCornerShape(10.dp)).background(Palette.Surface)
             .clickable(onClick = onOpen)
             .pointerInput(Unit) { detectVerticalDragGestures { _, drag -> if (drag < -20) onOpen() } },
     ) {
@@ -60,11 +74,11 @@ fun MiniPlayer(track: Track, onOpen: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(track.title, color = Palette.Text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track.artist, color = Palette.Text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val error = NowPlaying.error
+                Text(error.ifEmpty { track.artist }, color = if (error.isEmpty()) Palette.Text2 else Palette.Like,
+                     fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            IconButton(onClick = { NowPlaying.playing = !NowPlaying.playing }) {
-                Icon(if (NowPlaying.playing) AppIcons.Pause else AppIcons.Play, "Пауза", tint = Palette.Text)
-            }
+            IconButton(onClick = NowPlaying::toggle) { PlayIcon(24.dp, Palette.Text) }
             IconButton(onClick = NowPlaying::next) { Icon(AppIcons.Next, "Следующий", tint = Palette.Text) }
         }
         // тонкая полоска прогресса по нижнему краю
@@ -76,7 +90,6 @@ fun MiniPlayer(track: Track, onOpen: () -> Unit) {
 }
 
 /** Полноэкранный плеер. Закрыть: стрелка вниз, свайп вниз или «Назад». */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FullPlayer(onClose: () -> Unit) {
     val track = NowPlaying.track ?: return onClose()
@@ -84,7 +97,10 @@ fun FullPlayer(onClose: () -> Unit) {
     var liked by remember(track) { mutableStateOf(false) }
     LaunchedEffect(track) { liked = Core.isLiked(track) }
     var dragged by remember { mutableFloatStateOf(0f) }
-    val duration = track.duration ?: 0.0
+    // Пока палец на ползунке — показываем его положение, а перематываем, когда отпустил.
+    var seeking by remember { mutableStateOf<Float?>(null) }
+    val duration = NowPlaying.duration
+    val shown = seeking?.toDouble() ?: NowPlaying.position
 
     Column(
         Modifier.fillMaxSize().background(Palette.Bg)
@@ -100,6 +116,7 @@ fun FullPlayer(onClose: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(AppIcons.Collapse, "Свернуть", tint = Palette.Text, modifier = Modifier.size(32.dp)) }
             Text("Сейчас играет", color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            Text("${NowPlaying.index + 1} из ${NowPlaying.queue.size}", color = Palette.Text3, fontSize = 13.sp)
         }
         Spacer(Modifier.weight(1f))
         Cover(track.thumbnail, 0.dp, corner = 8.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
@@ -120,34 +137,74 @@ fun FullPlayer(onClose: () -> Unit) {
             }
         }
         Spacer(Modifier.height(12.dp))
-        Slider(
-            value = NowPlaying.position.toFloat(),
-            onValueChange = { NowPlaying.position = it.toDouble() },
-            valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
-            colors = SliderDefaults.colors(thumbColor = Palette.Text, activeTrackColor = Palette.Accent,
-                                           inactiveTrackColor = Palette.Track),
+        SeekBar(
+            fraction = if (duration > 0) (shown / duration).toFloat() else 0f,
+            enabled = duration > 0,
+            onSeeking = { seeking = (it * duration).toFloat() },
+            onSeekDone = { NowPlaying.seek(it * duration); seeking = null },
         )
         Row {
-            Text(formatTime(NowPlaying.position), color = Palette.Text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            Text(formatTime(shown), color = Palette.Text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
             Text(if (duration > 0) formatTime(duration) else "", color = Palette.Text2, fontSize = 12.sp)
         }
         Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = NowPlaying::toggleShuffle) {
+                Icon(AppIcons.Shuffle, "Перемешать", tint = if (NowPlaying.shuffle) Palette.Text else Palette.Text3)
+            }
             IconButton(onClick = NowPlaying::previous, modifier = Modifier.size(56.dp)) {
                 Icon(AppIcons.Previous, "Предыдущий", tint = Palette.Text, modifier = Modifier.size(36.dp))
             }
-            Box(Modifier.size(72.dp).clip(CircleShape).background(Palette.Text)
-                    .clickable { NowPlaying.playing = !NowPlaying.playing },
+            Box(Modifier.size(72.dp).clip(CircleShape).background(Palette.Text).clickable(onClick = NowPlaying::toggle),
                 contentAlignment = Alignment.Center) {
-                Icon(if (NowPlaying.playing) AppIcons.Pause else AppIcons.Play, "Играть", tint = Palette.Bg, modifier = Modifier.size(40.dp))
+                PlayIcon(40.dp, Palette.Bg)
             }
             IconButton(onClick = NowPlaying::next, modifier = Modifier.size(56.dp)) {
                 Icon(AppIcons.Next, "Следующий", tint = Palette.Text, modifier = Modifier.size(36.dp))
             }
+            IconButton(onClick = NowPlaying::cycleRepeat) {
+                Icon(if (NowPlaying.repeat == Player.REPEAT_MODE_ONE) AppIcons.RepeatOne else AppIcons.Repeat, "Повтор",
+                     tint = if (NowPlaying.repeat == Player.REPEAT_MODE_OFF) Palette.Text3 else Palette.Text)
+            }
         }
         Spacer(Modifier.height(12.dp))
-        Text("Звук появится на следующем этапе", color = Palette.Text3, fontSize = 12.sp,
-             modifier = Modifier.align(Alignment.CenterHorizontally))
+        if (NowPlaying.error.isNotEmpty()) {
+            Text(NowPlaying.error, color = Palette.Like, fontSize = 13.sp, textAlign = TextAlign.Center,
+                 modifier = Modifier.fillMaxWidth())
+        }
         Spacer(Modifier.weight(0.5f))
+    }
+}
+
+/**
+ * Полоса перемотки — тонкая, как на ПК: красная пройденная часть и белая
+ * точка. Тянуть пальцем или нажать в нужное место; перемотка — когда отпустил.
+ */
+@Composable
+private fun SeekBar(fraction: Float, enabled: Boolean, onSeeking: (Float) -> Unit, onSeekDone: (Float) -> Unit) {
+    var width by remember { mutableFloatStateOf(1f) }
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val f = (drag ?: fraction).coerceIn(0f, 1f)
+    fun at(x: Float) = (x / width).coerceIn(0f, 1f)
+    Box(
+        Modifier.fillMaxWidth().height(32.dp)
+            .onSizeChanged { width = it.width.toFloat().coerceAtLeast(1f) }
+            .then(if (!enabled) Modifier else Modifier
+                .pointerInput(Unit) { detectTapGestures { onSeekDone(at(it.x)) } }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { drag = at(it.x); onSeeking(drag!!) },
+                        onHorizontalDrag = { change, _ -> drag = at(change.position.x); onSeeking(drag!!) },
+                        onDragEnd = { drag?.let(onSeekDone); drag = null },
+                        onDragCancel = { drag = null },
+                    )
+                }),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.Track))
+        Box(Modifier.fillMaxWidth(f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Palette.Accent))
+        val thumb = if (drag != null) 18.dp else 12.dp
+        Box(Modifier.offset { IntOffset(((width * f) - (thumb.toPx() / 2)).toInt(), 0) }
+                .size(thumb).clip(CircleShape).background(Palette.Text))
     }
 }

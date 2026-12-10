@@ -1,6 +1,10 @@
 package io.github.daulet123z.musicplayer
 
+import android.annotation.SuppressLint
+import android.content.Intent
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,10 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.ui.App
 import io.github.daulet123z.musicplayer.ui.AppIcons
 import io.github.daulet123z.musicplayer.ui.MusicTheme
+import io.github.daulet123z.musicplayer.ui.NowPlaying
 import io.github.daulet123z.musicplayer.ui.Palette
 
 class MainActivity : ComponentActivity() {
@@ -39,12 +45,43 @@ class MainActivity : ComponentActivity() {
                     try { Core.start(this@MainActivity); ready = true }
                     catch (err: Exception) { error = err.message ?: "Не удалось запустить" }
                 }
+                // Первая песня заиграла — один раз просим One UI не глушить приложение.
+                LaunchedEffect(NowPlaying.playing) { if (NowPlaying.playing) askBatteryOnce() }
                 if (ready) App()
                 else Box(Modifier.fillMaxSize().background(Palette.Bg), contentAlignment = Alignment.Center) {
                     if (error.isEmpty()) Icon(AppIcons.Music, null, tint = Palette.Accent, modifier = Modifier.size(64.dp))
                     else Text(error, color = Palette.Text, modifier = Modifier.padding(32.dp))
                 }
             }
+        }
+    }
+
+    // Пока экран открыт — связь с сервисом; закрыли — связь рвём, музыка играет дальше.
+    override fun onStart() {
+        super.onStart()
+        NowPlaying.connect(this)
+    }
+
+    override fun onStop() {
+        NowPlaying.disconnect()
+        super.onStop()
+    }
+
+    /**
+     * Samsung One UI «усыпляет» приложения в фоне — музыка может оборваться
+     * через полчаса с выключенным экраном. Системное окно спрашивает
+     * пользователя, можно ли приложению работать без ограничений; решает он.
+     * Спрашиваем один раз: отказал — больше не пристаём.
+     */
+    @SuppressLint("BatteryLife")
+    private fun askBatteryOnce() {
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        if (prefs.getBoolean("battery_asked", false)) return
+        prefs.edit().putBoolean("battery_asked", true).apply()
+        val power = getSystemService(PowerManager::class.java)
+        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        runCatching {
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:$packageName".toUri()))
         }
     }
 }

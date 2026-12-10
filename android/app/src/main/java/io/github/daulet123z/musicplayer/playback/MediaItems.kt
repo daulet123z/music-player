@@ -1,0 +1,48 @@
+package io.github.daulet123z.musicplayer.playback
+
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import io.github.daulet123z.musicplayer.core.Track
+import org.json.JSONObject
+
+/**
+ * Трек <-> элемент очереди ExoPlayer.
+ *
+ * В очереди нет настоящей ссылки на звук: она протухает через несколько
+ * часов. Вместо неё — адрес musicplayer://track?t=<трек в JSON>, а настоящую
+ * ссылку StreamResolver берёт у ядра в момент, когда плеер открывает трек.
+ * mediaId — тоже трек в JSON: по нему экран узнаёт, что играет.
+ */
+object MediaItems {
+    const val SCHEME = "musicplayer"
+
+    fun build(track: Track): MediaItem {
+        val json = track.toJson().toString()
+        return MediaItem.Builder()
+            .setMediaId(json)
+            .setUri(Uri.Builder().scheme(SCHEME).authority("track").appendQueryParameter("t", json).build())
+            // SoundCloud отдаёт HLS (плейлист из кусочков) — по адресу этого не видно, говорим заранее.
+            .setMimeType(if (track.source == "soundcloud") MimeTypes.APPLICATION_M3U8 else null)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setAlbumTitle(track.album.ifEmpty { null })
+                    .setArtworkUri(track.thumbnail.takeIf { it.isNotEmpty() }?.let(Uri::parse))
+                    .setDurationMs(track.duration?.let { (it * 1000).toLong() })
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .build()
+            )
+            .build()
+    }
+
+    /** Элемент от экрана (у него только mediaId) -> полный элемент. */
+    fun complete(item: MediaItem): MediaItem = build(track(item))
+
+    fun track(item: MediaItem): Track = Track.from(JSONObject(item.mediaId))
+
+    fun track(uri: Uri): Track = Track.from(JSONObject(uri.getQueryParameter("t")!!))
+}

@@ -5,6 +5,8 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,11 +21,19 @@ import org.json.JSONObject
 object Core {
     private lateinit var py: PyObject
 
-    /** Запустить Python, открыть базу и хранилище, восстановить входы. */
-    suspend fun start(context: Context): List<Account> = call {
-        if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
-        py = Python.getInstance().getModule("core")
-        accounts(py.callAttr("start", context.filesDir.absolutePath, KeystoreCipher()).toString())
+    private val startLock = Mutex()
+
+    /**
+     * Запустить Python, открыть базу и хранилище, восстановить входы.
+     * Зовут и экран, и сервис воспроизведения (его система может поднять
+     * сама, без экрана) — второй вызов просто ждёт первый.
+     */
+    suspend fun start(context: Context): List<Account> = startLock.withLock {
+        call {
+            if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
+            py = Python.getInstance().getModule("core")
+            accounts(py.callAttr("start", context.filesDir.absolutePath, KeystoreCipher()).toString())
+        }
     }
 
     // --- Поиск и просмотр ----------------------------------------------------

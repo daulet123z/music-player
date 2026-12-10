@@ -1,0 +1,154 @@
+package io.github.daulet123z.musicplayer.playback
+
+import android.app.PendingIntent
+import android.content.Intent
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import io.github.daulet123z.musicplayer.MainActivity
+import io.github.daulet123z.musicplayer.core.Core
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Сервис воспроизведения: играет, пока экран выключен или приложение свёрнуто.
+ *
+ * MediaSession — то, через что музыкой управляет вся система: уведомление
+ * в шторке с обложкой, экран блокировки, кнопки Bluetooth-наушников, часы.
+ * Уведомление Media3 рисует само.
+ *
+ * Звонок и другие приложения со звуком ставят на паузу (аудиофокус),
+ * выдернули наушники — пауза (becoming noisy).
+ */
+@UnstableApi
+class PlaybackService : MediaSessionService() {
+    private var session: MediaSession? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    override fun onCreate() {
+        super.onCreate()
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        val dataSource = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http), StreamResolver(this))
+        val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setAudioAttributes(
+                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
+                /* handleAudioFocus = */ true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        player.addListener(Recovery(player))
+        val openApp = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaSession.Builder(this, player)
+            .setCallback(Callback)
+            .setSessionActivity(openApp)  // нажатие на уведомление открывает приложение
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    /** Смахнули приложение из списка недавних: если музыка не играет — сервис больше не нужен. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = session?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        session?.run {
+            player.release()
+            release()
+        }
+        session = null
+        super.onDestroy()
+    }
+
+    /** Экран присылает треки только с mediaId — здесь достраиваем полные элементы. */
+    private object Callback : MediaSession.Callback {
+        override fun onAddMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> =
+            Futures.immediateFuture(mediaItems.map(MediaItems::complete).toMutableList())
+    }
+
+    /**
+     * Что делать при ошибке:
+     *  - ссылка протухла (403/404/410) — забыть её и открыть трек заново (один раз);
+     *  - SoundCloud прислал не HLS, а обычный файл — переоткрыть как файл;
+     *  - нет сети — остановиться (иначе пролистали бы всю очередь);
+     *  - остальное (трек недоступен) — перейти к следующему, но не больше трёх подряд.
+     */
+    private inner class Recovery(private val player: ExoPlayer) : Player.Listener {
+        private val retried = mutableSetOf<String>()
+        private var skipped = 0  // сколько треков подряд пропустили из-за ошибок
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) { retried.clear(); skipped = 0 }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val item = player.currentMediaItem ?: return
+            val index = player.currentMediaItemIndex
+            val position = player.currentPosition
+            val http = generateSequence(error.cause) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+            when {
+                http != null && http.responseCode in setOf(403, 404, 410) && retried.add(item.mediaId) -> scope.launch {
+                    withContext(Dispatchers.IO) { Core.forget(MediaItems.track(item)) }
+                    player.seekTo(index, position)
+                    player.prepare()
+                }
+                error.errorCode in PARSE_ERRORS && item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8 -> {
+                    player.replaceMediaItem(index, item.buildUpon().setMimeType(null).build())
+                    player.seekTo(index, position)
+                    player.prepare()
+                }
+                error.errorCode in NETWORK_ERRORS -> Unit  // экран покажет ошибку; «играть» — попробует снова
+                // Три подряд не открылись — дело, скорее всего, не в треках (нет сети в ядре и т.п.).
+                player.hasNextMediaItem() && skipped++ < 3 -> {
+                    player.seekToNextMediaItem()
+                    player.prepare()
+                    player.play()
+                }
+            }
+        }
+    }
+
+    private companion object {
+        val PARSE_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+        )
+        val NETWORK_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+    }
+}
