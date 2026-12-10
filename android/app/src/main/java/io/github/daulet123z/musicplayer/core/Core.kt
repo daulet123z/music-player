@@ -138,6 +138,9 @@ object Core {
 
     suspend fun login(source: String, text: String): List<Account> = call { accounts(py.callAttr("login", source, text).toString()) }
 
+    /** Вход из QR-кода, который показал плеер на ПК. */
+    suspend fun importLogin(payload: String): List<Account> = call { accounts(py.callAttr("import_login", payload).toString()) }
+
     suspend fun logout(source: String): List<Account> = call { accounts(py.callAttr("logout", source).toString()) }
 
     suspend fun sync(source: String): SyncResult? = call {

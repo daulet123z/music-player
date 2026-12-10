@@ -58,12 +58,13 @@ from ..queue import PlayQueue, Repeat
 from ..sources import (ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
                        split_artist_names)
 from ..sources.local import AUDIO_EXTENSIONS
+from ..login_transfer import ytmusic_login_text
 from ..vault import Vault
 from . import theme
 from .bridge import EngineBridge
 from .browse import SMALL_COVER, ItemGrid
 from .collection import COVER, CollectionHeader, fmt_size
-from .connections import ConnectionsPage, LoginDialog, Platform
+from .connections import ConnectionsPage, LoginDialog, PhoneQrDialog, Platform
 from .downloads import DownloadManager
 from .labels import ElidedLabel
 from .mini_player import MiniPlayer
@@ -482,6 +483,7 @@ class MainWindow(QMainWindow):
         page.connect_requested.connect(self.connect_account)
         page.sync_requested.connect(self.sync_account)
         page.disconnect_requested.connect(self.disconnect_account)
+        page.phone_requested.connect(self.show_phone_qr)
         return page
 
     def _build_playlist_page(self) -> QWidget:
@@ -1804,6 +1806,17 @@ class MainWindow(QMainWindow):
         self._update_connection_card(name)
         self.statusBar().showMessage(f"{source.title}: вход выполнен ({source.account})", 5000)
         self.sync_account(name)
+
+    def show_phone_qr(self, name: str) -> None:
+        """QR со входом для приложения на телефоне (player/login_transfer.py)."""
+        source = self.sources[name]
+        text = None  # SoundCloud: телефону нужен свой вход — окно попросит токены
+        if name == "ytmusic":
+            secret = self.vault.load(name)
+            if not secret:
+                return
+            text = ytmusic_login_text(secret)
+        PhoneQrDialog(source, text, self).exec()
 
     def disconnect_account(self, name: str) -> None:
         source = self.sources[name]

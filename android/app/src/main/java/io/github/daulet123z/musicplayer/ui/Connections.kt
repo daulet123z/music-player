@@ -1,0 +1,189 @@
+package io.github.daulet123z.musicplayer.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.google.mlkit.common.MlKitException
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import io.github.daulet123z.musicplayer.core.Account
+import io.github.daulet123z.musicplayer.core.Core
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Подключения площадок.
+ *  - SoundCloud: вход на сайте прямо в приложении (свой вход у телефона —
+ *    токен обновления одноразовый, делить его с ПК нельзя); запасной путь —
+ *    QR с ПК из отдельного окна инкогнито.
+ *  - YouTube Music: Google не пускает вход во встроенных окнах приложений,
+ *    поэтому вход передаётся с ПК: ПК → Подключения → «QR для телефона».
+ * После входа плейлисты аккаунта загружаются сразу.
+ */
+@Composable
+fun ConnectionsScreen() {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
+    var message by remember { mutableStateOf("") }
+    var syncing by remember { mutableStateOf(setOf<String>()) }
+    var soundCloudLogin by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf<Account?>(null) }
+    LaunchedEffect(Unit) { accounts = Core.accounts() }
+
+    fun sync(account: Account) {
+        if (account.source in syncing) return
+        syncing = syncing + account.source
+        scope.launch {
+            message = try {
+                val r = Core.sync(account.source)
+                if (r == null) "" else buildString {
+                    append("${account.title}: плейлистов — ${r.playlists}")
+                    if (r.created > 0) append(", новых ${r.created}")
+                    if (r.failed > 0) append(", не загрузилось ${r.failed}")
+                }
+            } catch (err: Exception) {
+                "${account.title}: ${err.message}"
+            }
+            syncing = syncing - account.source
+            accounts = Core.accounts()
+        }
+    }
+
+    /** После входа: что стало подключено и ещё ни разу не синхронизировалось — синхронизировать. */
+    fun connected(now: List<Account>) {
+        accounts = now
+        now.filter { it.connected && it.lastSync == null }.forEach {
+            message = "${it.title}: подключено (${it.account}), загружаю плейлисты…"
+            sync(it)
+        }
+    }
+
+    fun scanQr() {
+        val scanner = GmsBarcodeScanning.getClient(
+            context, GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
+        scope.launch {
+            try {
+                val code = scanner.startScan().await()
+                message = "Проверяю вход…"
+                connected(Core.importLogin(code.rawValue ?: error("QR не прочитался")))
+            } catch (err: MlKitException) {
+                message = if (err.errorCode == MlKitException.CANCELLED) "" else "Сканер: ${err.message}"
+            } catch (err: Exception) {
+                message = err.message ?: "Не получилось войти"
+            }
+        }
+    }
+
+    if (soundCloudLogin) {
+        SoundCloudLogin(
+            onDone = { soundCloudLogin = false; connected(it) },
+            onCancel = { soundCloudLogin = false },
+        )
+        return
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        ScreenTitle("Подключения")
+        Text("Подключи аккаунты — их плейлисты появятся в библиотеке сами.",
+             color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
+        if (message.isNotEmpty()) {
+            Text(message, color = Palette.Text, fontSize = 14.sp, modifier = Modifier.padding(16.dp, 10.dp, 16.dp, 0.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        accounts.forEach { account ->
+            Card {
+                Text(account.title, color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                if (account.connected) {
+                    Text("Подключено: ${account.account}", color = Palette.Ok, fontSize = 14.sp)
+                    account.lastSync?.let { Text("Обновлено: ${formatDate(it)}", color = Palette.Text2, fontSize = 12.sp) }
+                    if (account.warning.isNotEmpty()) Text(account.warning, color = Palette.Like, fontSize = 12.sp)
+                } else {
+                    Text("Не подключено", color = Palette.Text2, fontSize = 14.sp)
+                    Text(HINTS[account.source] ?: "", color = Palette.Text3, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (account.connected) {
+                        val busy = account.source in syncing
+                        PillButton(if (busy) "Синхронизирую…" else "Синхронизировать", AppIcons.Playlist) { sync(account) }
+                        PillButton("Отключить", AppIcons.Clear, primary = false) { confirmLogout = account }
+                    } else {
+                        if (account.source == "soundcloud") {
+                            PillButton("Войти", AppIcons.Link) { soundCloudLogin = true }
+                            PillButton("QR с ПК", AppIcons.Search, primary = false) { scanQr() }
+                        } else {
+                            PillButton("Сканировать QR с ПК", AppIcons.Search) { scanQr() }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
+    confirmLogout?.let { account ->
+        AlertDialog(
+            onDismissRequest = { confirmLogout = null },
+            title = { Text("Отключить ${account.title}?") },
+            text = { Text("Вход (${account.account}) удалится с телефона, плейлисты аккаунта уберутся из библиотеки. " +
+                          "На ПК и на сайте ничего не изменится.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLogout = null
+                    scope.launch { accounts = Core.logout(account.source); message = "${account.title}: отключено" }
+                }) { Text("Отключить", color = Palette.Like) }
+            },
+            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Отмена", color = Palette.Text) } },
+            containerColor = Palette.Surface,
+        )
+    }
+}
+
+private val HINTS = mapOf(
+    "ytmusic" to "На ПК: Music Player → Подключения → YouTube Music → «QR для телефона». Затем нажми кнопку ниже.",
+    "soundcloud" to "«Войти» — вход на сайте SoundCloud. Если входишь через Google и он не пускает — «QR с ПК».",
+)
+
+@Composable
+private fun Card(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp)).background(Palette.Card)
+            .border(1.dp, Palette.Border, RoundedCornerShape(12.dp)).padding(16.dp),
+    ) { content() }
+}
+
+private fun formatDate(seconds: Double): String =
+    SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date((seconds * 1000).toLong()))

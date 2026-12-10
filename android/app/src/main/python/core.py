@@ -273,6 +273,13 @@ def login(source: str, text: str) -> str:
     return _accounts_json()
 
 
+def import_login(payload: str) -> str:
+    """Вход из QR с ПК (player/login_transfer.py): обычный login с проверкой."""
+    from player.login_transfer import parse_payload
+    source, text = parse_payload(payload)
+    return login(source, text)
+
+
 def logout(source: str) -> str:
     src = _source(source)
     src.logout()

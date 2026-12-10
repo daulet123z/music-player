@@ -174,3 +174,12 @@ def test_related_and_radio(core):
     song = json.dumps(core._track_dict(SONG))
     assert [t["id"] for t in json.loads(core.related(song))] == ["r1"]
     assert [t["id"] for t in json.loads(core.radio(song))] == ["v1", "r1"]  # радио по умолчанию: сам трек + похожие
+
+
+def test_import_login_from_qr(core, tmp_path):
+    from player.login_transfer import make_payload
+    accounts = json.loads(core.import_login(make_payload("fake", "токен с ПК")))
+    assert accounts[0]["account"] == "Даулет"
+    assert (tmp_path / "accounts" / "fake.bin").exists()
+    with pytest.raises(ValueError, match="не QR входа"):
+        core.import_login("https://example.com")

@@ -225,36 +225,3 @@ fun DownloadsScreen() {
                    "Скоро: скачивай песни и слушай без интернета")
     }
 }
-
-// --- Подключения -------------------------------------------------------------
-
-@Composable
-fun ConnectionsScreen() {
-    var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
-    LaunchedEffect(Unit) { accounts = Core.accounts() }
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle("Подключения")
-        Text("Подключи аккаунты — плейлисты и лайки появятся в библиотеке сами.",
-             color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
-        Spacer(Modifier.height(12.dp))
-        accounts.forEach { ConnectionCard(it) }
-    }
-}
-
-@Composable
-private fun ConnectionCard(account: Account) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp)).background(Palette.Card)
-            .border(1.dp, Palette.Border, RoundedCornerShape(12.dp)).padding(16.dp),
-    ) {
-        Text(account.title, color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        if (account.connected) {
-            Text("Подключено: ${account.account}", color = Palette.Ok, fontSize = 14.sp)
-        } else {
-            Text("Не подключено", color = Palette.Text2, fontSize = 14.sp)
-            Text("Вход с телефона появится в одном из следующих обновлений.", color = Palette.Text3, fontSize = 12.sp)
-        }
-    }
-}

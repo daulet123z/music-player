@@ -11,9 +11,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
+
+from ..login_transfer import make_payload
 
 from ..sources import Source
 from .tasks import run_in_background
@@ -40,7 +43,9 @@ class ConnectionCard(QFrame):
         self.connect_btn = QPushButton("Подключить", objectName="PrimaryButton")
         self.sync_btn = QPushButton("⟳  Синхронизировать", objectName="PillButton")
         self.disconnect_btn = QPushButton("Отключить", objectName="PillButton")
-        for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn):
+        self.phone_btn = QPushButton("QR для телефона", objectName="PillButton")
+        self.phone_btn.setToolTip("Передать вход в приложение Music Player на телефоне")
+        for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn, self.phone_btn):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         text = QVBoxLayout()
@@ -49,6 +54,7 @@ class ConnectionCard(QFrame):
         text.addWidget(about)
         text.addWidget(self.status)
         buttons = QHBoxLayout()
+        buttons.addWidget(self.phone_btn)
         buttons.addStretch(1)
         for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn):
             buttons.addWidget(btn)
@@ -59,7 +65,7 @@ class ConnectionCard(QFrame):
 
         if not platform.available:
             self.status.setText("Скоро")
-            for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn):
+            for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn, self.phone_btn):
                 btn.hide()
         else:
             self.set_state("", "", busy=False)
@@ -74,6 +80,9 @@ class ConnectionCard(QFrame):
         self.connect_btn.setVisible(not connected)
         self.sync_btn.setVisible(connected)
         self.disconnect_btn.setVisible(connected)
+        # YouTube Music передаёт свой сохранённый вход — только когда подключён.
+        # SoundCloud — всегда: телефону нужен отдельный вход (токен одноразовый).
+        self.phone_btn.setVisible(connected or self.platform.name == "soundcloud")
         self.sync_btn.setEnabled(not busy)
         self.sync_btn.setText("Синхронизирую…" if busy else "⟳  Синхронизировать")
 
@@ -82,6 +91,7 @@ class ConnectionsPage(QWidget):
     connect_requested = Signal(str)
     sync_requested = Signal(str)
     disconnect_requested = Signal(str)
+    phone_requested = Signal(str)
 
     def __init__(self, platforms: list[Platform]) -> None:
         super().__init__()
@@ -100,6 +110,7 @@ class ConnectionsPage(QWidget):
             card.connect_btn.clicked.connect(lambda _=False, n=name: self.connect_requested.emit(n))
             card.sync_btn.clicked.connect(lambda _=False, n=name: self.sync_requested.emit(n))
             card.disconnect_btn.clicked.connect(lambda _=False, n=name: self.disconnect_requested.emit(n))
+            card.phone_btn.clicked.connect(lambda _=False, n=name: self.phone_requested.emit(n))
             layout.addWidget(card)
         layout.addStretch(1)
 
@@ -213,3 +224,101 @@ class LoginDialog(QDialog):
         # источник войдёт, а данные не сохранятся.
         if not self._busy:
             super().reject()
+
+
+def qr_image(payload: str, size: int) -> QImage:
+    """QR-код как картинка: чёрные клетки на белом, с белой рамкой (иначе камера не найдёт)."""
+    import segno  # только здесь: больше нигде не нужен
+    qr = segno.make(payload, error="l", micro=False)
+    matrix = list(qr.matrix_iter(scale=1, border=4))
+    cells = len(matrix)
+    image = QImage(size, size, QImage.Format.Format_RGB32)
+    image.fill(QColor("white"))
+    painter = QPainter(image)
+    step = size / cells
+    for y, row in enumerate(matrix):
+        for x, dark in enumerate(row):
+            if dark:
+                painter.fillRect(QRectF(x * step, y * step, step + 0.5, step + 0.5), QColor("black"))
+    painter.end()
+    return image
+
+
+PHONE_SC_HELP = """<p>Обычно SoundCloud проще подключить прямо на телефоне: <b>Подключения → SoundCloud →
+Войти</b>. Этот способ — запасной, если вход на телефоне не получается (например, ты входишь
+в SoundCloud через Google).</p>
+<ol style="margin-left:-20px">
+<li>Открой <b>новое</b> окно инкогнито (Ctrl+Shift+N), войди на <b>soundcloud.com</b>.</li>
+<li>F12 → Application → Cookies → https://soundcloud.com: скопируй сюда <b>oauth_token</b>
+    и с новой строки <b>oauth_refresh_token</b>.</li>
+<li>Нажми «Показать QR», отсканируй телефоном, потом <b>закрой окно инкогнито</b> («Выйти» не нажимай).</li>
+</ol>
+<p style="color:#9a9a9a">Новое окно инкогнито — это отдельный вход только для телефона: плеер на ПК
+при этом не разлогинится.</p>"""
+
+
+class PhoneQrDialog(QDialog):
+    """QR со входом для телефона. text=None — сначала спросить текст входа (SoundCloud)."""
+
+    SECONDS = 90
+
+    def __init__(self, source: Source, text: str | None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.source = source
+        self.setWindowTitle(f"{source.title}: вход на телефоне")
+        self.setMinimumWidth(620)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+        self.info = QLabel(wordWrap=True)
+        self.info.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(self.info)
+        self.edit = QPlainTextEdit()
+        self.edit.setPlaceholderText("eyJ…  (oauth_token)\nAbCd…  (oauth_refresh_token)")
+        self.edit.setFixedHeight(90)
+        layout.addWidget(self.edit)
+        self.qr = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.qr)
+        self.timer_label = QLabel(objectName="ConnectionAbout", alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.timer_label)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.show_btn = QPushButton("Показать QR", objectName="PrimaryButton")
+        self.show_btn.clicked.connect(lambda: self._show_qr(self.edit.toPlainText()))
+        close_btn = QPushButton("Закрыть", objectName="PillButton")
+        close_btn.clicked.connect(self.reject)
+        buttons.addWidget(self.show_btn)
+        buttons.addWidget(close_btn)
+        layout.addLayout(buttons)
+        self._left = self.SECONDS
+        self._timer = QTimer(self, interval=1000)
+        self._timer.timeout.connect(self._tick)
+        if text is None:
+            self.info.setText(PHONE_SC_HELP)
+            self.qr.hide()
+        else:
+            self._show_qr(text)
+
+    def _show_qr(self, text: str) -> None:
+        text = text.strip()
+        if not text:
+            return
+        self.edit.hide()
+        self.show_btn.hide()
+        self.info.setText(
+            f"<p>На телефоне: <b>Music Player → Подключения → {self.source.title} → "
+            "«Сканировать QR с ПК»</b> и наведи камеру на код.</p>"
+            "<p style='color:#ff4e45'>В этом коде — вход в твой аккаунт. Не показывай его никому "
+            "и не фотографируй.</p>")
+        self.qr.setPixmap(QPixmap.fromImage(qr_image(make_payload(self.source.name, text), 560)))
+        self.qr.show()
+        self._timer.start()
+        self._tick()
+        self.adjustSize()
+
+    def _tick(self) -> None:
+        if self._left <= 0:
+            self.reject()  # QR живёт полторы минуты
+            return
+        self.timer_label.setText(f"Закроется через {self._left} с")
+        self._left -= 1
