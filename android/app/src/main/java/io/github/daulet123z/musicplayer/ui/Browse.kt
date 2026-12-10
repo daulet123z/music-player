@@ -141,6 +141,7 @@ private fun CollectionContent(item: BrowseItem, playlist: RemotePlaylist) {
                     PillButton("Вперемешку", AppIcons.Shuffle, primary = false) {
                         if (tracks.isNotEmpty()) NowPlaying.play(tracks.shuffled(), 0)
                     }
+                    DownloadAllButton(tracks)
                 }
             }
         }

@@ -71,6 +71,17 @@ class FakeSource(Source):
 
     added = None
 
+    def can_download(self, track):
+        return True
+
+    def download(self, track, folder, progress):
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{track.id}.webm"
+        path.write_bytes(b"x" * 1000)
+        progress(0.5)
+        progress(1.0)
+        return path
+
     def add_to_account_playlist(self, remote_id, tracks):
         self.added = (remote_id, [t.id for t in tracks])
 
@@ -253,3 +264,26 @@ def test_add_to_account_playlist_goes_to_platform(core):
     core.fake.added = None
     core.add_to_playlist(own, json.dumps([core._track_dict(other)]))
     assert core.fake.added is None  # свой плейлист — только в базе
+
+
+def test_downloads(core, tmp_path):
+    seen = []
+
+    class Listener:
+        def onProgress(self, f):
+            seen.append(f)
+
+    track = core._track_dict(SONG)
+    got = json.loads(core.download(json.dumps(track), Listener()))
+    assert got["size"] == 1000 and seen == [0.5, 1.0]
+    assert json.loads(core.downloaded_keys()) == ["fake:v1"]
+    assert json.loads(core.resolve(json.dumps(track)))["offline"]  # играет с телефона
+    listing = json.loads(core.downloads())
+    assert listing["size"] == 1000 and listing["tracks"][0]["id"] == "v1"
+    seen.clear()
+    core.download(json.dumps(track), Listener())  # уже скачан — заново не качает
+    assert seen == []
+    (tmp_path / "downloads" / "v2.webm.part").write_bytes(b"x")
+    assert core.delete_all_downloads() == 1
+    assert json.loads(core.downloaded_keys()) == []
+    assert not list((tmp_path / "downloads").iterdir())

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Playlist
 import io.github.daulet123z.musicplayer.core.Track
+import io.github.daulet123z.musicplayer.downloads.Downloads
 import kotlinx.coroutines.launch
 
 /**
@@ -214,6 +215,7 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                         PillButton("Вперемешку", AppIcons.Shuffle, primary = false) {
                             if (list.isNotEmpty()) NowPlaying.play(list.shuffled(), 0)
                         }
+                        DownloadAllButton(list)
                         if (playlist != null && playlist.remote && playlist.own) {
                             PillButton(if (refreshing) "Обновляю…" else "Обновить", AppIcons.Refresh, primary = false) {
                                 if (refreshing) return@PillButton
@@ -391,6 +393,16 @@ fun TrackMenuSheet() {
             MenuItem(AppIcons.Next, "Играть следующей") { NowPlaying.playNext(track); toast("Будет следующей"); TrackMenu.close() }
             MenuItem(AppIcons.Queue, "Добавить в очередь") { NowPlaying.addToQueue(track); toast("Добавлено в очередь"); TrackMenu.close() }
             MenuItem(AppIcons.Playlist, "Добавить в плейлист") { choosing = true }
+            val key = Downloads.key(track)
+            when {
+                key in Downloads.done -> MenuItem(AppIcons.Clear, "Удалить скачанное") {
+                    scope.launch { Downloads.delete(track) }; toast("Удалено с телефона"); TrackMenu.close()
+                }
+                key in Downloads.queued -> {}
+                else -> MenuItem(AppIcons.Download, "Скачать") {
+                    Downloads.enqueue(context, listOf(track)); toast(downloadToast(context)); TrackMenu.close()
+                }
+            }
             liked?.let { isLiked ->
                 MenuItem(if (isLiked) AppIcons.HeartFilled else AppIcons.Heart,
                          if (isLiked) "Убрать из понравившихся" else "Нравится") {

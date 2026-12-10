@@ -149,6 +149,28 @@ object Core {
         ImportResult(it.getInt("id"), it.getString("title"), it.getInt("count"), it.optInt("skipped"), it.optBoolean("created"))
     }
 
+    // --- Скачанное ------------------------------------------------------------
+
+    /** Скачать трек; onProgress (0..1) зовётся из фонового потока. Долго. */
+    suspend fun download(track: Track, onProgress: (Double) -> Unit): Long = call {
+        val listener = object : ProgressListener { override fun onProgress(fraction: Double) = onProgress(fraction) }
+        JSONObject(py.callAttr("download", track.toJson().toString(), listener).toString()).getLong("size")
+    }
+
+    /** Скачанные треки (новые сверху) и сколько байт они занимают. */
+    suspend fun downloads(): Pair<List<Track>, Long> = call {
+        val o = JSONObject(py.callAttr("downloads").toString())
+        Track.list(o.getJSONArray("tracks").toString()) to o.getLong("size")
+    }
+
+    suspend fun downloadedKeys(): Set<String> = call {
+        JSONArray(py.callAttr("downloaded_keys").toString()).objects { it as String }.toSet()
+    }
+
+    suspend fun deleteDownload(track: Track) = call { py.callAttr("delete_download", track.toJson().toString()); Unit }
+
+    suspend fun deleteAllDownloads(): Int = call { py.callAttr("delete_all_downloads").toInt() }
+
     suspend fun saveQueue(tracks: List<Track>) = call { py.callAttr("save_queue", Track.listJson(tracks)); Unit }
 
     suspend fun loadQueue(): List<Track> = call { Track.list(py.callAttr("load_queue").toString()) }
@@ -197,6 +219,11 @@ object Core {
             throw CoreError(err.message?.substringAfter(": ")?.lines()?.first() ?: "Ошибка", err)
         }
     }
+}
+
+/** Прогресс скачивания из Python (core.download зовёт listener.onProgress). */
+interface ProgressListener {
+    fun onProgress(fraction: Double)
 }
 
 class CoreError(message: String, cause: Throwable) : Exception(message, cause)

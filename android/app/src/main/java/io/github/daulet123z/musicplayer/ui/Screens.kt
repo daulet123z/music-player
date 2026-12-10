@@ -163,13 +163,3 @@ fun SearchScreen(state: SearchState) {
     }
 }
 
-// --- Скачанное ---------------------------------------------------------------
-
-@Composable
-fun DownloadsScreen() {
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle("Скачанное")
-        EmptyState(AppIcons.Download, "Скачанного пока нет",
-                   "Скоро: скачивай песни и слушай без интернета")
-    }
-}

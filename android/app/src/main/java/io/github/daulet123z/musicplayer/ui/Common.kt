@@ -62,6 +62,7 @@ fun TrackRow(track: Track, current: Boolean, onLongClick: () -> Unit = { TrackMe
             Text(track.title, color = Palette.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(track.artist, color = Palette.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        DownloadMark(track)
         track.duration?.let {
             Spacer(Modifier.width(8.dp))
             Text(formatTime(it), color = Palette.Text2, fontSize = 13.sp)

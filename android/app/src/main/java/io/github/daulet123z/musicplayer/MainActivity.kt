@@ -1,6 +1,11 @@
 package io.github.daulet123z.musicplayer
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import io.github.daulet123z.musicplayer.downloads.Downloads
 import android.content.Intent
 import android.os.Bundle
 import android.os.PowerManager
@@ -33,8 +38,12 @@ import io.github.daulet123z.musicplayer.ui.Palette
 import io.github.daulet123z.musicplayer.ui.SharedLink
 
 class MainActivity : ComponentActivity() {
+    // Уведомление с прогрессом скачивания: на Android 13+ нужно разрешение — решает пользователь.
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Downloads.askNotifications = ::askNotificationsOnce
         enableEdgeToEdge()
         if (savedInstanceState == null) takeShared(intent)  // после поворота экрана — не открывать повторно
         SyncWorker.schedule(this)
@@ -45,7 +54,7 @@ class MainActivity : ComponentActivity() {
                 var ready by remember { mutableStateOf(false) }
                 var error by remember { mutableStateOf("") }
                 LaunchedEffect(Unit) {
-                    try { Core.start(this@MainActivity); ready = true }
+                    try { Core.start(this@MainActivity); Downloads.load(this@MainActivity); ready = true }
                     catch (err: Exception) { error = err.message ?: "Не удалось запустить" }
                 }
                 // Первая песня заиграла — один раз просим One UI не глушить приложение.
@@ -57,6 +66,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Спрашиваем один раз, при первом скачивании. */
+    private fun askNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("app", MODE_PRIVATE)
+        if (prefs.getBoolean("notifications_asked", false)) return
+        prefs.edit().putBoolean("notifications_asked", true).apply()
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     // Приложение уже открыто, и с ним снова поделились (launchMode singleTop).

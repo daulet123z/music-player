@@ -30,6 +30,7 @@ from player.vault import Cipher, Vault
 _sources: dict[str, Source] = {}
 _vault: Vault | None = None
 _library: Library | None = None
+_downloads_dir: Path | None = None  # скачанное — во внутренней папке приложения
 # SQLite в Python работает только из потока, где база открыта, а Kotlin зовёт
 # нас из разных фоновых потоков. Поэтому вся работа с базой — в одном потоке.
 _db_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library")
@@ -45,10 +46,11 @@ def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = Non
     sources — только для тестов (подменные площадки); в приложении None.
     Повторный вызов (Activity пересоздали) ничего не делает.
     """
-    global _vault, _library
+    global _vault, _library, _downloads_dir
     if _library is not None:
         return _accounts_json()
     data = Path(data_dir)
+    _downloads_dir = data / "downloads"
     # yt-dlp и requests ищут домашнюю папку для своего кэша; на Android её нет.
     os.environ.setdefault("HOME", str(data))
     os.environ.setdefault("XDG_CACHE_HOME", str(data / "cache"))
@@ -165,6 +167,61 @@ def resolve(track_json: str) -> str:
         return _dumps({"uri": str(downloaded), "headers": {}, "offline": True})
     stream = _source(track.source).resolve(track)
     return _dumps({"uri": stream.uri, "headers": dict(stream.headers), "offline": False})
+
+
+# --- Скачанное для офлайна ---------------------------------------------------
+
+def _key(track: Track) -> str:
+    return f"{track.source}:{track.id}"
+
+
+def download(track_json: str, listener: Any = None) -> str:
+    """Скачать трек (как на ПК: yt-dlp, звук как есть, без перекодирования).
+    listener.onProgress(доля 0..1) — для уведомления. Уже скачан — сразу ответ.
+    Долго (сеть) — только из фона."""
+    track = track_from_json(track_json)
+    existing = _db(lambda: _library.download_path(track))
+    if existing:
+        return _dumps({"path": str(existing), "size": existing.stat().st_size})
+    src = _source(track.source)
+    if not src.can_download(track):
+        raise ValueError("Этот трек скачать нельзя")
+
+    def progress(fraction: float) -> None:
+        if listener is not None:
+            listener.onProgress(float(fraction))
+    path = src.download(track, _downloads_dir, progress)
+    size = path.stat().st_size
+    _db(lambda: _library.save_download(track, path, size))
+    return _dumps({"path": str(path), "size": size})
+
+
+def downloads() -> str:
+    """Скачанные треки (новые сверху) и сколько места они занимают."""
+    return _dumps({"tracks": [_track_dict(t) for t in _db(_library.downloaded_tracks)],
+                   "size": _db(_library.downloads_size)})
+
+
+def downloaded_keys() -> str:
+    """«source:id» всех скачанных — отметить их в списках."""
+    return _dumps(sorted(f"{s}:{i}" for s, i in _db(_library.downloaded_keys)))
+
+
+def delete_download(track_json: str) -> None:
+    track = track_from_json(track_json)
+    path = _db(lambda: _library.forget_download(track))
+    if path:
+        path.unlink(missing_ok=True)
+
+
+def delete_all_downloads() -> int:
+    tracks = _db(_library.downloaded_tracks)
+    for track in tracks:
+        delete_download(json.dumps(_track_dict(track)))
+    # Хвосты оборванных загрузок (*.part) тоже убрать.
+    for part in (_downloads_dir.glob("*.part") if _downloads_dir and _downloads_dir.is_dir() else []):
+        part.unlink(missing_ok=True)
+    return len(tracks)
 
 
 def forget(track_json: str) -> None:
