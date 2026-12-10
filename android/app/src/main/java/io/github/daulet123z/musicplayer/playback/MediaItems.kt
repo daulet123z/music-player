@@ -39,6 +39,17 @@ object MediaItems {
             .build()
     }
 
+    /**
+     * Тот же трек, но как обычный файл, а не HLS-плейлист: скачанное с SoundCloud
+     * лежит одним .m4a. Адрес чуть меняем (p=1), иначе плеер решит, что элемент
+     * тот же, и оставит старый способ чтения.
+     */
+    fun progressive(item: MediaItem): MediaItem {
+        val uri = item.localConfiguration?.uri ?: return item
+        return item.buildUpon().setMimeType(null)
+            .setUri(uri.buildUpon().appendQueryParameter("p", "1").build()).build()
+    }
+
     /** Элемент от экрана (у него только mediaId) -> полный элемент. */
     fun complete(item: MediaItem): MediaItem = build(track(item))
 

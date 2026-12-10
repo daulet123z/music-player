@@ -53,7 +53,7 @@ class PlaybackService : MediaSessionService() {
             .setReadTimeoutMs(20_000)
         val dataSource = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http), StreamResolver(this))
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            .setMediaSourceFactory(SourceFactory(DefaultMediaSourceFactory(dataSource)))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 /* handleAudioFocus = */ true,
@@ -67,7 +67,11 @@ class PlaybackService : MediaSessionService() {
         widget = WidgetUpdater(this, player, scope).also(player::addListener)
         player.addListener(ResumeSaver(this))
         // Сервис мог подняться без экрана (виджет, наушники) — ядро запускаем сами.
-        scope.launch { runCatching { Core.start(this@PlaybackService); Sound.load() } }
+        scope.launch {
+            runCatching { Core.start(this@PlaybackService); Sound.load() }
+            if (io.github.daulet123z.musicplayer.downloads.Downloads.done.isEmpty())
+                runCatching { io.github.daulet123z.musicplayer.downloads.Downloads.load(this@PlaybackService) }
+        }
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -153,7 +157,7 @@ class PlaybackService : MediaSessionService() {
                     player.prepare()
                 }
                 error.errorCode in PARSE_ERRORS && item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8 -> {
-                    player.replaceMediaItem(index, item.buildUpon().setMimeType(null).build())
+                    player.replaceMediaItem(index, MediaItems.progressive(item))
                     player.seekTo(index, position)
                     player.prepare()
                 }
