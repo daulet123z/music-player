@@ -45,6 +45,8 @@ dependencies {
     // Сканер QR от Google: своё окно камеры, разрешение на камеру приложению не нужно
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
+    // Синхронизация плейлистов раз в 3 часа, даже когда приложение закрыто
+    implementation("androidx.work:work-runtime-ktx:2.12.0")
 }
 
 // --- Python (Chaquopy) ------------------------------------------------------

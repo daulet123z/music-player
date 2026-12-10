@@ -100,6 +100,16 @@ class RemotePlaylist:
     skipped: int = 0  # сколько треков пропущено (удалены, недоступны в регионе...)
 
 
+@dataclass(frozen=True)
+class Link:
+    """Что открыть по ссылке (кнопка «Поделиться» в приложении площадки)."""
+    kind: str                  # "track" | "playlist" | "artist"
+    source: str
+    id: str                    # id трека / плейлиста (как для get_playlist) / исполнителя
+    title: str = ""
+    track: Track | None = None  # для kind == "track" — сам трек, сразу можно играть
+
+
 class Source(ABC):
     name: str  # совпадает с Track.source
 
@@ -162,6 +172,12 @@ class Source(ABC):
     def get_playlist(self, ref: str) -> RemotePlaylist:
         """Загрузить плейлист (или альбом) по ссылке или id. Медленно (сеть) — только из фона."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает плейлисты")
+
+    def open_link(self, url: str) -> Link | None:
+        """Ссылка этой площадки -> что по ней открыть; None — ссылка не наша.
+        Ссылка наша, но непонятная или недоступная — исключение с понятным текстом.
+        Может ходить в сеть — только из фона."""
+        return None
 
     # --- Исполнители ---------------------------------------------------------------
 

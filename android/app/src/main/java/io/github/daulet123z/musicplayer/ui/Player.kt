@@ -135,6 +135,10 @@ fun FullPlayer(onClose: () -> Unit) {
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(track.artist, color = Palette.Text2, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            // Меню трека: в плейлист, следующей, в очередь…
+            IconButton(onClick = { TrackMenu.open(track) }) {
+                Icon(AppIcons.Add, "Добавить в плейлист", tint = Palette.Text, modifier = Modifier.size(28.dp))
+            }
             IconButton(onClick = {
                 val value = !liked
                 liked = value

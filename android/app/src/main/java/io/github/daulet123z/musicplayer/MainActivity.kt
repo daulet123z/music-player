@@ -30,11 +30,14 @@ import io.github.daulet123z.musicplayer.ui.AppIcons
 import io.github.daulet123z.musicplayer.ui.MusicTheme
 import io.github.daulet123z.musicplayer.ui.NowPlaying
 import io.github.daulet123z.musicplayer.ui.Palette
+import io.github.daulet123z.musicplayer.ui.SharedLink
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) takeShared(intent)  // после поворота экрана — не открывать повторно
+        SyncWorker.schedule(this)
         setContent {
             MusicTheme {
                 // Сначала запускаем ядро (Python, база, вход) — это доли секунды;
@@ -54,6 +57,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    // Приложение уже открыто, и с ним снова поделились (launchMode singleTop).
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        takeShared(intent)
+    }
+
+    /** «Поделиться → Music Player» из YouTube Music, SoundCloud, браузера… */
+    private fun takeShared(intent: Intent?) {
+        val text = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        }
+        if (!text.isNullOrBlank()) SharedLink.text = text
     }
 
     // Пока экран открыт — связь с сервисом; закрыли — связь рвём, музыка играет дальше.

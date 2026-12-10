@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from .base import ArtistPage, ArtistSection, BrowseItem, RemotePlaylist, Source, Stream, Track
+from .base import ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track
 
 API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -239,6 +239,28 @@ class SoundCloudSource(Source):
                 raise ValueError("Это не плейлист и не альбом SoundCloud")
         tracks, skipped = self._full_tracks(data.get("tracks") or [])
         return RemotePlaylist(self.name, str(data["id"]), data.get("title") or "Плейлист", tracks, skipped)
+
+    def open_link(self, url: str) -> Link | None:
+        """soundcloud.com/…, а также короткие on.soundcloud.com/… из «Поделиться»."""
+        host = urlparse(url).netloc.lower()
+        if not (host == "soundcloud.com" or host.endswith(".soundcloud.com") or host == "soundcloud.app.goo.gl"):
+            return None
+        if host in ("on.soundcloud.com", "soundcloud.app.goo.gl"):
+            # Короткая ссылка — переадресация на полную.
+            url = self.api.session.get(url, allow_redirects=True, timeout=15).url
+        url = url.split("?")[0].replace("://m.soundcloud.com", "://soundcloud.com")
+        data = self.api.get("/resolve", url=url)
+        kind = data.get("kind")
+        if kind == "track":
+            track = to_track(data)
+            if track is None:
+                raise ValueError("Этот трек на SoundCloud недоступен для прослушивания")
+            return Link("track", self.name, track.id, track.title, track)
+        if kind == "playlist":
+            return Link("playlist", self.name, str(data["id"]), data.get("title") or "")
+        if kind == "user":
+            return Link("artist", self.name, str(data["id"]), data.get("username") or "")
+        raise ValueError("Не понял ссылку SoundCloud: открыть можно трек, плейлист, альбом или автора")
 
     # --- Исполнители (в SoundCloud — пользователи, загрузившие треки) ---------------
 

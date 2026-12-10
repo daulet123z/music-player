@@ -212,8 +212,11 @@ def set_liked(track_json: str, value: bool) -> None:
 
 
 def playlists() -> str:
+    """synced — плейлист аккаунта (его ведёт площадка, обновляется сам);
+    remote — импортирован по ссылке (можно обновить с площадки)."""
     def collect():
-        return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid)}
+        return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid),
+                 "remote": _library.playlist_remote(pid) is not None}
                 for pid, name, count in _library.playlists()]
     return _dumps(_db(collect))
 
@@ -229,6 +232,66 @@ def create_playlist(name: str) -> int:
 def add_to_playlist(playlist_id: int, tracks_json: str) -> None:
     tracks = [track_from_json(d) for d in json.loads(tracks_json)]
     _db(lambda: _library.add_to_playlist(int(playlist_id), tracks))
+
+
+def rename_playlist(playlist_id: int, name: str) -> None:
+    name = name.strip()
+    if not name:
+        raise ValueError("Название не может быть пустым")
+    _db(lambda: _library.rename_playlist(int(playlist_id), name))
+
+
+def delete_playlist(playlist_id: int) -> None:
+    _db(lambda: _library.delete_playlist(int(playlist_id)))
+
+
+def remove_from_playlist(playlist_id: int, rows_json: str) -> None:
+    """rows — номера строк в плейлисте (с нуля): одна песня может стоять дважды."""
+    rows = [int(r) for r in json.loads(rows_json)]
+    _db(lambda: _library.remove_from_playlist(int(playlist_id), rows))
+
+
+def _save_remote(remote: RemotePlaylist) -> dict:
+    """Импортированный плейлист — в базу; уже был — обновить, а не плодить копии
+    (название не трогаем: его могли переименовать). Как на ПК."""
+    def save():
+        pid = _library.find_remote_playlist(remote.source, remote.id)
+        created = pid is None
+        if created:
+            pid = _library.create_playlist(remote.title, remote=(remote.source, remote.id))
+        _library.replace_playlist_tracks(pid, remote.tracks)
+        return {"id": pid, "title": remote.title, "count": len(remote.tracks),
+                "skipped": remote.skipped, "created": created}
+    return _db(save)
+
+
+def import_playlist(text: str) -> str:
+    """Импорт по ссылке на плейлист или альбом."""
+    link = _open_link(text)
+    if link.kind != "playlist":
+        raise ValueError("Это ссылка не на плейлист и не на альбом")
+    return _dumps(_save_remote(_source(link.source).get_playlist(link.id)))
+
+
+def refresh_playlist(playlist_id: int) -> str:
+    """Импортированный плейлист — заново с площадки."""
+    remote = _db(lambda: _library.playlist_remote(int(playlist_id)))
+    if not remote:
+        raise ValueError("Этот плейлист не с площадки")
+    source, ref = remote
+    return _dumps(_save_remote(_source(source).get_playlist(ref)))
+
+
+def _open_link(text: str):
+    from player.links import open_link as find
+    return find(text, _sources)
+
+
+def open_link(text: str) -> str:
+    """Что открыть по «Поделиться»: трек (сразу играть), плейлист или исполнитель."""
+    link = _open_link(text)
+    return _dumps({"kind": link.kind, "source": link.source, "id": link.id, "title": link.title,
+                   "track": _track_dict(link.track) if link.track else None})
 
 
 def save_queue(tracks_json: str) -> None:
@@ -306,6 +369,25 @@ def sync(source: str) -> str:
         _syncing.discard(source)
     return _dumps({"playlists": len(remotes), "failed": failed, "created": result.created,
                    "updated": result.updated, "deleted": result.deleted})
+
+
+def sync_all(max_age: float = 0) -> str:
+    """Синхронизировать все подключённые аккаунты, у которых последняя
+    синхронизация старше max_age секунд (0 — все). Для фоновой работы
+    раз в 3 часа и для запуска приложения. Ошибка одного не мешает другим."""
+    report = {}
+    now = time.time()
+    for name, src in list(_sources.items()):
+        if not getattr(src, "supports_account", False) or not src.account:
+            continue
+        last = _db(lambda: _library.get_setting(f"last_sync_{name}")) or 0
+        if max_age and now - last < max_age:
+            continue
+        try:
+            report[name] = json.loads(sync(name))
+        except Exception as err:  # noqa: BLE001 — отчёт, а не падение
+            report[name] = {"error": str(err)}
+    return _dumps(report)
 
 
 def vault_selftest() -> str:

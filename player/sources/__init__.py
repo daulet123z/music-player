@@ -1,4 +1,4 @@
-from .base import ArtistPage, ArtistSection, BrowseItem, RemotePlaylist, Source, Stream, Track, split_artist_names
+from .base import ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track, split_artist_names
 from .local import LocalFileSource
 
 # YouTubeMusicSource не импортируем здесь: он тянет ytmusicapi и yt-dlp,

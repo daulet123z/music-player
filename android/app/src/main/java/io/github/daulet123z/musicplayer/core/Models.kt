@@ -72,8 +72,20 @@ data class LyricLine(val time: Double, val text: String)
 /** shift — сдвиг текста относительно звука, секунды (пользователь подгоняет сам). */
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String, val shift: Double)
 
-/** Свой плейлист в базе; synced — площадка, откуда синхронизирован (null — свой). */
-data class Playlist(val id: Int, val name: String, val count: Int, val synced: String?)
+/**
+ * Плейлист в базе. synced — площадка, чей это плейлист аккаунта (его ведёт
+ * площадка, при синхронизации он перезаписывается); remote — импортирован
+ * по ссылке (можно обновить с площадки). Ни то ни другое — свой.
+ */
+data class Playlist(val id: Int, val name: String, val count: Int, val synced: String?, val remote: Boolean = false) {
+    /** Свой — его можно переименовать, менять песни, удалить. */
+    val own get() = synced == null
+}
+
+/** Что открыть по ссылке «Поделиться»: kind — track / playlist / artist. */
+data class Link(val kind: String, val source: String, val id: String, val title: String, val track: Track?)
+
+data class ImportResult(val id: Int, val title: String, val count: Int, val skipped: Int, val created: Boolean)
 
 data class Account(
     val source: String, val title: String, val account: String,

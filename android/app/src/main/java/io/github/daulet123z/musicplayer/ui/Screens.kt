@@ -163,58 +163,6 @@ fun SearchScreen(state: SearchState) {
     }
 }
 
-// --- Библиотека ---------------------------------------------------------------
-
-@Composable
-fun LibraryScreen() {
-    var liked by remember { mutableStateOf<List<Track>?>(null) }
-    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var opened by remember { mutableStateOf(false) }  // открыт список «Понравившиеся»
-    LaunchedEffect(Unit) {
-        liked = Core.liked()
-        playlists = Core.playlists()
-    }
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle("Библиотека")
-        val likes = liked ?: return@Column
-        if (opened) {
-            Row(Modifier.fillMaxWidth().clickable { opened = false }.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Text("‹ Понравившиеся", color = Palette.Text2, fontSize = 15.sp)
-            }
-            if (likes.isEmpty()) EmptyState(AppIcons.Heart, "Пока пусто", "Нажми ♡ в плеере — песня появится здесь")
-            else LazyColumn {
-                itemsIndexed(likes, key = { i, t -> "$i:${t.id}" }) { i, track ->
-                    TrackRow(track, NowPlaying.track == track) { NowPlaying.play(likes, i) }
-                }
-            }
-            return@Column
-        }
-        LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "${likes.size} треков") { opened = true }
-        playlists.forEach { p ->
-            LibraryRow(AppIcons.Playlist, p.name, "${p.count} треков" + (p.synced?.let { " • $it" } ?: "")) {}
-        }
-        if (playlists.isEmpty()) {
-            Text("Плейлисты с YouTube Music и SoundCloud появятся здесь сами, когда подключишь аккаунты.",
-                 color = Palette.Text3, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun LibraryRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(56.dp).clip(RoundedCornerShape(4.dp)).background(Palette.Surface), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = Palette.Text, modifier = Modifier.size(26.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column {
-            Text(title, color = Palette.Text, fontSize = 16.sp)
-            Text(subtitle, color = Palette.Text2, fontSize = 13.sp)
-        }
-    }
-}
-
 // --- Скачанное ---------------------------------------------------------------
 
 @Composable

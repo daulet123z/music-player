@@ -1,0 +1,75 @@
+"""Ссылки из «Поделиться» (player/links.py и open_link площадок) — без сети."""
+import pytest
+
+from player.links import LinkError, find_url, open_link
+from player.sources import Track
+from player.sources.soundcloud import SoundCloudSource
+from player.sources.ytmusic import YouTubeMusicSource
+
+
+@pytest.mark.parametrize("text, url", [
+    ("https://music.youtube.com/watch?v=abc&si=x", "https://music.youtube.com/watch?v=abc&si=x"),
+    ("Listen to Бенз by MACAN on #SoundCloud https://on.soundcloud.com/AbC12", "https://on.soundcloud.com/AbC12"),
+    ("«https://soundcloud.com/a/b».", "https://soundcloud.com/a/b"),
+    ("music.youtube.com/playlist?list=PL1", "https://music.youtube.com/playlist?list=PL1"),
+    ("ничего тут нет", ""),
+])
+def test_find_url(text, url):
+    assert find_url(text) == url
+
+
+@pytest.fixture
+def ytm(monkeypatch):
+    source = YouTubeMusicSource()
+    monkeypatch.setattr(source, "get_track", lambda vid: Track("ytmusic", vid, "Песня", "Кто-то"))
+    return source
+
+
+@pytest.mark.parametrize("url, kind, ref", [
+    ("https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=zz", "track", "dQw4w9WgXcQ"),
+    ("https://youtu.be/dQw4w9WgXcQ?si=zz", "track", "dQw4w9WgXcQ"),
+    ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLx", "track", "dQw4w9WgXcQ"),
+    ("https://music.youtube.com/playlist?list=PLabc&si=1", "playlist", "PLabc"),
+    ("https://music.youtube.com/browse/MPREb_xyz", "playlist", "MPREb_xyz"),
+    ("https://music.youtube.com/channel/UC123", "artist", "UC123"),
+])
+def test_ytmusic_links(ytm, url, kind, ref):
+    link = ytm.open_link(url)
+    assert (link.kind, link.id) == (kind, ref)
+    if kind == "track":
+        assert link.track.id == ref
+
+
+def test_ytmusic_not_its_link(ytm):
+    assert ytm.open_link("https://soundcloud.com/a/b") is None
+    with pytest.raises(ValueError, match="Не понял"):
+        ytm.open_link("https://music.youtube.com/explore")
+
+
+def test_soundcloud_links(monkeypatch):
+    source = SoundCloudSource()
+    asked = []
+
+    class Redirect:
+        url = "https://soundcloud.com/macan/benz?utm_source=share"
+
+    monkeypatch.setattr(source.api.session, "get", lambda url, **kw: Redirect())
+
+    def resolve(path, token=None, **params):
+        asked.append(params["url"])
+        return {"kind": "track", "id": 7, "title": "Бенз", "user": {"id": 1, "username": "MACAN"}}
+    monkeypatch.setattr(source.api, "get", resolve)
+
+    link = source.open_link("https://on.soundcloud.com/AbC12")
+    assert link.kind == "track" and link.track.title == "Бенз"
+    assert asked == ["https://soundcloud.com/macan/benz"]  # без хвоста «?utm…»
+    source.open_link("https://m.soundcloud.com/macan/benz")
+    assert asked[-1] == "https://soundcloud.com/macan/benz"
+    assert source.open_link("https://music.youtube.com/watch?v=1") is None
+
+
+def test_open_link_picks_source(ytm):
+    sources = {"ytmusic": ytm, "soundcloud": SoundCloudSource()}
+    assert open_link("смотри https://youtu.be/abc", sources).kind == "track"
+    with pytest.raises(LinkError):
+        open_link("https://example.org", sources)

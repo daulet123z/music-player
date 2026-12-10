@@ -26,6 +26,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.daulet123z.musicplayer.core.Core
+
+/** Текст, которым поделились с приложением (MainActivity кладёт, App открывает). */
+object SharedLink {
+    var text by mutableStateOf<String?>(null)
+}
 
 private data class Tab(val title: String, val icon: ImageVector)
 
@@ -42,7 +48,33 @@ fun App() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     val search = remember { SearchState() }
-    LaunchedEffect(Unit) { NowPlaying.loadSettings() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) {
+        NowPlaying.loadSettings()
+        // Плейлисты аккаунтов — при запуске (если давно не обновлялись); дальше — фоновая работа раз в 3 часа.
+        if (runCatching { Core.syncAll(maxAge = 30 * 60.0) }.getOrDefault(0) > 0) LibraryStore.changed()
+    }
+    // «Поделиться → Music Player»: песню — играть, плейлист или исполнителя — открыть в поиске.
+    LaunchedEffect(SharedLink.text) {
+        val text = SharedLink.text ?: return@LaunchedEffect
+        SharedLink.text = null
+        android.widget.Toast.makeText(context, "Открываю ссылку…", android.widget.Toast.LENGTH_SHORT).show()
+        try {
+            val link = Core.openLink(text)
+            when (link.kind) {
+                "track" -> { NowPlaying.play(listOfNotNull(link.track), 0); fullPlayer = true }
+                "artist" -> { tab = 0; fullPlayer = false; search.pages = search.pages + Page.Artist(link.source, link.id, link.title) }
+                else -> {
+                    tab = 0
+                    fullPlayer = false
+                    val item = io.github.daulet123z.musicplayer.core.BrowseItem("playlist", link.id, link.title, "", "")
+                    search.pages = search.pages + Page.Collection(link.source, item)
+                }
+            }
+        } catch (err: Exception) {
+            android.widget.Toast.makeText(context, err.message ?: "Не получилось открыть ссылку", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     // Позиция песни для ползунков: плеер о ней не сообщает, спрашиваем сами, пока играет.
     LaunchedEffect(NowPlaying.playing) {
         while (NowPlaying.playing) {
@@ -83,6 +115,7 @@ fun App() {
                            enter = slideInVertically { it }, exit = slideOutVertically { it }) {
             FullPlayer(onClose = { fullPlayer = false })
         }
+        TrackMenuSheet()
     }
     // «Назад» (жест с края экрана) сначала сворачивает плеер, а не закрывает приложение.
     BackHandler(enabled = fullPlayer) { fullPlayer = false }

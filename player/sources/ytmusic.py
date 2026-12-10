@@ -22,7 +22,7 @@ from ytmusicapi import YTMusic
 from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
-from .base import ArtistPage, ArtistSection, BrowseItem, RemotePlaylist, Source, Stream, Track
+from .base import ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
 # Видео не выше 720p (экономим трафик: окно клипа обычно небольшое). H.264
@@ -312,6 +312,47 @@ class YouTubeMusicSource(Source):
             ))
         tracks = self._fill_missing_artists(tracks)
         return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
+
+    def open_link(self, url: str) -> Link | None:
+        """music.youtube.com / youtube.com / youtu.be: песня, плейлист, альбом, исполнитель."""
+        parsed = urlparse(url)
+        host = parsed.netloc.lower().removeprefix("www.").removeprefix("m.").removeprefix("music.")
+        if host not in ("youtube.com", "youtu.be"):
+            return None
+        query = parse_qs(parsed.query)
+        path = parsed.path
+        video_id = path.strip("/").split("/")[0] if host == "youtu.be" else (query.get("v") or [""])[0]
+        if not video_id and path.startswith("/shorts/"):
+            video_id = path.split("/")[2]
+        if video_id:  # песня (даже если открыта из плейлиста — играем её)
+            track = self.get_track(video_id)
+            return Link("track", self.name, track.id, track.title, track)
+        if query.get("list"):
+            return Link("playlist", self.name, parse_playlist_id(url))
+        if path.startswith("/browse/MPREb"):  # альбом
+            return Link("playlist", self.name, path.split("/")[2])
+        if path.startswith("/channel/"):
+            return Link("artist", self.name, path.split("/")[2])
+        raise ValueError("Не понял ссылку YouTube Music: открыть можно песню, плейлист, альбом или исполнителя")
+
+    def get_track(self, video_id: str) -> Track:
+        """Песня по videoId (ссылка «Поделиться»)."""
+        data = self._yt.get_song(video_id)
+        status = data.get("playabilityStatus") or {}
+        details = data.get("videoDetails") or {}
+        if status.get("status") not in (None, "OK") or not details.get("title"):
+            raise ValueError(status.get("reason") or "Эта песня недоступна")
+        author, channel = details.get("author") or "", details.get("channelId") or ""
+        return Track(
+            source=self.name,
+            id=details.get("videoId") or video_id,
+            title=details["title"],
+            artist=author,
+            artists=((author, channel),) if author and channel else (),
+            duration=int(details["lengthSeconds"]) if str(details.get("lengthSeconds", "")).isdigit() else None,
+            kind="song" if details.get("musicVideoType") == "MUSIC_VIDEO_TYPE_ATV" else "video",
+            thumbnail=self._best_thumbnail(details.get("thumbnail") or {}),
+        )
 
     def _get_album(self, browse_id: str) -> RemotePlaylist:
         data = self._yt.get_album(browse_id)

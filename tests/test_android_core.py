@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from player.sources import RemotePlaylist, Source, Stream, Track
+from player.sources import Link, RemotePlaylist, Source, Stream, Track
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "android" / "app" / "src" / "main" / "python"))
 
@@ -29,6 +29,7 @@ class FakeCipher:
 class FakeSource(Source):
     name = "fake"
     title = "Fake"
+    supports_account = True
 
     def __init__(self):
         self._account = ""
@@ -64,6 +65,18 @@ class FakeSource(Source):
 
     def get_account_playlists(self):
         return [RemotePlaylist("fake", "PL1", "Мой плейлист", [SONG])], 0
+
+    def get_playlist(self, ref):
+        return RemotePlaylist("fake", ref, "Чужой плейлист", [SONG, SONG], skipped=1)
+
+    def open_link(self, url):
+        if "fake.example" not in url:
+            return None
+        if "/track/" in url:
+            return Link("track", "fake", SONG.id, SONG.title, SONG)
+        if "/set/" in url:
+            return Link("playlist", "fake", url.rsplit("/", 1)[1])
+        raise ValueError("Не понял ссылку Fake")
 
 
 @pytest.fixture
@@ -120,7 +133,7 @@ def test_library_from_other_threads(core):
 def test_playlists_and_queue(core):
     pid = core.create_playlist("Дорога")
     core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
-    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None}]
+    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False}]
     assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
     core.save_queue(json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.load_queue())[0]["id"] == "v1"
@@ -183,3 +196,41 @@ def test_import_login_from_qr(core, tmp_path):
     assert (tmp_path / "accounts" / "fake.bin").exists()
     with pytest.raises(ValueError, match="не QR входа"):
         core.import_login("https://example.com")
+
+
+def test_open_link(core):
+    got = json.loads(core.open_link("Слушай https://fake.example/track/1 !"))
+    assert got["kind"] == "track" and got["track"]["id"] == "v1"
+    assert json.loads(core.open_link("https://fake.example/set/PL9"))["id"] == "PL9"
+    with pytest.raises(ValueError, match="нет ссылки"):
+        core.open_link("просто текст")
+    with pytest.raises(ValueError, match="Это не ссылка"):
+        core.open_link("https://example.org/x")
+
+
+def test_import_rename_remove_delete(core):
+    first = json.loads(core.import_playlist("https://fake.example/set/PL9"))
+    assert first["created"] and first["count"] == 2 and first["skipped"] == 1
+    again = json.loads(core.import_playlist("https://fake.example/set/PL9"))
+    assert not again["created"] and again["id"] == first["id"]  # обновлён, а не копия
+    with pytest.raises(ValueError, match="не на плейлист"):
+        core.import_playlist("https://fake.example/track/1")
+    pid = first["id"]
+    [info] = [p for p in json.loads(core.playlists()) if p["id"] == pid]
+    assert info["remote"] and not info["synced"]
+    core.rename_playlist(pid, "  Моё  ")
+    core.remove_from_playlist(pid, "[0]")
+    [info] = [p for p in json.loads(core.playlists()) if p["id"] == pid]
+    assert info["name"] == "Моё" and info["count"] == 1
+    assert json.loads(core.refresh_playlist(pid))["count"] == 2
+    with pytest.raises(ValueError):
+        core.rename_playlist(pid, " ")
+    core.delete_playlist(pid)
+    assert all(p["id"] != pid for p in json.loads(core.playlists()))
+
+
+def test_sync_all(core):
+    assert json.loads(core.sync_all()) == {}  # не подключено — нечего
+    core.login("fake", "token")
+    assert json.loads(core.sync_all())["fake"]["playlists"] == 1
+    assert json.loads(core.sync_all(max_age=3600)) == {}  # только что синхронизировали

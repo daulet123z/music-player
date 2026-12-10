@@ -112,7 +112,8 @@ object Core {
     suspend fun playlists(): List<Playlist> = call {
         JSONArray(py.callAttr("playlists").toString()).objects { p ->
             p as JSONObject
-            Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"), if (p.isNull("synced")) null else p.getString("synced"))
+            Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"),
+                     if (p.isNull("synced")) null else p.getString("synced"), p.optBoolean("remote"))
         }
     }
 
@@ -122,6 +123,31 @@ object Core {
 
     suspend fun addToPlaylist(id: Int, tracks: List<Track>) =
         call { py.callAttr("add_to_playlist", id, Track.listJson(tracks)); Unit }
+
+    suspend fun renamePlaylist(id: Int, name: String) = call { py.callAttr("rename_playlist", id, name); Unit }
+
+    suspend fun deletePlaylist(id: Int) = call { py.callAttr("delete_playlist", id); Unit }
+
+    /** rows — номера строк в плейлисте (одна песня может стоять в нём дважды). */
+    suspend fun removeFromPlaylist(id: Int, rows: List<Int>) =
+        call { py.callAttr("remove_from_playlist", id, JSONArray(rows).toString()); Unit }
+
+    /** Импорт плейлиста/альбома по ссылке (уже был — обновится, а не задвоится). */
+    suspend fun importPlaylist(text: String): ImportResult = call { importResult(py.callAttr("import_playlist", text).toString()) }
+
+    /** Импортированный плейлист — заново с площадки. */
+    suspend fun refreshPlaylist(id: Int): ImportResult = call { importResult(py.callAttr("refresh_playlist", id).toString()) }
+
+    /** Что открыть по тексту «Поделиться». */
+    suspend fun openLink(text: String): Link = call {
+        val o = JSONObject(py.callAttr("open_link", text).toString())
+        Link(o.getString("kind"), o.getString("source"), o.getString("id"), o.optString("title"),
+             if (o.isNull("track")) null else Track.from(o.getJSONObject("track")))
+    }
+
+    private fun importResult(text: String) = JSONObject(text).let {
+        ImportResult(it.getInt("id"), it.getString("title"), it.getInt("count"), it.optInt("skipped"), it.optBoolean("created"))
+    }
 
     suspend fun saveQueue(tracks: List<Track>) = call { py.callAttr("save_queue", Track.listJson(tracks)); Unit }
 
@@ -148,6 +174,12 @@ object Core {
         if (o.optBoolean("busy")) null
         else SyncResult(o.getInt("playlists"), o.getInt("failed"), o.getInt("created"), o.getInt("updated"), o.getInt("deleted"))
     }
+
+    /**
+     * Синхронизировать все подключённые аккаунты, синхронизированные раньше,
+     * чем maxAge секунд назад (0 — все). Ответ — сколько аккаунтов обновлено.
+     */
+    suspend fun syncAll(maxAge: Double = 0.0): Int = call { JSONObject(py.callAttr("sync_all", maxAge).toString()).length() }
 
     /** Проверка шифра телефона (записать, прочитать, удалить пробную запись). */
     suspend fun vaultSelfTest(): Boolean = call { JSONObject(py.callAttr("vault_selftest").toString()).getBoolean("ok") }

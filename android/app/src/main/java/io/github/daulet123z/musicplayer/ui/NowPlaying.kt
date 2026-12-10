@@ -70,6 +70,7 @@ object NowPlaying {
             c.addListener(listener)
             syncQueue(c)
             sync(c)
+            pending?.let { (tracks, start) -> pending = null; play(tracks, start) }
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -123,13 +124,32 @@ object NowPlaying {
         Core.setSetting("autoplay", on.toString())  // сервис читает её сам при подходе к концу очереди
     }
 
+    /** Что сыграть, как только подключимся к сервису (ссылка «Поделиться» при холодном запуске). */
+    private var pending: Pair<List<Track>, Int>? = null
+
     fun play(tracks: List<Track>, start: Int) {
-        val c = controller ?: return
+        val c = controller ?: run { pending = tracks to start; return }
         error = ""
         // Только mediaId: полный элемент (адрес, обложку) сервис достроит сам.
         c.setMediaItems(tracks.map { MediaItem.Builder().setMediaId(it.toJson().toString()).build() }, start, 0)
         c.prepare()
         c.play()
+    }
+
+    private fun item(track: Track) = MediaItem.Builder().setMediaId(track.toJson().toString()).build()
+
+    /** Сразу после текущей. Очередь пуста — просто сыграть. */
+    fun playNext(track: Track) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) return play(listOf(track), 0)
+        c.addMediaItem(c.currentMediaItemIndex + 1, item(track))
+    }
+
+    /** В конец очереди. */
+    fun addToQueue(track: Track) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) return play(listOf(track), 0)
+        c.addMediaItem(item(track))
     }
 
     fun toggle() {

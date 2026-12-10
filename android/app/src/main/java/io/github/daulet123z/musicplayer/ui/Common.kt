@@ -2,6 +2,7 @@ package io.github.daulet123z.musicplayer.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,9 +48,10 @@ fun Cover(url: String, size: Dp, corner: Dp = 4.dp, modifier: Modifier = Modifie
 
 /** Строка трека в списке: обложка, название, исполнитель, длительность. */
 @Composable
-fun TrackRow(track: Track, current: Boolean, onClick: () -> Unit) {
+fun TrackRow(track: Track, current: Boolean, onLongClick: () -> Unit = { TrackMenu.open(track) }, onClick: () -> Unit) {
+    // Долгое нажатие — меню трека: в плейлист, следующей, нравится…
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick)
+        Modifier.fillMaxWidth().combinedClickable(onLongClick = onLongClick, onClick = onClick)
             .background(if (current) Palette.Selected else Palette.Bg)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
