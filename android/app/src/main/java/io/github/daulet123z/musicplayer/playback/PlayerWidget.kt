@@ -24,6 +24,7 @@ import coil3.toBitmap
 import io.github.daulet123z.musicplayer.MainActivity
 import io.github.daulet123z.musicplayer.R
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -47,18 +48,26 @@ class PlayerWidget : AppWidgetProvider() {
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener({
             val controller = runCatching { future.get() }.getOrNull()
-            controller?.run {
-                when (action) {
-                    PLAY_PAUSE -> if (isPlaying) pause() else {
-                        if (playbackState == Player.STATE_IDLE) prepare()
-                        play()
+            CoroutineScope(Dispatchers.Main).launch {
+                controller?.run {
+                    // Сервис успели остановить (долго стояло на паузе) — очередь пуста:
+                    // возвращаем сохранённую, ту же песню с того же места.
+                    if (mediaItemCount == 0) {
+                        val state = runCatching { Resume.load(context) }.getOrNull()
+                        if (state != null) setMediaItems(state.items, state.index, state.positionMs)
                     }
-                    PREV -> seekToPrevious()
-                    NEXT -> seekToNext()
+                    when (action) {
+                        PLAY_PAUSE -> if (isPlaying) pause() else {
+                            if (playbackState == Player.STATE_IDLE) prepare()
+                            play()
+                        }
+                        PREV -> { if (playbackState == Player.STATE_IDLE) prepare(); seekToPrevious() }
+                        NEXT -> { if (playbackState == Player.STATE_IDLE) prepare(); seekToNext() }
+                    }
                 }
+                // Команда уходит в сервис не мгновенно — отпускаем пульт чуть позже.
+                Handler(Looper.getMainLooper()).postDelayed({ controller?.release(); pending.finish() }, 400)
             }
-            // Команда уходит в сервис не мгновенно — отпускаем пульт чуть позже.
-            Handler(Looper.getMainLooper()).postDelayed({ controller?.release(); pending.finish() }, 400)
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -68,15 +77,23 @@ class PlayerWidget : AppWidgetProvider() {
         private const val NEXT = "io.github.daulet123z.musicplayer.widget.NEXT"
         private val COMMANDS = setOf(PLAY_PAUSE, PREV, NEXT)
 
-        // Что показывать — помнит процесс приложения (сервис и виджет в одном процессе).
+        // Что показывать — помнит процесс приложения (сервис и виджет в одном процессе);
+        // название и исполнителя — ещё и в настройках, на случай если процесс закрыли.
         private var title: String? = null
         private var artist: String = ""
         private var cover: Bitmap? = null
         private var playing = false
-        private var alive = false
 
-        fun update(context: Context, title: String?, artist: String, cover: Bitmap?, playing: Boolean, alive: Boolean) {
-            this.title = title; this.artist = artist; this.cover = cover; this.playing = playing; this.alive = alive
+        fun update(context: Context, title: String?, artist: String, cover: Bitmap?, playing: Boolean) {
+            this.title = title; this.artist = artist; this.cover = cover; this.playing = playing
+            context.getSharedPreferences("widget", Context.MODE_PRIVATE).edit()
+                .putString("title", title).putString("artist", artist).apply()
+            render(context)
+        }
+
+        /** Сервис остановился: песню не стираем, только показываем ▶. */
+        fun paused(context: Context) {
+            playing = false
             render(context)
         }
 
@@ -89,7 +106,12 @@ class PlayerWidget : AppWidgetProvider() {
                 context, 0, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val shown = alive && title != null
+            if (title == null) {
+                val saved = context.getSharedPreferences("widget", Context.MODE_PRIVATE)
+                title = saved.getString("title", null)
+                artist = saved.getString("artist", "") ?: ""
+            }
+            val shown = title != null
             views.setTextViewText(R.id.widget_title, if (shown) title else "Music Player")
             views.setTextViewText(R.id.widget_artist, if (shown) artist else "Нажми, чтобы открыть")
             if (shown && cover != null) views.setImageViewBitmap(R.id.widget_cover, cover)
@@ -122,7 +144,7 @@ class WidgetUpdater(private val context: Context, private val player: Player, pr
                                Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) refresh()
     }
 
-    fun release() = PlayerWidget.update(context, null, "", null, playing = false, alive = false)
+    fun release() = PlayerWidget.paused(context)
 
     private fun refresh() {
         val meta = player.mediaMetadata
@@ -143,9 +165,7 @@ class WidgetUpdater(private val context: Context, private val player: Player, pr
 
     private fun show() {
         val meta = player.mediaMetadata
-        PlayerWidget.update(
-            context, meta.title?.toString()?.takeIf { player.mediaItemCount > 0 }, meta.artist?.toString() ?: "",
-            cover, playing = player.playWhenReady, alive = true,
-        )
+        if (player.mediaItemCount == 0) return PlayerWidget.paused(context)  // пусто — оставляем прежнюю песню
+        PlayerWidget.update(context, meta.title?.toString(), meta.artist?.toString() ?: "", cover, playing = player.playWhenReady)
     }
 }

@@ -43,7 +43,7 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var effects: SoundEffects? = null
     private var widget: WidgetUpdater? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
         super.onCreate()
@@ -65,13 +65,15 @@ class PlaybackService : MediaSessionService() {
         player.addListener(Autoplay(player))
         effects = SoundEffects(player, scope).also(player::addListener)
         widget = WidgetUpdater(this, player, scope).also(player::addListener)
-        scope.launch { runCatching { Sound.load() } }
+        player.addListener(ResumeSaver(this))
+        // Сервис мог подняться без экрана (виджет, наушники) — ядро запускаем сами.
+        scope.launch { runCatching { Core.start(this@PlaybackService); Sound.load() } }
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         session = MediaSession.Builder(this, player)
-            .setCallback(Callback)
+            .setCallback(Callback(this))
             .setSessionActivity(openApp)  // нажатие на уведомление открывает приложение
             .build()
     }
@@ -85,6 +87,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        session?.player?.let { Resume.save(this, it) }
         scope.cancel()
         effects?.release()
         effects = null
@@ -99,11 +102,27 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Экран присылает треки только с mediaId — здесь достраиваем полные элементы. */
-    private object Callback : MediaSession.Callback {
+    private class Callback(private val service: PlaybackService) : MediaSession.Callback {
         override fun onAddMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.map(MediaItems::complete).toMutableList())
+
+        /** Экран блокировки, наушники, Now Bar просят продолжить, а очередь пуста — берём сохранённую. */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val future = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            service.scope.launch {
+                try {
+                    val state = Resume.load(service) ?: throw UnsupportedOperationException("Нечего продолжать")
+                    future.set(MediaSession.MediaItemsWithStartPosition(state.items, state.index, state.positionMs))
+                } catch (err: Exception) {
+                    future.setException(err)
+                }
+            }
+            return future
+        }
     }
 
     /**
