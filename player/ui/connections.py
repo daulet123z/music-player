@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
@@ -226,22 +226,40 @@ class LoginDialog(QDialog):
             super().reject()
 
 
-def qr_image(payload: str, size: int) -> QImage:
-    """QR-код как картинка: чёрные клетки на белом, с белой рамкой (иначе камера не найдёт)."""
+def qr_image(payload: str, scale: int) -> QImage:
+    """QR-код: каждая клетка — ровно scale×scale пикселей, чёрное на белом,
+    с белой рамкой в 4 клетки (без неё камера код не находит).
+
+    Ровные клетки важны: код плотный (≈145×145), и размытые или неодинаковые
+    клетки камера с монитора не читает.
+    """
     import segno  # только здесь: больше нигде не нужен
-    qr = segno.make(payload, error="l", micro=False)
-    matrix = list(qr.matrix_iter(scale=1, border=4))
-    cells = len(matrix)
+    matrix = list(segno.make(payload, error="l", micro=False).matrix_iter(scale=1, border=4))
+    size = len(matrix) * scale
     image = QImage(size, size, QImage.Format.Format_RGB32)
     image.fill(QColor("white"))
     painter = QPainter(image)
-    step = size / cells
     for y, row in enumerate(matrix):
         for x, dark in enumerate(row):
             if dark:
-                painter.fillRect(QRectF(x * step, y * step, step + 0.5, step + 0.5), QColor("black"))
+                painter.fillRect(x * scale, y * scale, scale, scale, QColor("black"))
     painter.end()
     return image
+
+
+def qr_pixmap(payload: str, widget: QWidget) -> QPixmap:
+    """QR для экрана: клетки в целых *физических* пикселях (масштаб Windows
+    125% иначе размазал бы каждую клетку на 1¼ пикселя) и как можно крупнее,
+    но не выше ~75% экрана."""
+    import segno
+    cells = segno.make(payload, error="l", micro=False).symbol_size(border=4)[0]
+    screen = widget.screen()
+    ratio = screen.devicePixelRatio()
+    height = screen.availableGeometry().height() * ratio  # в физических пикселях
+    scale = max(3, min(8, int(height * 0.75 // cells)))
+    pixmap = QPixmap.fromImage(qr_image(payload, scale))
+    pixmap.setDevicePixelRatio(ratio)  # не растягивать: 1 пиксель картинки = 1 пиксель экрана
+    return pixmap
 
 
 PHONE_SC_HELP = """<p>Обычно SoundCloud проще подключить прямо на телефоне: <b>Подключения → SoundCloud →
@@ -268,8 +286,8 @@ class PhoneQrDialog(QDialog):
         self.setWindowTitle(f"{source.title}: вход на телефоне")
         self.setMinimumWidth(620)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
         self.info = QLabel(wordWrap=True)
         self.info.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(self.info)
@@ -306,11 +324,10 @@ class PhoneQrDialog(QDialog):
         self.edit.hide()
         self.show_btn.hide()
         self.info.setText(
-            f"<p>На телефоне: <b>Music Player → Подключения → {self.source.title} → "
-            "«Сканировать QR с ПК»</b> и наведи камеру на код.</p>"
-            "<p style='color:#ff4e45'>В этом коде — вход в твой аккаунт. Не показывай его никому "
-            "и не фотографируй.</p>")
-        self.qr.setPixmap(QPixmap.fromImage(qr_image(make_payload(self.source.name, text), 560)))
+            f"На телефоне: <b>Подключения → {self.source.title} → «Сканировать QR с ПК»</b>, "
+            "держи телефон в 20–30 см, чтобы код занял почти весь кадр. "
+            "<span style='color:#ff4e45'>В коде — вход в аккаунт: не показывай его никому.</span>")
+        self.qr.setPixmap(qr_pixmap(make_payload(self.source.name, text), self))
         self.qr.show()
         self._timer.start()
         self._tick()

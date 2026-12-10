@@ -18,11 +18,15 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def test_qr_image_is_square_black_and_white():
+def test_qr_image_has_whole_pixel_cells():
     app()
-    image = qr_image(make_payload("ytmusic", "cookie: a=1"), 300)
-    assert image.width() == image.height() == 300
-    assert image.pixelColor(2, 2).name() == "#ffffff"  # белая рамка вокруг кода
+    image = qr_image(make_payload("ytmusic", "cookie: a=1"), 5)
+    cells = image.width() // 5
+    assert image.width() == image.height() == cells * 5  # ровно 5 пикселей на клетку
+    assert image.pixelColor(2, 2).name() == "#ffffff"   # белая рамка вокруг кода
+    # левый верхний «глаз» начинается сразу за рамкой в 4 клетки
+    assert image.pixelColor(4 * 5, 4 * 5).name() == "#000000"
+    assert image.pixelColor(4 * 5 - 1, 4 * 5 - 1).name() == "#ffffff"
 
 
 def test_dialog_asks_for_tokens_then_shows_qr():

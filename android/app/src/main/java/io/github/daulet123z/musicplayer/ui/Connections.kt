@@ -36,7 +36,6 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.github.daulet123z.musicplayer.core.Account
 import io.github.daulet123z.musicplayer.core.Core
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,18 +90,29 @@ fun ConnectionsScreen() {
 
     fun scanQr() {
         val scanner = GmsBarcodeScanning.getClient(
-            context, GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build())
-        scope.launch {
-            try {
-                val code = scanner.startScan().await()
+            context,
+            GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .enableAutoZoom()  // код плотный: сканер сам приблизит, если он мелкий в кадре
+                .build(),
+        )
+        // Закрыли сканер (Назад) — задача «отменена»; это не ошибка, просто молчим.
+        scanner.startScan()
+            .addOnSuccessListener { code ->
                 message = "Проверяю вход…"
-                connected(Core.importLogin(code.rawValue ?: error("QR не прочитался")))
-            } catch (err: MlKitException) {
-                message = if (err.errorCode == MlKitException.CANCELLED) "" else "Сканер: ${err.message}"
-            } catch (err: Exception) {
-                message = err.message ?: "Не получилось войти"
+                scope.launch {
+                    message = try {
+                        connected(Core.importLogin(code.rawValue ?: error("QR не прочитался")))
+                        message
+                    } catch (err: Exception) {
+                        err.message ?: "Не получилось войти"
+                    }
+                }
             }
-        }
+            .addOnFailureListener { err ->
+                message = if (err is MlKitException && err.errorCode == MlKitException.CANCELLED) ""
+                          else "Сканер не запустился: ${err.message}"
+            }
     }
 
     if (soundCloudLogin) {
