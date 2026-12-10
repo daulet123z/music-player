@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.chaquo.python")
 }
 
 android {
@@ -15,6 +16,9 @@ android {
         targetSdk = 37       // S24 Ultra — Android 17
         versionCode = 1
         versionName = "0.1"
+        // Только 64-битный ARM: это все современные телефоны, в том числе S24.
+        // Каждая лишняя архитектура — ещё десятки МБ Python в APK.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     buildFeatures {
@@ -29,4 +33,36 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.compose.foundation:foundation")
+}
+
+// --- Python (Chaquopy) ------------------------------------------------------
+// Общий код с ПК-версией — папка player/ в корне репозитория — копируется в
+// сборку как есть, кроме того, что нужно только на ПК: окно (ui/, Qt) и
+// движок (engine.py, libmpv).
+val sharedPython = layout.buildDirectory.dir("shared-python")
+val syncSharedPython = tasks.register<Sync>("syncSharedPython") {
+    from(rootDir.resolve("../player")) {
+        into("player")
+        exclude("**/__pycache__/**", "ui/**", "engine.py")
+    }
+    into(sharedPython)
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }
+    .configureEach { dependsOn(syncSharedPython) }
+
+chaquopy {
+    defaultConfig {
+        version = "3.15"   // как на ПК: одинаковый Python — одинаковое поведение
+        pip {
+            install("requests")
+            install("ytmusicapi")
+            install("yt-dlp")
+        }
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir(sharedPython)
+        }
+    }
 }
