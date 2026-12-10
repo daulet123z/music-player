@@ -6,3 +6,10 @@ libs/*.exe
 .pytest_cache/
 build/
 dist/
+# Android
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/app/build/
+android/.idea/
+*.apk
