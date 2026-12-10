@@ -59,6 +59,9 @@ class SearchState {
     var loading by mutableStateOf(false)
     var error by mutableStateOf("")
     var searched by mutableStateOf(false)
+    var cards by mutableStateOf<List<io.github.daulet123z.musicplayer.core.BrowseItem>>(emptyList())
+    /** Открытые поверх поиска страницы (альбом, исполнитель…); последняя — сверху. */
+    var pages by mutableStateOf<List<Page>>(emptyList())
 }
 
 private val SOURCES = listOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud")
@@ -78,6 +81,12 @@ fun SearchScreen(state: SearchState) {
         state.error = ""
         val source = state.source
         scope.launch {
+            // Карточки (исполнители, альбомы) — отдельно: не ждём их ради треков.
+            state.cards = emptyList()
+            launch {
+                val cards = runCatching { Core.searchCollections(source, query) }.getOrDefault(emptyList())
+                if (source == state.source && query == state.query.trim()) state.cards = cards
+            }
             try {
                 val found = Core.search(source, query)
                 if (source == state.source) state.results = found
@@ -90,6 +99,12 @@ fun SearchScreen(state: SearchState) {
         }
     }
 
+    state.pages.lastOrNull()?.let { page ->
+        val back = { state.pages = state.pages.dropLast(1) }
+        androidx.activity.compose.BackHandler(onBack = back)
+        PageScreen(page, onBack = back, onOpen = { state.pages = state.pages + it })
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("Поиск")
         TextField(
@@ -135,6 +150,11 @@ fun SearchScreen(state: SearchState) {
             state.searched && state.results.isEmpty() -> EmptyState(AppIcons.Search, "Ничего не нашлось", "Попробуй написать иначе")
             !state.searched -> EmptyState(AppIcons.Search, "Что послушаем?", "Ищи на YouTube Music и SoundCloud")
             else -> LazyColumn(Modifier.fillMaxSize()) {
+                if (state.cards.isNotEmpty()) item(key = "cards") {
+                    Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
+                        CardRow(state.cards) { state.pages = state.pages + pageFor(state.source, it) }
+                    }
+                }
                 itemsIndexed(state.results, key = { i, t -> "$i:${t.id}" }) { i, track ->
                     TrackRow(track, current = NowPlaying.track == track) { hideKeyboard(); NowPlaying.play(state.results, i) }
                 }

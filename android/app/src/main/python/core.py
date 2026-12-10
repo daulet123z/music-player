@@ -143,6 +143,18 @@ def radio(track_json: str) -> str:
     return _tracks(_source(track.source).get_radio(track))
 
 
+def artist_radio(source: str, artist_id: str, name: str = "") -> str:
+    """Радио исполнителя (как кнопка «Радио» на его странице на ПК)."""
+    src = _source(source)
+    return _tracks(src.get_artist_radio(src.get_artist(artist_id, name)))
+
+
+def related(track_json: str) -> str:
+    """Похожие на трек — для автоплея, когда очередь кончилась."""
+    track = track_from_json(track_json)
+    return _tracks(_source(track.source).get_related(track))
+
+
 # --- Воспроизведение --------------------------------------------------------
 
 def resolve(track_json: str) -> str:

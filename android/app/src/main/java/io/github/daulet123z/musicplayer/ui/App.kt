@@ -42,6 +42,7 @@ fun App() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     val search = remember { SearchState() }
+    LaunchedEffect(Unit) { NowPlaying.loadSettings() }
     // Позиция песни для ползунков: плеер о ней не сообщает, спрашиваем сами, пока играет.
     LaunchedEffect(NowPlaying.playing) {
         while (NowPlaying.playing) {

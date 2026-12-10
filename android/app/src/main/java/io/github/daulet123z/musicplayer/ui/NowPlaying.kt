@@ -14,6 +14,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Track
 import io.github.daulet123z.musicplayer.playback.MediaItems
 import io.github.daulet123z.musicplayer.playback.PlaybackService
@@ -47,6 +48,9 @@ object NowPlaying {
     var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
         private set
     var error by mutableStateOf("")
+        private set
+    /** Автоплей: похожие после очереди. Настройка общая с ПК по имени — «autoplay». */
+    var autoplay by mutableStateOf(true)
         private set
 
     val track: Track? get() = queue.getOrNull(index)
@@ -109,6 +113,15 @@ object NowPlaying {
     }
 
     // --- Команды -------------------------------------------------------------
+
+    suspend fun loadSettings() {
+        autoplay = runCatching { Core.setting("autoplay") }.getOrDefault("null") != "false"
+    }
+
+    suspend fun setAutoplay(on: Boolean) {
+        autoplay = on
+        Core.setSetting("autoplay", on.toString())  // сервис читает её сам при подходе к концу очереди
+    }
 
     fun play(tracks: List<Track>, start: Int) {
         val c = controller ?: return

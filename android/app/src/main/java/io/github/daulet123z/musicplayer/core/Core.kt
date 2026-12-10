@@ -66,6 +66,13 @@ object Core {
     suspend fun radio(track: Track): List<Track> =
         call { Track.list(py.callAttr("radio", track.toJson().toString()).toString()) }
 
+    suspend fun artistRadio(source: String, id: String, name: String = ""): List<Track> =
+        call { Track.list(py.callAttr("artist_radio", source, id, name).toString()) }
+
+    /** Похожие на трек — для автоплея. */
+    suspend fun related(track: Track): List<Track> =
+        call { Track.list(py.callAttr("related", track.toJson().toString()).toString()) }
+
     // --- Воспроизведение -----------------------------------------------------
 
     suspend fun resolve(track: Track): Stream = call {

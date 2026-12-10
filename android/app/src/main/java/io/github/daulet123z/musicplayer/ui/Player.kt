@@ -99,6 +99,7 @@ fun FullPlayer(onClose: () -> Unit) {
     var dragged by remember { mutableFloatStateOf(0f) }
     // Пока палец на ползунке — показываем его положение, а перематываем, когда отпустил.
     var seeking by remember { mutableStateOf<Float?>(null) }
+    var showQueue by remember { mutableStateOf(false) }
     val duration = NowPlaying.duration
     val shown = seeking?.toDouble() ?: NowPlaying.position
 
@@ -117,10 +118,17 @@ fun FullPlayer(onClose: () -> Unit) {
             IconButton(onClick = onClose) { Icon(AppIcons.Collapse, "Свернуть", tint = Palette.Text, modifier = Modifier.size(32.dp)) }
             Text("Сейчас играет", color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
             Text("${NowPlaying.index + 1} из ${NowPlaying.queue.size}", color = Palette.Text3, fontSize = 13.sp)
+            IconButton(onClick = { showQueue = !showQueue }) {
+                Icon(AppIcons.Queue, "Очередь", tint = if (showQueue) Palette.Text else Palette.Text2)
+            }
         }
-        Spacer(Modifier.weight(1f))
-        Cover(track.thumbnail, 0.dp, corner = 8.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
-        Spacer(Modifier.weight(1f))
+        if (showQueue) {
+            QueuePanel(Modifier.weight(3f))
+        } else {
+            Spacer(Modifier.weight(1f))
+            Cover(track.thumbnail, 0.dp, corner = 8.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+            Spacer(Modifier.weight(1f))
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(track.title, color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
@@ -206,5 +214,47 @@ private fun SeekBar(fraction: Float, enabled: Boolean, onSeeking: (Float) -> Uni
         val thumb = if (drag != null) 18.dp else 12.dp
         Box(Modifier.offset { IntOffset(((width * f) - (thumb.toPx() / 2)).toInt(), 0) }
                 .size(thumb).clip(CircleShape).background(Palette.Text))
+    }
+}
+
+/** Очередь: что играет и что дальше; нажатие — перейти. Сверху — автоплей. */
+@Composable
+private fun QueuePanel(modifier: Modifier) {
+    val scope = rememberCoroutineScope()
+    val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = maxOf(NowPlaying.index, 0))
+    Column(modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth().clickable { scope.launch { NowPlaying.setAutoplay(!NowPlaying.autoplay) } }
+                .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Автоплей", color = Palette.Text, fontSize = 15.sp)
+                Text("Похожие треки, когда очередь кончится", color = Palette.Text2, fontSize = 12.sp)
+            }
+            androidx.compose.material3.Switch(
+                checked = NowPlaying.autoplay,
+                onCheckedChange = { on -> scope.launch { NowPlaying.setAutoplay(on) } },
+                colors = androidx.compose.material3.SwitchDefaults.colors(
+                    checkedThumbColor = Palette.Bg, checkedTrackColor = Palette.Text,
+                    uncheckedThumbColor = Palette.Text2, uncheckedTrackColor = Palette.Surface,
+                ),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        androidx.compose.foundation.lazy.LazyColumn(state = list, modifier = Modifier.fillMaxWidth()) {
+            items(NowPlaying.queue.size) { i ->
+                val t = NowPlaying.queue[i]
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                        .background(if (i == NowPlaying.index) Palette.Selected else Palette.Bg)
+                        .clickable { NowPlaying.skipTo(i) }.padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Cover(t.thumbnail, 40.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.title, color = if (i < NowPlaying.index) Palette.Text3 else Palette.Text, fontSize = 14.sp,
+                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.artist, color = Palette.Text2, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
 }

@@ -59,6 +59,9 @@ class FakeSource(Source):
     def logout(self):
         self._account = ""
 
+    def get_related(self, track, limit=20):
+        return [Track("fake", "r1", "Похожий", "Кто-то")]
+
     def get_account_playlists(self):
         return [RemotePlaylist("fake", "PL1", "Мой плейлист", [SONG])], 0
 
@@ -165,3 +168,9 @@ def test_login_restored_on_start(tmp_path, monkeypatch):
     again = FakeSource()
     accounts = json.loads(module.start(str(tmp_path), FakeCipher(), {"fake": again}))
     assert again.restored == {"token": "токен"} and accounts[0]["account"] == "Даулет"
+
+
+def test_related_and_radio(core):
+    song = json.dumps(core._track_dict(SONG))
+    assert [t["id"] for t in json.loads(core.related(song))] == ["r1"]
+    assert [t["id"] for t in json.loads(core.radio(song))] == ["v1", "r1"]  # радио по умолчанию: сам трек + похожие

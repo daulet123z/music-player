@@ -60,6 +60,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(Recovery(player))
+        player.addListener(Autoplay(player))
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -133,6 +134,41 @@ class PlaybackService : MediaSessionService() {
                 player.hasNextMediaItem() && skipped++ < 3 -> {
                     player.seekToNextMediaItem()
                     player.prepare()
+                    player.play()
+                }
+            }
+        }
+    }
+
+    /**
+     * Автоплей, как на ПК: заиграл последний трек очереди — заранее подбираем
+     * похожие и дописываем в конец (без повторов). Если очередь успела
+     * кончиться, пока подбирали, — играем дальше сразу. Живёт в сервисе,
+     * поэтому работает и с выключенным экраном. Выключатель — настройка
+     * «autoplay» в базе (по умолчанию включён); с повтором не нужен.
+     */
+    private inner class Autoplay(private val player: ExoPlayer) : Player.Listener {
+        private var seed: String? = null  // для какого трека уже подбирали
+
+        override fun onEvents(p: Player, events: Player.Events) {
+            if (!events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
+                                    Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) return
+            val item = player.currentMediaItem ?: return
+            if (player.hasNextMediaItem() || player.repeatMode != Player.REPEAT_MODE_OFF || seed == item.mediaId) return
+            seed = item.mediaId
+            scope.launch {
+                val enabled = runCatching { Core.setting("autoplay") }.getOrDefault("null") != "false"
+                val found = if (enabled) runCatching { Core.related(MediaItems.track(item)) }.getOrNull() else null
+                if (found == null) { seed = null; return@launch }  // выключен или ошибка — спросим в следующий раз
+                val queue = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+                if (queue.none { it.mediaId == item.mediaId }) return@launch  // пока подбирали, очередь заменили
+                val known = queue.map { MediaItems.track(it).let { t -> t.source + t.id } }.toSet()
+                val fresh = found.filter { it.source + it.id !in known }.distinctBy { it.source + it.id }
+                if (fresh.isEmpty()) return@launch
+                val ended = player.playbackState == Player.STATE_ENDED
+                player.addMediaItems(fresh.map(MediaItems::build))
+                if (ended) {
+                    player.seekToNextMediaItem()
                     player.play()
                 }
             }
