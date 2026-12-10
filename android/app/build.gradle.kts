@@ -34,6 +34,9 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.compose.foundation:foundation")
+    // Обложки по сети: Coil (загрузка, кэш в памяти и на диске)
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
 }
 
 // --- Python (Chaquopy) ------------------------------------------------------
