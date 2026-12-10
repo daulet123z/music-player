@@ -97,15 +97,24 @@ fun SoundCloudLogin(onDone: (List<Account>) -> Unit, onCancel: () -> Unit) {
     }
 }
 
+/** Адреса, cookie которых смотрим: мобильный сайт живёт на m.soundcloud.com, вход — на secure. */
+private val COOKIE_URLS = listOf(
+    "https://soundcloud.com", "https://m.soundcloud.com", "https://secure.soundcloud.com",
+    "https://api-auth.soundcloud.com", "https://api-v2.soundcloud.com",
+)
+
+private fun cookiesAt(url: String): Map<String, String> =
+    (CookieManager.getInstance().getCookie(url) ?: "").split(";").map { it.trim() }.mapNotNull {
+        val parts = it.split("=", limit = 2)
+        if (parts.size == 2) parts[0] to parts[1] else null
+    }.toMap()
+
 /** «oauth_token=…; oauth_refresh_token=…» — когда оба уже есть; иначе null. */
 private fun soundCloudTokens(): String? {
-    val cookies = CookieManager.getInstance().getCookie("https://soundcloud.com") ?: return null
-    val values = cookies.split(";").map { it.trim() }.mapNotNull {
-        val (name, value) = it.split("=", limit = 2).takeIf { p -> p.size == 2 } ?: return@mapNotNull null
-        name to value
-    }.toMap()
-    val access = values["oauth_token"]?.takeIf { it.isNotBlank() } ?: return null
-    val refresh = values["oauth_refresh_token"]?.takeIf { it.isNotBlank() } ?: return null
+    // На телефоне сайт мобильный: токены он кладёт в cookie именно m.soundcloud.com.
+    val merged = COOKIE_URLS.map(::cookiesAt).fold(emptyMap<String, String>()) { acc, c -> acc + c }
+    val access = merged["oauth_token"]?.takeIf { it.isNotBlank() } ?: return null
+    val refresh = merged["oauth_refresh_token"]?.takeIf { it.isNotBlank() } ?: return null
     return "oauth_token=$access; oauth_refresh_token=$refresh"
 }
 

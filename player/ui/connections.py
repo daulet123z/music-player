@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextE
 from ..login_transfer import make_payload
 
 from ..sources import Source
+from ..sources.soundcloud import LoginError, parse_credentials
 from .tasks import run_in_background
 
 
@@ -297,12 +298,15 @@ class PhoneQrDialog(QDialog):
         layout.addWidget(self.edit)
         self.qr = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.qr)
+        self.error = QLabel(wordWrap=True, styleSheet="color: #ff4e45;")
+        self.error.hide()
+        layout.addWidget(self.error)
         self.timer_label = QLabel(objectName="ConnectionAbout", alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.timer_label)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
         self.show_btn = QPushButton("Показать QR", objectName="PrimaryButton")
-        self.show_btn.clicked.connect(lambda: self._show_qr(self.edit.toPlainText()))
+        self.show_btn.clicked.connect(self._show_pasted)
         close_btn = QPushButton("Закрыть", objectName="PillButton")
         close_btn.clicked.connect(self.reject)
         buttons.addWidget(self.show_btn)
@@ -316,6 +320,25 @@ class PhoneQrDialog(QDialog):
             self.qr.hide()
         else:
             self._show_qr(text)
+
+    def _show_pasted(self) -> None:
+        """Проверить вставленное (как окно входа на ПК) и только тогда показать QR."""
+        text = self.edit.toPlainText().strip()
+        try:
+            if not text:
+                raise LoginError("Сначала вставь сюда oauth_token и oauth_refresh_token из нового окна инкогнито "
+                                 "(шаги выше) — QR строится из них.")
+            if self.source.name == "soundcloud":
+                _access, refresh = parse_credentials(text)
+                if not refresh:
+                    raise LoginError("Нужен ещё oauth_refresh_token — без него вход на телефоне "
+                                     "проживёт меньше суток. Вставь его с новой строки.")
+        except LoginError as err:
+            self.error.setText(str(err))
+            self.error.show()
+            return
+        self.error.hide()
+        self._show_qr(text)
 
     def _show_qr(self, text: str) -> None:
         text = text.strip()

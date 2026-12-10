@@ -109,8 +109,12 @@ fun ConnectionsScreen() {
                     }
                 }
             }
+            .addOnCanceledListener { message = "" }
             .addOnFailureListener { err ->
-                message = if (err is MlKitException && err.errorCode == MlKitException.CANCELLED) ""
+                // Закрыли сканер — Google сообщает это ошибкой CODE_SCANNER_CANCELLED («Failed to scan code»).
+                val cancelled = err is MlKitException &&
+                    err.errorCode in setOf(MlKitException.CANCELLED, MlKitException.CODE_SCANNER_CANCELLED)
+                message = if (cancelled) ""
                           else "Сканер не запустился: ${err.message}"
             }
     }

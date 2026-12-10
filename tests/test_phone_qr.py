@@ -33,7 +33,9 @@ def test_dialog_asks_for_tokens_then_shows_qr():
     app()
     dialog = PhoneQrDialog(FakeSource(), None)
     assert dialog.qr.isHidden() and not dialog.edit.isHidden()
-    dialog.edit.setPlainText("eyJ.token\nrefresh")
+    dialog.show_btn.click()  # пусто — объясняет, а не молчит
+    assert not dialog.error.isHidden() and dialog.qr.isHidden()
+    dialog.edit.setPlainText("eyJhbGciOi.eyJzdWIiOjF9.sig\nAbCdEfGhIjKlMnOpQrStUv")
     dialog.show_btn.click()
     assert not dialog.qr.isHidden() and dialog.qr.pixmap() is not None
     assert dialog._timer.isActive()
