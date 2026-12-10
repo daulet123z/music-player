@@ -44,8 +44,11 @@ class PlayerWidget : AppWidgetProvider() {
         val action = intent.action
         if (action !in COMMANDS) return super.onReceive(context, intent)
         val pending = goAsync()
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
+        // Из приёмника сигналов подключаться к сервису нельзя (Android роняет
+        // приложение) — подключаемся от имени всего приложения.
+        val app = context.applicationContext
+        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
         future.addListener({
             val controller = runCatching { future.get() }.getOrNull()
             CoroutineScope(Dispatchers.Main).launch {
@@ -53,7 +56,7 @@ class PlayerWidget : AppWidgetProvider() {
                     // Сервис успели остановить (долго стояло на паузе) — очередь пуста:
                     // возвращаем сохранённую, ту же песню с того же места.
                     if (mediaItemCount == 0) {
-                        val state = runCatching { Resume.load(context) }.getOrNull()
+                        val state = runCatching { Resume.load(app) }.getOrNull()
                         if (state != null) setMediaItems(state.items, state.index, state.positionMs)
                     }
                     when (action) {
@@ -68,7 +71,7 @@ class PlayerWidget : AppWidgetProvider() {
                 // Команда уходит в сервис не мгновенно — отпускаем пульт чуть позже.
                 Handler(Looper.getMainLooper()).postDelayed({ controller?.release(); pending.finish() }, 400)
             }
-        }, ContextCompat.getMainExecutor(context))
+        }, ContextCompat.getMainExecutor(app))
     }
 
     companion object {
