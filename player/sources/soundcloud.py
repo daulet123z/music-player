@@ -182,6 +182,16 @@ class SoundCloudAPI:
             return response.json()
         raise AssertionError("unreachable")
 
+    def send(self, method: str, path: str, json_body: dict | None = None) -> dict:
+        """Изменяющий запрос (PUT/POST) от имени вошедшего аккаунта."""
+        token = self.auth()
+        if not token:
+            raise LoginError("Вход в SoundCloud не выполнен или устарел")
+        response = self.session.request(method, API + path, params={"client_id": self.client_id()},
+                                        json=json_body, headers={"Authorization": f"OAuth {token}"}, timeout=20)
+        response.raise_for_status()
+        return response.json() if response.content else {}
+
     def pages(self, path: str, limit: int = 200, **params) -> list[dict]:
         """Все элементы списка с постраничной выдачей (next_href)."""
         items: list[dict] = []
@@ -506,6 +516,25 @@ class SoundCloudSource(Source):
         if self.secret_changed:
             self.secret_changed(self._secret())  # запомнить id на будущее
         return self._user_id
+
+    def add_to_account_playlist(self, remote_id: str, tracks: list[Track]) -> None:
+        ids = [int(t.id) for t in tracks if t.source == self.name and t.id.isdigit()]
+        if not ids:
+            raise ValueError("В плейлист SoundCloud можно добавить только трек с SoundCloud")
+        try:
+            if remote_id == LIKES_ID:  # «Понравившиеся» — это лайки
+                for track_id in ids:
+                    self.api.send("PUT", f"/users/{self._my_id()}/track_likes/{track_id}")
+                return
+            # API меняет плейлист целиком: текущий список треков + новые.
+            data = self.api.get(f"/playlists/{remote_id}")
+            if int((data.get("user") or {}).get("id") or 0) != self._my_id():
+                raise ValueError("Это чужой плейлист SoundCloud — добавлять в него можно только автору")
+            current = [int(t["id"]) for t in data.get("tracks") or []]
+            self.api.send("PUT", f"/playlists/{remote_id}", {"playlist": {"tracks": current + ids}})
+        except requests.HTTPError as err:
+            print(f"SoundCloud: добавить в плейлист не удалось: {err}")
+            raise ValueError("SoundCloud не дал добавить трек в плейлист") from err
 
     def _likes(self) -> RemotePlaylist:
         items = self.api.pages(f"/users/{self._my_id()}/track_likes")

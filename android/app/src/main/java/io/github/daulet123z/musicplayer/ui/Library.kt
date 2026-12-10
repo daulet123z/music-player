@@ -63,6 +63,9 @@ object LibraryStore {
     var version by mutableIntStateOf(0)
         private set
 
+    /** Для действий, которые должны дойти до конца, даже если меню уже закрыли. */
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
     fun changed() { version++ }
 }
 
@@ -349,7 +352,7 @@ object TrackMenu {
 @Composable
 fun TrackMenuSheet() {
     val track = TrackMenu.track ?: return
-    val scope = rememberCoroutineScope()
+    val scope = LibraryStore.scope  // меню закрывается сразу — действие должно доработать
     val context = LocalContext.current
     var choosing by remember(track) { mutableStateOf(false) }
     var creating by remember(track) { mutableStateOf(false) }
@@ -357,13 +360,21 @@ fun TrackMenuSheet() {
     var playlists by remember(track) { mutableStateOf<List<Playlist>>(emptyList()) }
     LaunchedEffect(track) {
         liked = Core.isLiked(track)
-        playlists = Core.playlists().filter { it.own }
+        // Свои — все; плейлисты аккаунта — только той же площадки, что и песня
+        // (песню с YouTube Music в плейлист SoundCloud не положить).
+        playlists = Core.playlists().filter { it.own || it.synced == track.source }
     }
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     fun addTo(id: Int, name: String) = scope.launch {
-        Core.addToPlaylist(id, listOf(track))
-        LibraryStore.changed()
-        toast("Добавлено в «$name»")
+        try {
+            Core.addToPlaylist(id, listOf(track))
+            LibraryStore.changed()
+            toast("Добавлено в «$name»")
+        } catch (err: kotlinx.coroutines.CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            Toast.makeText(context, err.message ?: "Не получилось добавить", Toast.LENGTH_LONG).show()
+        }
     }
 
     ModalBottomSheet(onDismissRequest = TrackMenu::close, containerColor = Palette.Surface) {
@@ -394,7 +405,7 @@ fun TrackMenuSheet() {
             MenuItem(AppIcons.Add, "Новый плейлист…") { creating = true }
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(playlists, key = { it.id }) { p ->
-                    MenuItem(AppIcons.Playlist, p.name, "${p.count} треков") { addTo(p.id, p.name); TrackMenu.close() }
+                    MenuItem(AppIcons.Playlist, p.name, "${p.count} треков • ${kindTitle(p)}") { addTo(p.id, p.name); TrackMenu.close() }
                 }
             }
         }

@@ -516,6 +516,25 @@ class YouTubeMusicSource(Source):
         with self._lock:
             self._account_yt, self._account_headers, self._account = None, None, ""
 
+    def add_to_account_playlist(self, remote_id: str, tracks: list[Track]) -> None:
+        client = self._account_client()
+        if client is None:
+            raise LoginError("Вход в YouTube Music не выполнен")
+        ids = [t.id for t in tracks if t.source == self.name]
+        if not ids:
+            raise ValueError("В плейлист YouTube Music можно добавить только песню с YouTube Music")
+        if remote_id == LIKED_ID:  # «Понравившаяся музыка» — это лайки
+            for video_id in ids:
+                client.rate_song(video_id, "LIKE")
+            return
+        try:
+            result = client.add_playlist_items(remote_id, ids, duplicates=True)
+        except Exception as err:  # noqa: BLE001 — ytmusicapi бросает что угодно
+            print(f"YouTube Music: добавить в плейлист не удалось: {type(err).__name__}: {err}")
+            raise ValueError("YouTube Music не дал добавить: похоже, это чужой плейлист") from err
+        if "SUCCEEDED" not in str((result or {}).get("status", "")):
+            raise ValueError("YouTube Music не дал добавить: похоже, это чужой плейлист")
+
     def _account_client(self) -> YTMusic | None:
         """Клиент со входом (None — входа нет). Сеть при первом вызове — только из фона."""
         with self._lock:

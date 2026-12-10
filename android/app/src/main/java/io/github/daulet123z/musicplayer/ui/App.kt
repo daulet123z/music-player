@@ -55,8 +55,11 @@ fun App() {
         if (runCatching { Core.syncAll(maxAge = 30 * 60.0) }.getOrDefault(0) > 0) LibraryStore.changed()
     }
     // «Поделиться → Music Player»: песню — играть, плейлист или исполнителя — открыть в поиске.
-    LaunchedEffect(SharedLink.text) {
-        val text = SharedLink.text ?: return@LaunchedEffect
+    // Ключ эффекта не трогаем: раньше обнуление SharedLink.text перезапускало
+    // эффект и отменяло открытие ссылки на полпути («coroutine was canceled»).
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { SharedLink.text }.collect { shared ->
+        val text = shared ?: return@collect
         SharedLink.text = null
         android.widget.Toast.makeText(context, "Открываю ссылку…", android.widget.Toast.LENGTH_SHORT).show()
         try {
@@ -71,8 +74,11 @@ fun App() {
                     search.pages = search.pages + Page.Collection(link.source, item)
                 }
             }
+        } catch (err: kotlinx.coroutines.CancellationException) {
+            throw err
         } catch (err: Exception) {
             android.widget.Toast.makeText(context, err.message ?: "Не получилось открыть ссылку", android.widget.Toast.LENGTH_LONG).show()
+        }
         }
     }
     // Позиция песни для ползунков: плеер о ней не сообщает, спрашиваем сами, пока играет.

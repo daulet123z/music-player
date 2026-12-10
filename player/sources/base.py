@@ -225,6 +225,12 @@ class Source(ABC):
     def logout(self) -> None:
         """Забыть вход (сам secret удаляет окно)."""
 
+    def add_to_account_playlist(self, remote_id: str, tracks: list[Track]) -> None:
+        """Добавить треки в плейлист аккаунта НА ПЛОЩАДКЕ (remote_id — как при
+        синхронизации; «Понравившиеся» — лайк). Иначе следующая синхронизация
+        стёрла бы песню, добавленную только у нас. Сеть — только из фона."""
+        raise NotImplementedError(f"В плейлисты {self.title or self.name} добавлять пока нельзя")
+
     def get_account_playlists(self) -> tuple[list[RemotePlaylist], int]:
         """Все плейлисты аккаунта вместе с треками + сколько не удалось загрузить.
         Долго (сеть) — только из фона."""

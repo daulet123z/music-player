@@ -230,8 +230,16 @@ def create_playlist(name: str) -> int:
 
 
 def add_to_playlist(playlist_id: int, tracks_json: str) -> None:
+    """В свой плейлист — в базу. В плейлист аккаунта — сначала на площадку
+    (иначе следующая синхронизация стёрла бы песню), потом и в базу, чтобы
+    она появилась сразу."""
     tracks = [track_from_json(d) for d in json.loads(tracks_json)]
-    _db(lambda: _library.add_to_playlist(int(playlist_id), tracks))
+    pid = int(playlist_id)
+    synced = _db(lambda: _library.playlist_synced(pid))
+    if synced:
+        _, remote_id = _db(lambda: _library.playlist_remote(pid))
+        _source(synced).add_to_account_playlist(remote_id, tracks)
+    _db(lambda: _library.add_to_playlist(pid, tracks))
 
 
 def rename_playlist(playlist_id: int, name: str) -> None:

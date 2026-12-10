@@ -69,6 +69,11 @@ class FakeSource(Source):
     def get_playlist(self, ref):
         return RemotePlaylist("fake", ref, "Чужой плейлист", [SONG, SONG], skipped=1)
 
+    added = None
+
+    def add_to_account_playlist(self, remote_id, tracks):
+        self.added = (remote_id, [t.id for t in tracks])
+
     def open_link(self, url):
         if "fake.example" not in url:
             return None
@@ -234,3 +239,17 @@ def test_sync_all(core):
     core.login("fake", "token")
     assert json.loads(core.sync_all())["fake"]["playlists"] == 1
     assert json.loads(core.sync_all(max_age=3600)) == {}  # только что синхронизировали
+
+
+def test_add_to_account_playlist_goes_to_platform(core):
+    core.login("fake", "token")
+    core.sync("fake")
+    [synced] = [p for p in json.loads(core.playlists()) if p["synced"]]
+    other = Track("fake", "v9", "Новая", "Кто-то")
+    core.add_to_playlist(synced["id"], json.dumps([core._track_dict(other)]))
+    assert core.fake.added == ("PL1", ["v9"])  # на площадку
+    assert [t["id"] for t in json.loads(core.playlist_tracks(synced["id"]))][-1] == "v9"  # и сразу у нас
+    own = core.create_playlist("Своё")
+    core.fake.added = None
+    core.add_to_playlist(own, json.dumps([core._track_dict(other)]))
+    assert core.fake.added is None  # свой плейлист — только в базе
