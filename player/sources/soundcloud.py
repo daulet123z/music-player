@@ -536,6 +536,29 @@ class SoundCloudSource(Source):
             print(f"SoundCloud: добавить в плейлист не удалось: {err}")
             raise ValueError("SoundCloud не дал добавить трек в плейлист") from err
 
+    def remove_from_account_playlist(self, remote_id: str, items: list[tuple[Track, int]]) -> None:
+        try:
+            if remote_id == LIKES_ID:
+                for track, _ in items:
+                    self.api.send("DELETE", f"/users/{self._my_id()}/track_likes/{track.id}")
+                return
+            data = self.api.get(f"/playlists/{remote_id}")
+            if int((data.get("user") or {}).get("id") or 0) != self._my_id():
+                raise ValueError("Это чужой плейлист SoundCloud — убирать из него может только автор")
+            wanted = {(t.id, n) for t, n in items}
+            seen: dict[str, int] = {}
+            keep = []
+            for t in data.get("tracks") or []:
+                tid = str(t["id"])
+                n = seen.get(tid, 0)
+                seen[tid] = n + 1
+                if (tid, n) not in wanted:
+                    keep.append(int(tid))
+            self.api.send("PUT", f"/playlists/{remote_id}", {"playlist": {"tracks": keep}})
+        except requests.HTTPError as err:
+            print(f"SoundCloud: убрать из плейлиста не удалось: {err}")
+            raise ValueError("SoundCloud не дал убрать трек из плейлиста") from err
+
     def _likes(self) -> RemotePlaylist:
         items = self.api.pages(f"/users/{self._my_id()}/track_likes")
         tracks = [to_track(i["track"]) for i in items if i.get("track")]

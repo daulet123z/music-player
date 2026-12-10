@@ -241,11 +241,24 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                      color = Palette.Text3, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
             }
             itemsIndexed(list, key = { i, t -> "$i:${t.source}:${t.id}" }) { i, t ->
-                // В своём плейлисте меню умеет убрать песню, в «Понравившихся» — снять лайк.
-                val remove: (() -> Unit)? = when {
-                    playlist == null -> { { scope.launch { Core.setLiked(t, false); LibraryStore.changed() } } }
-                    playlist.own -> { { scope.launch { Core.removeFromPlaylist(playlist.id, listOf(i)); LibraryStore.changed() } } }
-                    else -> null
+                // Меню умеет убрать песню из плейлиста (в плейлисте аккаунта — и на
+                // площадке), в «Понравившихся» — снять лайк.
+                val remove: () -> Unit = if (playlist == null) {
+                    { LibraryStore.scope.launch { Core.setLiked(t, false); LibraryStore.changed() } }
+                } else {
+                    {
+                        LibraryStore.scope.launch {
+                            try {
+                                Core.removeFromPlaylist(playlist.id, listOf(i))
+                                Toast.makeText(context, "Убрано из «${playlist.name}»", Toast.LENGTH_SHORT).show()
+                            } catch (err: kotlinx.coroutines.CancellationException) {
+                                throw err
+                            } catch (err: Exception) {
+                                Toast.makeText(context, err.message ?: "Не получилось убрать", Toast.LENGTH_LONG).show()
+                            }
+                            LibraryStore.changed()
+                        }
+                    }
                 }
                 TrackRow(t, NowPlaying.track == t, onLongClick = { TrackMenu.open(t, remove) }) { NowPlaying.play(list, i) }
             }
@@ -411,7 +424,7 @@ fun TrackMenuSheet() {
                 }
             }
             TrackMenu.remove?.let { remove ->
-                MenuItem(AppIcons.Clear, "Убрать отсюда") { remove(); TrackMenu.close() }
+                MenuItem(AppIcons.Clear, "Убрать из этого плейлиста") { remove(); TrackMenu.close() }
             }
         } else {
             MenuItem(AppIcons.Add, "Новый плейлист…") { creating = true }

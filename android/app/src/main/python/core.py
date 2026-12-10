@@ -313,7 +313,19 @@ def delete_playlist(playlist_id: int) -> None:
 def remove_from_playlist(playlist_id: int, rows_json: str) -> None:
     """rows — номера строк в плейлисте (с нуля): одна песня может стоять дважды."""
     rows = [int(r) for r in json.loads(rows_json)]
-    _db(lambda: _library.remove_from_playlist(int(playlist_id), rows))
+    pid = int(playlist_id)
+    synced = _db(lambda: _library.playlist_synced(pid))
+    if synced:
+        # Плейлист аккаунта — сначала убрать на площадке (иначе синхронизация вернёт песню).
+        tracks = _db(lambda: _library.playlist_tracks(pid))
+        items = []
+        for row in rows:
+            track = tracks[row]
+            occurrence = sum(1 for t in tracks[:row] if (t.source, t.id) == (track.source, track.id))
+            items.append((track, occurrence))
+        _, remote_id = _db(lambda: _library.playlist_remote(pid))
+        _source(synced).remove_from_account_playlist(remote_id, items)
+    _db(lambda: _library.remove_from_playlist(pid, rows))
 
 
 def _save_remote(remote: RemotePlaylist) -> dict:

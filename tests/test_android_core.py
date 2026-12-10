@@ -85,6 +85,11 @@ class FakeSource(Source):
     def add_to_account_playlist(self, remote_id, tracks):
         self.added = (remote_id, [t.id for t in tracks])
 
+    removed = None
+
+    def remove_from_account_playlist(self, remote_id, items):
+        self.removed = (remote_id, [(t.id, n) for t, n in items])
+
     def open_link(self, url):
         if "fake.example" not in url:
             return None
@@ -287,3 +292,13 @@ def test_downloads(core, tmp_path):
     assert core.delete_all_downloads() == 1
     assert json.loads(core.downloaded_keys()) == []
     assert not list((tmp_path / "downloads").iterdir())
+
+
+def test_remove_from_account_playlist_goes_to_platform(core):
+    core.login("fake", "token")
+    core.sync("fake")
+    [synced] = [p for p in json.loads(core.playlists()) if p["synced"]]
+    core.add_to_playlist(synced["id"], json.dumps([core._track_dict(SONG)]))  # теперь v1 дважды
+    core.remove_from_playlist(synced["id"], "[1]")
+    assert core.fake.removed == ("PL1", [("v1", 1)])  # именно второе вхождение
+    assert len(json.loads(core.playlist_tracks(synced["id"]))) == 1

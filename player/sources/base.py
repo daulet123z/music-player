@@ -231,6 +231,12 @@ class Source(ABC):
         стёрла бы песню, добавленную только у нас. Сеть — только из фона."""
         raise NotImplementedError(f"В плейлисты {self.title or self.name} добавлять пока нельзя")
 
+    def remove_from_account_playlist(self, remote_id: str, items: list[tuple[Track, int]]) -> None:
+        """Убрать треки из плейлиста аккаунта НА ПЛОЩАДКЕ. items — (трек, какое
+        это по счёту вхождение этого трека в плейлисте, с нуля): одна песня
+        может стоять дважды, убрать надо именно ту. «Понравившиеся» — снять лайк."""
+        raise NotImplementedError(f"Из плейлистов {self.title or self.name} убирать пока нельзя")
+
     def get_account_playlists(self) -> tuple[list[RemotePlaylist], int]:
         """Все плейлисты аккаунта вместе с треками + сколько не удалось загрузить.
         Долго (сеть) — только из фона."""

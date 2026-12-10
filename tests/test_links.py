@@ -73,3 +73,34 @@ def test_open_link_picks_source(ytm):
     assert open_link("смотри https://youtu.be/abc", sources).kind == "track"
     with pytest.raises(LinkError):
         open_link("https://example.org", sources)
+
+
+def test_ytmusic_remove_picks_right_occurrence(monkeypatch):
+    source = YouTubeMusicSource()
+
+    class Client:
+        removed = None
+
+        def get_playlist(self, pid, limit=None):
+            return {"tracks": [{"videoId": "a", "setVideoId": "s1"}, {"videoId": "b", "setVideoId": "s2"},
+                               {"videoId": "a", "setVideoId": "s3"}]}
+
+        def remove_playlist_items(self, pid, videos):
+            Client.removed = videos
+            return "STATUS_SUCCEEDED"
+
+    monkeypatch.setattr(source, "_account_client", lambda: Client())
+    source.remove_from_account_playlist("PL1", [(Track("ytmusic", "a", "A"), 1)])
+    assert Client.removed == [{"videoId": "a", "setVideoId": "s3"}]
+    with pytest.raises(ValueError, match="Не нашёл"):
+        source.remove_from_account_playlist("PL1", [(Track("ytmusic", "zz", "Z"), 0)])
+
+
+def test_soundcloud_remove_keeps_other_tracks(monkeypatch):
+    source = SoundCloudSource()
+    monkeypatch.setattr(source, "_my_id", lambda: 5)
+    monkeypatch.setattr(source.api, "get", lambda path, **kw: {"user": {"id": 5}, "tracks": [{"id": 1}, {"id": 2}, {"id": 1}]})
+    sent = []
+    monkeypatch.setattr(source.api, "send", lambda method, path, body=None: sent.append((method, path, body)))
+    source.remove_from_account_playlist("77", [(Track("soundcloud", "1", "X"), 0)])
+    assert sent == [("PUT", "/playlists/77", {"playlist": {"tracks": [2, 1]}})]

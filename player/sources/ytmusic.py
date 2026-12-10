@@ -535,6 +535,36 @@ class YouTubeMusicSource(Source):
         if "SUCCEEDED" not in str((result or {}).get("status", "")):
             raise ValueError("YouTube Music не дал добавить: похоже, это чужой плейлист")
 
+    def remove_from_account_playlist(self, remote_id: str, items: list[tuple[Track, int]]) -> None:
+        client = self._account_client()
+        if client is None:
+            raise LoginError("Вход в YouTube Music не выполнен")
+        if remote_id == LIKED_ID:
+            for track, _ in items:
+                client.rate_song(track.id, "INDIFFERENT")
+            return
+        # Убрать из плейлиста можно только по setVideoId — id строки плейлиста.
+        wanted = {(t.id, n) for t, n in items}
+        seen: dict[str, int] = {}
+        targets = []
+        for item in client.get_playlist(remote_id, limit=None).get("tracks") or []:
+            video_id = item.get("videoId")
+            if not video_id:
+                continue
+            n = seen.get(video_id, 0)
+            seen[video_id] = n + 1
+            if (video_id, n) in wanted and item.get("setVideoId"):
+                targets.append({"videoId": video_id, "setVideoId": item["setVideoId"]})
+        if len(targets) != len(wanted):
+            raise ValueError("Не нашёл песню в плейлисте на YouTube Music — нажми «Обновить» в библиотеке")
+        try:
+            result = client.remove_playlist_items(remote_id, targets)
+        except Exception as err:  # noqa: BLE001
+            print(f"YouTube Music: убрать из плейлиста не удалось: {type(err).__name__}: {err}")
+            raise ValueError("YouTube Music не дал убрать песню: похоже, это чужой плейлист") from err
+        if "SUCCEEDED" not in str(result):
+            raise ValueError("YouTube Music не дал убрать песню: похоже, это чужой плейлист")
+
     def _account_client(self) -> YTMusic | None:
         """Клиент со входом (None — входа нет). Сеть при первом вызове — только из фона."""
         with self._lock:
