@@ -409,6 +409,10 @@ class SoundCloudSource(Source):
         path = Path(downloads[0].get("filepath") or ydl.prepare_filename(info))
         if not path.is_file():
             raise RuntimeError(f"yt-dlp не сохранил файл ({path.name})")
+        # Кусочки склеены каждый со своим оглавлением — плеер на телефоне видел
+        # бы только первые ~10 с. Ставим одно оглавление на весь файл.
+        from ..mp4fix import merge_sidx
+        merge_sidx(path)
         return path
 
     # --- Аккаунт ------------------------------------------------------------------

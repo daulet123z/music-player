@@ -38,6 +38,7 @@ _engine_dir: Path | None = None     # свежий yt-dlp, скачанный к
 # нас из разных фоновых потоков. Поэтому вся работа с базой — в одном потоке.
 _db_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library")
 _syncing: set[str] = set()
+_checked_files: set[str] = set()  # скачанное, которое уже проверили mp4fix в этот запуск
 _sync_lock = threading.Lock()
 
 
@@ -169,6 +170,11 @@ def resolve(track_json: str) -> str:
     track = track_from_json(track_json)
     downloaded = _db(lambda: _library.download_path(track))
     if downloaded:
+        if downloaded.suffix == ".m4a" and str(downloaded) not in _checked_files:
+            # Скачанное до починки: одно оглавление вместо кусочного (см. player/mp4fix.py).
+            from player.mp4fix import merge_sidx
+            merge_sidx(downloaded)
+            _checked_files.add(str(downloaded))
         return _dumps({"uri": str(downloaded), "headers": {}, "offline": True})
     stream = _source(track.source).resolve(track)
     return _dumps({"uri": stream.uri, "headers": dict(stream.headers), "offline": False})
