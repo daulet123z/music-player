@@ -150,21 +150,41 @@ class SoundCloudAPI:
         self.auth: Callable[[], str] = lambda: ""
         self._client_id = ""
         self._lock = threading.Lock()
+        # Запасной ключ, если со страницы не достали (сеть моргнула): ключ из
+        # токена входа. Задаёт источник; "" — нет входа.
+        self.fallback_client_id: Callable[[], str] = lambda: ""
 
     def client_id(self, fresh: bool = False) -> str:
         with self._lock:
             if fresh or not self._client_id:
-                self._client_id = self._fetch_client_id()
+                try:
+                    self._client_id = self._fetch_client_id()
+                except (RuntimeError, requests.RequestException) as err:
+                    # Один сбой не должен останавливать музыку: прежний ключ или ключ из входа.
+                    spare = self._client_id or self.fallback_client_id()
+                    if not spare:
+                        raise RuntimeError("Не удалось получить ключ SoundCloud (client_id) — "
+                                           "нет сети или сайт поменялся") from err
+                    print(f"SoundCloud: ключ со страницы не получен ({type(err).__name__}), беру запасной")
+                    self._client_id = spare
             return self._client_id
 
     def _fetch_client_id(self) -> str:
         # Ключ лежит в одном из JS-файлов главной страницы — обычно в последних.
-        page = self.session.get("https://soundcloud.com/", timeout=15).text
-        for src in reversed(re.findall(r'<script[^>]+src="([^"]+)"', page)):
-            script = self.session.get(src, timeout=15).text
-            match = re.search(r'client_id\s*:\s*"([0-9a-zA-Z]{32})"', script)
-            if match:
-                return match.group(1)
+        # Сеть на телефоне иногда моргает — вторая попытка.
+        for attempt in range(2):
+            try:
+                page = self.session.get("https://soundcloud.com/", timeout=15).text
+                for src in reversed(re.findall(r'<script[^>]+src="([^"]+)"', page)):
+                    script = self.session.get(src, timeout=15).text
+                    match = re.search(r'client_id\s*[:=]\s*"([0-9a-zA-Z]{32})"', script)
+                    if match:
+                        return match.group(1)
+            except requests.RequestException:
+                if attempt:
+                    raise
+            if attempt == 0:
+                time.sleep(1)
         raise RuntimeError("Не удалось получить ключ SoundCloud (client_id) — сайт поменялся?")
 
     def get(self, path: str, token: str | None = None, **params) -> dict | list:
@@ -214,6 +234,7 @@ class SoundCloudSource(Source):
     def __init__(self) -> None:
         self.api = SoundCloudAPI()
         self.api.auth = self._access_token
+        self.api.fallback_client_id = self._token_client_id
         self._account = ""
         self._user_id = 0
         self._access = ""      # токен доступа (JWT, живёт меньше суток)
@@ -475,6 +496,10 @@ class SoundCloudSource(Source):
             if not self._access or (token_claims(self._access).get("exp", time.time() + 1) <= time.time()):
                 return ""
             return self._access
+
+    def _token_client_id(self) -> str:
+        claims = token_claims(self._access or "")
+        return str(claims.get("client_id") or claims.get("azp") or claims.get("cid") or "")
 
     def _do_refresh(self) -> None:
         """Обменять токен обновления на новую пару. Вызывать под _auth_lock."""

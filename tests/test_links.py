@@ -104,3 +104,35 @@ def test_soundcloud_remove_keeps_other_tracks(monkeypatch):
     monkeypatch.setattr(source.api, "send", lambda method, path, body=None: sent.append((method, path, body)))
     source.remove_from_account_playlist("77", [(Track("soundcloud", "1", "X"), 0)])
     assert sent == [("PUT", "/playlists/77", {"playlist": {"tracks": [2, 1]}})]
+
+
+def test_soundcloud_client_id_survives_network_blip(monkeypatch):
+    """Страница не ответила — не падаем: прежний ключ или ключ из входа."""
+    import requests
+    from player.sources.soundcloud import SoundCloudAPI
+
+    api = SoundCloudAPI()
+    monkeypatch.setattr("player.sources.soundcloud.time.sleep", lambda s: None)
+
+    def boom(*a, **k):
+        raise requests.ConnectionError("нет сети")
+    monkeypatch.setattr(api.session, "get", boom)
+
+    with pytest.raises(RuntimeError):
+        api.client_id()  # ни ключа, ни входа — честная ошибка
+    api.fallback_client_id = lambda: "T" * 32
+    assert api.client_id() == "T" * 32  # ключ из входа
+    api.fallback_client_id = lambda: ""
+    assert api.client_id(fresh=True) == "T" * 32  # прежний ключ остаётся
+
+
+def test_soundcloud_client_id_from_page(monkeypatch):
+    from player.sources.soundcloud import SoundCloudAPI
+
+    class Resp:
+        def __init__(self, text): self.text = text
+    pages = {"https://soundcloud.com/": '<script crossorigin src="https://a-v2.sndcdn.com/assets/1.js"></script>',
+             "https://a-v2.sndcdn.com/assets/1.js": 'x={client_id:"' + "A1" * 16 + '"}'}
+    api = SoundCloudAPI()
+    monkeypatch.setattr(api.session, "get", lambda url, **k: Resp(pages[url]))
+    assert api.client_id() == "A1" * 16
