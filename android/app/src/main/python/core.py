@@ -1,0 +1,299 @@
+"""Ядро Android-приложения: единственная дверь из Kotlin в общий код с ПК.
+
+Kotlin зовёт функции этого модуля (через Chaquopy) из фоновых потоков и
+получает ответы строкой JSON — так на стороне Kotlin не нужно разбирать
+объекты Python, хватает обычного org.json.
+
+Что внутри — тот же код, что у ПК-плеера: площадки (player/sources),
+база (player/library.py), тексты (player/lyrics.py), хранилище входа
+(player/vault.py). Здесь только склейка, своей логики минимум.
+
+Ошибки: функция бросает исключение — Kotlin получает его как PyException
+и показывает текст пользователю. Тексты ошибок площадок уже по-русски.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Callable
+
+from player.library import Library
+from player.lyrics import find_lyrics
+from player.sources import ArtistPage, BrowseItem, RemotePlaylist, Source, Track
+from player.vault import Cipher, Vault
+
+_sources: dict[str, Source] = {}
+_vault: Vault | None = None
+_library: Library | None = None
+# SQLite в Python работает только из потока, где база открыта, а Kotlin зовёт
+# нас из разных фоновых потоков. Поэтому вся работа с базой — в одном потоке.
+_db_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library")
+_syncing: set[str] = set()
+_sync_lock = threading.Lock()
+
+
+# --- Запуск -----------------------------------------------------------------
+
+def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = None) -> str:
+    """Открыть базу и хранилище в папке приложения, восстановить входы.
+
+    sources — только для тестов (подменные площадки); в приложении None.
+    Повторный вызов (Activity пересоздали) ничего не делает.
+    """
+    global _vault, _library
+    if _library is not None:
+        return _accounts_json()
+    data = Path(data_dir)
+    # yt-dlp и requests ищут домашнюю папку для своего кэша; на Android её нет.
+    os.environ.setdefault("HOME", str(data))
+    os.environ.setdefault("XDG_CACHE_HOME", str(data / "cache"))
+
+    _library = _db(lambda: Library(data / "library.db"))
+    _vault = Vault(data / "accounts", cipher)
+    if sources is None:
+        from player.sources.soundcloud import SoundCloudSource
+        from player.sources.ytmusic import YouTubeMusicSource
+        sources = {"ytmusic": YouTubeMusicSource(), "soundcloud": SoundCloudSource()}
+    _sources.update(sources)
+    for name, source in _sources.items():
+        # Токены, обновлённые площадкой сами (SoundCloud — раз в сутки), сразу
+        # в хранилище: старые после обновления уже не действуют.
+        source.secret_changed = lambda secret, name=name: _vault.save(name, secret)
+        secret = _vault.load(name)
+        if secret:
+            try:
+                source.restore_login(secret)
+            except Exception as err:  # испорченная запись — просто «не подключено»
+                print(f"Не удалось восстановить вход {name}: {err}")
+    return _accounts_json()
+
+
+def _db(fn: Callable[[], Any]) -> Any:
+    return _db_thread.submit(fn).result()
+
+
+def _source(name: str) -> Source:
+    try:
+        return _sources[name]
+    except KeyError:
+        raise ValueError(f"Неизвестная площадка: {name}") from None
+
+
+# --- JSON туда и обратно ----------------------------------------------------
+
+def _track_dict(track: Track) -> dict:
+    return asdict(track)
+
+
+def track_from_json(text: str | dict) -> Track:
+    d = json.loads(text) if isinstance(text, str) else dict(text)
+    d["artists"] = tuple(tuple(a) for a in d.get("artists") or ())
+    return Track(**d)
+
+
+def _tracks(tracks: list[Track]) -> str:
+    return json.dumps([_track_dict(t) for t in tracks], ensure_ascii=False)
+
+
+def _item_dict(item: BrowseItem) -> dict:
+    return asdict(item)
+
+
+def _playlist_dict(p: RemotePlaylist) -> dict:
+    return {"source": p.source, "id": p.id, "title": p.title, "skipped": p.skipped,
+            "tracks": [_track_dict(t) for t in p.tracks]}
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+# --- Поиск и просмотр -------------------------------------------------------
+
+def search(source: str, query: str) -> str:
+    return _tracks(_source(source).search(query))
+
+
+def search_collections(source: str, query: str) -> str:
+    return _dumps([_item_dict(i) for i in _source(source).search_collections(query)])
+
+
+def get_playlist(source: str, ref: str) -> str:
+    return _dumps(_playlist_dict(_source(source).get_playlist(ref)))
+
+
+def get_artist(source: str, artist_id: str, name: str = "") -> str:
+    page: ArtistPage = _source(source).get_artist(artist_id, name)
+    return _dumps({
+        "source": page.source, "id": page.id, "name": page.name, "thumbnail": page.thumbnail,
+        "about": page.about, "kind": page.kind, "radio_id": page.radio_id,
+        "sections": [{"title": s.title,
+                      "tracks": [_track_dict(t) for t in s.tracks],
+                      "items": [_item_dict(i) for i in s.items]} for s in page.sections],
+    })
+
+
+def radio(track_json: str) -> str:
+    track = track_from_json(track_json)
+    return _tracks(_source(track.source).get_radio(track))
+
+
+# --- Воспроизведение --------------------------------------------------------
+
+def resolve(track_json: str) -> str:
+    """Прямая ссылка на звук + заголовки, с которыми её качать."""
+    track = track_from_json(track_json)
+    downloaded = _db(lambda: _library.download_path(track))
+    if downloaded:
+        return _dumps({"uri": str(downloaded), "headers": {}, "offline": True})
+    stream = _source(track.source).resolve(track)
+    return _dumps({"uri": stream.uri, "headers": dict(stream.headers), "offline": False})
+
+
+def forget(track_json: str) -> None:
+    """Ссылка протухла (плеер получил 403) — следующий resolve возьмёт свежую."""
+    track = track_from_json(track_json)
+    _source(track.source).forget(track)
+
+
+# --- Тексты песен -----------------------------------------------------------
+
+def lyrics(track_json: str) -> str:
+    """Текст песни: из кэша базы, иначе из сети (и в кэш). "null" — текста нет."""
+    track = track_from_json(track_json)
+    hit, data = _db(lambda: _library.cached_lyrics(track))
+    if not hit:
+        found = find_lyrics(track, _source(track.source))
+        data = found.to_json() if found else None
+        _db(lambda: _library.save_lyrics(track, data))
+    if not data:
+        return "null"
+    result = json.loads(data)
+    result["shift"] = _db(lambda: _library.lyrics_shift(track))
+    return _dumps(result)
+
+
+def set_lyrics_shift(track_json: str, shift: float) -> None:
+    track = track_from_json(track_json)
+    _db(lambda: _library.set_lyrics_shift(track, float(shift)))
+
+
+# --- Библиотека: лайки, плейлисты, очередь, настройки -----------------------
+
+def liked() -> str:
+    return _tracks(_db(_library.liked_tracks))
+
+
+def is_liked(track_json: str) -> bool:
+    track = track_from_json(track_json)
+    return _db(lambda: _library.is_liked(track))
+
+
+def set_liked(track_json: str, value: bool) -> None:
+    track = track_from_json(track_json)
+    _db(lambda: _library.set_liked(track, bool(value)))
+
+
+def playlists() -> str:
+    def collect():
+        return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid)}
+                for pid, name, count in _library.playlists()]
+    return _dumps(_db(collect))
+
+
+def playlist_tracks(playlist_id: int) -> str:
+    return _tracks(_db(lambda: _library.playlist_tracks(int(playlist_id))))
+
+
+def create_playlist(name: str) -> int:
+    return _db(lambda: _library.create_playlist(name))
+
+
+def add_to_playlist(playlist_id: int, tracks_json: str) -> None:
+    tracks = [track_from_json(d) for d in json.loads(tracks_json)]
+    _db(lambda: _library.add_to_playlist(int(playlist_id), tracks))
+
+
+def save_queue(tracks_json: str) -> None:
+    tracks = [track_from_json(d) for d in json.loads(tracks_json)]
+    _db(lambda: _library.save_queue(tracks))
+
+
+def load_queue() -> str:
+    return _tracks(_db(_library.load_queue))
+
+
+def get_setting(key: str) -> str:
+    return _dumps(_db(lambda: _library.get_setting(key)))
+
+
+def set_setting(key: str, value_json: str) -> None:
+    value = json.loads(value_json)
+    _db(lambda: _library.set_setting(key, value))
+
+
+# --- Аккаунты площадок ------------------------------------------------------
+
+def _accounts_json() -> str:
+    def last_sync(name):
+        return _db(lambda: _library.get_setting(f"last_sync_{name}"))
+    return _dumps([{
+        "source": name, "title": getattr(s, "title", name), "account": s.account,
+        "warning": s.account_warning() if s.account else "",
+        "syncing": name in _syncing, "last_sync": last_sync(name),
+    } for name, s in _sources.items()])
+
+
+def accounts() -> str:
+    return _accounts_json()
+
+
+def login(source: str, text: str) -> str:
+    """Войти по cookie/токену (как в окне «Подключения» на ПК); затем — sync."""
+    src = _source(source)
+    secret = src.login(text)
+    _vault.save(source, secret)
+    return _accounts_json()
+
+
+def logout(source: str) -> str:
+    src = _source(source)
+    src.logout()
+    _vault.delete(source)
+    _db(lambda: (_library.remove_synced_playlists(source),
+                 _library.set_setting(f"last_sync_{source}", None)))
+    return _accounts_json()
+
+
+def sync(source: str) -> str:
+    """Загрузить плейлисты аккаунта в базу. Ответ — что изменилось."""
+    src = _source(source)
+    if not src.account:
+        raise ValueError(f"{getattr(src, 'title', source)}: аккаунт не подключён")
+    with _sync_lock:
+        if source in _syncing:
+            return _dumps({"busy": True})
+        _syncing.add(source)
+    try:
+        remotes, failed = src.get_account_playlists()
+        result = _db(lambda: _library.sync_playlists(source, remotes, complete=failed == 0))
+        _db(lambda: _library.set_setting(f"last_sync_{source}", time.time()))
+    finally:
+        _syncing.discard(source)
+    return _dumps({"playlists": len(remotes), "failed": failed, "created": result.created,
+                   "updated": result.updated, "deleted": result.deleted})
+
+
+def vault_selftest() -> str:
+    """Проверка шифра телефона: записать, прочитать, удалить пробную запись."""
+    data = {"check": "проверка", "time": time.time()}
+    _vault.save("_selftest", data)
+    on_disk = (_vault.folder / "_selftest.bin").read_bytes()
+    ok = _vault.load("_selftest") == data and "проверка".encode() not in on_disk
+    _vault.delete("_selftest")
+    return _dumps({"ok": ok, "bytes": len(on_disk)})

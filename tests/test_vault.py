@@ -28,3 +28,24 @@ def test_vault_corrupted_file_is_none(tmp_path):
     vault = Vault(tmp_path)
     (tmp_path / "x.bin").write_bytes(b"not a dpapi blob")
     assert vault.load("x") is None
+
+
+class XorCipher:
+    """Подменный шифр — как тот, что на Android подставляет приложение."""
+
+    def protect(self, data: bytes) -> bytes:
+        return bytes(b ^ 0x5A for b in data)
+
+    def unprotect(self, data: bytes) -> bytes:
+        if not data.startswith(bytes([ord("{") ^ 0x5A])):
+            raise RuntimeError("чужой ключ")  # Keystore бросает свои исключения, не OSError
+        return self.protect(data)
+
+
+def test_vault_with_custom_cipher(tmp_path):
+    vault = Vault(tmp_path, XorCipher())
+    vault.save("soundcloud", {"token": "секрет"})
+    assert "секрет".encode() not in (tmp_path / "soundcloud.bin").read_bytes()
+    assert vault.load("soundcloud") == {"token": "секрет"}
+    (tmp_path / "soundcloud.bin").write_bytes(b"garbage")
+    assert vault.load("soundcloud") is None

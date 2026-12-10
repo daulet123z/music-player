@@ -1,0 +1,88 @@
+package io.github.daulet123z.musicplayer.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/*
+ * Модели — те же, что в player/sources/base.py на ПК. Ядро (python/core.py)
+ * отдаёт их строкой JSON, здесь — разбор в обычные классы Kotlin.
+ */
+
+/** Трек. Ссылки на поток здесь нет: она протухает, её берут перед игрой (Core.resolve). */
+data class Track(
+    val source: String,
+    val id: String,
+    val title: String,
+    val artist: String = "",
+    val album: String = "",
+    val duration: Double? = null,
+    val kind: String = "song",
+    val thumbnail: String = "",
+    /** Исполнители со ссылкой на страницу: (имя, id на площадке). */
+    val artists: List<Pair<String, String>> = emptyList(),
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("source", source).put("id", id).put("title", title).put("artist", artist)
+        .put("album", album).put("duration", duration ?: JSONObject.NULL).put("kind", kind)
+        .put("thumbnail", thumbnail)
+        .put("artists", JSONArray(artists.map { JSONArray(listOf(it.first, it.second)) }))
+
+    companion object {
+        fun from(o: JSONObject) = Track(
+            source = o.getString("source"),
+            id = o.getString("id"),
+            title = o.getString("title"),
+            artist = o.optString("artist"),
+            album = o.optString("album"),
+            duration = if (o.isNull("duration")) null else o.getDouble("duration"),
+            kind = o.optString("kind", "song"),
+            thumbnail = o.optString("thumbnail"),
+            artists = o.optJSONArray("artists").objects { a -> (a as JSONArray).let { it.getString(0) to it.getString(1) } },
+        )
+
+        fun list(text: String): List<Track> = JSONArray(text).objects { from(it as JSONObject) }
+
+        fun listJson(tracks: List<Track>): String = JSONArray(tracks.map { it.toJson() }).toString()
+    }
+}
+
+/** Прямая ссылка на звук и заголовки, с которыми её можно качать. */
+data class Stream(val uri: String, val headers: Map<String, String>, val offline: Boolean)
+
+/** Карточка: альбом, плейлист или исполнитель. */
+data class BrowseItem(val kind: String, val id: String, val title: String, val subtitle: String, val thumbnail: String) {
+    companion object {
+        fun from(o: JSONObject) = BrowseItem(o.getString("kind"), o.getString("id"), o.getString("title"),
+                                             o.optString("subtitle"), o.optString("thumbnail"))
+    }
+}
+
+data class RemotePlaylist(val source: String, val id: String, val title: String, val tracks: List<Track>, val skipped: Int)
+
+data class ArtistSection(val title: String, val tracks: List<Track>, val items: List<BrowseItem>)
+
+data class ArtistPage(
+    val source: String, val id: String, val name: String, val thumbnail: String,
+    val about: String, val kind: String, val radioId: String, val sections: List<ArtistSection>,
+)
+
+/** Строка текста песни; time — секунда начала (у несинхронного текста — 0). */
+data class LyricLine(val time: Double, val text: String)
+
+/** shift — сдвиг текста относительно звука, секунды (пользователь подгоняет сам). */
+data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String, val shift: Double)
+
+/** Свой плейлист в базе; synced — площадка, откуда синхронизирован (null — свой). */
+data class Playlist(val id: Int, val name: String, val count: Int, val synced: String?)
+
+data class Account(
+    val source: String, val title: String, val account: String,
+    val warning: String, val syncing: Boolean, val lastSync: Double?,
+) {
+    val connected get() = account.isNotEmpty()
+}
+
+data class SyncResult(val playlists: Int, val failed: Int, val created: Int, val updated: Int, val deleted: Int)
+
+internal fun <T> JSONArray?.objects(convert: (Any) -> T): List<T> =
+    if (this == null) emptyList() else (0 until length()).map { convert(get(it)) }

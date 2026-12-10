@@ -1,0 +1,150 @@
+package io.github.daulet123z.musicplayer.core
+
+import android.content.Context
+import com.chaquo.python.PyObject
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Ядро приложения: всё, что умеет общий с ПК код на Python (python/core.py).
+ *
+ * Все функции — suspend и выполняются в фоновом потоке: сеть и база не
+ * тормозят экран. Ошибка площадки приходит исключением CoreError с текстом,
+ * который можно показать пользователю как есть.
+ */
+object Core {
+    private lateinit var py: PyObject
+
+    /** Запустить Python, открыть базу и хранилище, восстановить входы. */
+    suspend fun start(context: Context): List<Account> = call {
+        if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
+        py = Python.getInstance().getModule("core")
+        accounts(py.callAttr("start", context.filesDir.absolutePath, KeystoreCipher()).toString())
+    }
+
+    // --- Поиск и просмотр ----------------------------------------------------
+
+    suspend fun search(source: String, query: String): List<Track> =
+        call { Track.list(py.callAttr("search", source, query).toString()) }
+
+    suspend fun searchCollections(source: String, query: String): List<BrowseItem> =
+        call { JSONArray(py.callAttr("search_collections", source, query).toString()).objects { BrowseItem.from(it as JSONObject) } }
+
+    suspend fun playlist(source: String, ref: String): RemotePlaylist = call {
+        val o = JSONObject(py.callAttr("get_playlist", source, ref).toString())
+        RemotePlaylist(o.getString("source"), o.getString("id"), o.getString("title"),
+                       Track.list(o.getJSONArray("tracks").toString()), o.optInt("skipped"))
+    }
+
+    suspend fun artist(source: String, id: String, name: String = ""): ArtistPage = call {
+        val o = JSONObject(py.callAttr("get_artist", source, id, name).toString())
+        ArtistPage(
+            o.getString("source"), o.getString("id"), o.getString("name"), o.optString("thumbnail"),
+            o.optString("about"), o.optString("kind"), o.optString("radio_id"),
+            o.getJSONArray("sections").objects { s ->
+                s as JSONObject
+                ArtistSection(s.getString("title"), Track.list(s.getJSONArray("tracks").toString()),
+                              s.getJSONArray("items").objects { BrowseItem.from(it as JSONObject) })
+            },
+        )
+    }
+
+    suspend fun radio(track: Track): List<Track> =
+        call { Track.list(py.callAttr("radio", track.toJson().toString()).toString()) }
+
+    // --- Воспроизведение -----------------------------------------------------
+
+    suspend fun resolve(track: Track): Stream = call {
+        val o = JSONObject(py.callAttr("resolve", track.toJson().toString()).toString())
+        val h = o.getJSONObject("headers")
+        Stream(o.getString("uri"), h.keys().asSequence().associateWith { h.getString(it) }, o.getBoolean("offline"))
+    }
+
+    /** Ссылка протухла — следующий resolve возьмёт свежую. */
+    suspend fun forget(track: Track) = call { py.callAttr("forget", track.toJson().toString()); Unit }
+
+    // --- Тексты --------------------------------------------------------------
+
+    /** null — у песни текста нет. */
+    suspend fun lyrics(track: Track): Lyrics? = call {
+        val text = py.callAttr("lyrics", track.toJson().toString()).toString()
+        if (text == "null") null else JSONObject(text).let { o ->
+            Lyrics(
+                o.getJSONArray("lines").objects { (it as JSONArray).let { l -> LyricLine(l.getDouble(0), l.getString(1)) } },
+                o.getBoolean("synced"), o.optString("source"), o.optDouble("shift", 0.0),
+            )
+        }
+    }
+
+    suspend fun setLyricsShift(track: Track, shift: Double) =
+        call { py.callAttr("set_lyrics_shift", track.toJson().toString(), shift); Unit }
+
+    // --- Библиотека ----------------------------------------------------------
+
+    suspend fun liked(): List<Track> = call { Track.list(py.callAttr("liked").toString()) }
+
+    suspend fun isLiked(track: Track): Boolean = call { py.callAttr("is_liked", track.toJson().toString()).toBoolean() }
+
+    suspend fun setLiked(track: Track, liked: Boolean) =
+        call { py.callAttr("set_liked", track.toJson().toString(), liked); Unit }
+
+    suspend fun playlists(): List<Playlist> = call {
+        JSONArray(py.callAttr("playlists").toString()).objects { p ->
+            p as JSONObject
+            Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"), if (p.isNull("synced")) null else p.getString("synced"))
+        }
+    }
+
+    suspend fun playlistTracks(id: Int): List<Track> = call { Track.list(py.callAttr("playlist_tracks", id).toString()) }
+
+    suspend fun createPlaylist(name: String): Int = call { py.callAttr("create_playlist", name).toInt() }
+
+    suspend fun addToPlaylist(id: Int, tracks: List<Track>) =
+        call { py.callAttr("add_to_playlist", id, Track.listJson(tracks)); Unit }
+
+    suspend fun saveQueue(tracks: List<Track>) = call { py.callAttr("save_queue", Track.listJson(tracks)); Unit }
+
+    suspend fun loadQueue(): List<Track> = call { Track.list(py.callAttr("load_queue").toString()) }
+
+    /** Значение настройки как JSON-текст ("null" — не задана). */
+    suspend fun setting(key: String): String = call { py.callAttr("get_setting", key).toString() }
+
+    suspend fun setSetting(key: String, valueJson: String) = call { py.callAttr("set_setting", key, valueJson); Unit }
+
+    // --- Аккаунты ------------------------------------------------------------
+
+    suspend fun accounts(): List<Account> = call { accounts(py.callAttr("accounts").toString()) }
+
+    suspend fun login(source: String, text: String): List<Account> = call { accounts(py.callAttr("login", source, text).toString()) }
+
+    suspend fun logout(source: String): List<Account> = call { accounts(py.callAttr("logout", source).toString()) }
+
+    suspend fun sync(source: String): SyncResult? = call {
+        val o = JSONObject(py.callAttr("sync", source).toString())
+        if (o.optBoolean("busy")) null
+        else SyncResult(o.getInt("playlists"), o.getInt("failed"), o.getInt("created"), o.getInt("updated"), o.getInt("deleted"))
+    }
+
+    /** Проверка шифра телефона (записать, прочитать, удалить пробную запись). */
+    suspend fun vaultSelfTest(): Boolean = call { JSONObject(py.callAttr("vault_selftest").toString()).getBoolean("ok") }
+
+    private fun accounts(text: String): List<Account> = JSONArray(text).objects { a ->
+        a as JSONObject
+        Account(a.getString("source"), a.getString("title"), a.getString("account"), a.optString("warning"),
+                a.optBoolean("syncing"), if (a.isNull("last_sync")) null else a.getDouble("last_sync"))
+    }
+
+    private suspend fun <T> call(block: () -> T): T = withContext(Dispatchers.IO) {
+        try {
+            block()
+        } catch (err: com.chaquo.python.PyException) {
+            throw CoreError(err.message?.substringAfter(": ")?.lines()?.first() ?: "Ошибка", err)
+        }
+    }
+}
+
+class CoreError(message: String, cause: Throwable) : Exception(message, cause)

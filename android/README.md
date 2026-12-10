@@ -20,6 +20,14 @@
 powershell -ExecutionPolicy Bypass -File android\install.ps1
 ```
 
+## Как устроено
+- `app/src/main/python/core.py` — ядро: единственная дверь из Kotlin в общий
+  с ПК код (папка `player/` в корне; при сборке копируется без `ui/` и
+  `engine.py`). Ответы — строкой JSON.
+- `app/src/main/java/.../core/` — `Core` (обёртка над ядром, suspend-функции),
+  `Models` (трек, поток, текст…), `KeystoreCipher` (шифр хранилища входа).
+- Тесты ядра запускаются на ПК: `pytest tests/test_android_core.py`.
+
 ## Почему так
 - Папка проекта с кириллицей («Проекты») — сборка Android такой путь по
   умолчанию не пускает; в `gradle.properties` проверка отключена.

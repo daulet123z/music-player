@@ -1,0 +1,167 @@
+"""Ядро Android-приложения (android/app/src/main/python/core.py) — на ПК.
+
+Площадки и шифр подменные: сеть не нужна, Keystore тоже.
+"""
+import importlib
+import json
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from player.sources import RemotePlaylist, Source, Stream, Track
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "android" / "app" / "src" / "main" / "python"))
+
+SONG = Track("fake", "v1", "Май", "MACAN", duration=180.0, thumbnail="https://img/1",
+             artists=(("MACAN", "UC1"),))
+
+
+class FakeCipher:
+    def protect(self, data):
+        return bytes(b ^ 0x33 for b in data)
+
+    def unprotect(self, data):
+        return bytes(b ^ 0x33 for b in data)
+
+
+class FakeSource(Source):
+    name = "fake"
+    title = "Fake"
+
+    def __init__(self):
+        self._account = ""
+        self.restored = None
+
+    def search(self, query, limit=20):
+        return [SONG, Track("fake", "v2", f"{query} 2", "Кто-то")]
+
+    def resolve(self, track, video=False):
+        return Stream(f"https://cdn/{track.id}", {"User-Agent": "x"})
+
+    def get_lyrics(self, track):
+        from player.lyrics import LyricLine, Lyrics
+        return Lyrics([LyricLine(1.0, "строка")], synced=True, source="Fake")
+
+    @property
+    def account(self):
+        return self._account
+
+    def login(self, text):
+        self._account = "Даулет"
+        return {"token": text}
+
+    def restore_login(self, secret):
+        self.restored = secret
+        self._account = "Даулет"
+
+    def logout(self):
+        self._account = ""
+
+    def get_account_playlists(self):
+        return [RemotePlaylist("fake", "PL1", "Мой плейлист", [SONG])], 0
+
+
+@pytest.fixture
+def core(tmp_path, monkeypatch):
+    monkeypatch.setattr("player.lyrics.lrclib_lyrics", lambda track: None)  # без сети
+    module = importlib.import_module("core")
+    module = importlib.reload(module)  # чистое состояние на каждый тест
+    source = FakeSource()
+    module.start(str(tmp_path), FakeCipher(), {"fake": source})
+    module.fake = source
+    return module
+
+
+def test_search_and_track_roundtrip(core):
+    tracks = json.loads(core.search("fake", "Май"))
+    assert tracks[0]["title"] == "Май" and tracks[0]["artists"] == [["MACAN", "UC1"]]
+    assert core.track_from_json(json.dumps(tracks[0])) == SONG
+    assert core.track_from_json(json.dumps(tracks[0])).artists == (("MACAN", "UC1"),)
+
+
+def test_resolve(core):
+    stream = json.loads(core.resolve(json.dumps(core._track_dict(SONG))))
+    assert stream == {"uri": "https://cdn/v1", "headers": {"User-Agent": "x"}, "offline": False}
+
+
+def test_unknown_source(core):
+    with pytest.raises(ValueError, match="Неизвестная площадка"):
+        core.search("nope", "x")
+
+
+def test_library_from_other_threads(core):
+    """Kotlin зовёт из разных потоков — SQLite не должен ругаться."""
+    song = json.dumps(core._track_dict(SONG))
+    errors = []
+
+    def work():
+        try:
+            core.set_liked(song, True)
+            assert core.is_liked(song)
+        except Exception as err:
+            errors.append(err)
+
+    threads = [threading.Thread(target=work) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert [t["id"] for t in json.loads(core.liked())] == ["v1"]
+    core.set_liked(song, False)
+    assert json.loads(core.liked()) == []
+
+
+def test_playlists_and_queue(core):
+    pid = core.create_playlist("Дорога")
+    core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
+    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None}]
+    assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
+    core.save_queue(json.dumps([core._track_dict(SONG)]))
+    assert json.loads(core.load_queue())[0]["id"] == "v1"
+
+
+def test_settings(core):
+    assert json.loads(core.get_setting("volume")) is None
+    core.set_setting("volume", json.dumps(70))
+    assert json.loads(core.get_setting("volume")) == 70
+
+
+def test_lyrics_cached(core, monkeypatch):
+    song = json.dumps(core._track_dict(SONG))
+    first = json.loads(core.lyrics(song))
+    assert first["synced"] and first["lines"] == [[1.0, "строка"]] and first["shift"] == 0
+    monkeypatch.setattr(core.fake, "get_lyrics", lambda t: pytest.fail("второй раз — из кэша"))
+    assert json.loads(core.lyrics(song))["lines"] == [[1.0, "строка"]]
+    core.set_lyrics_shift(song, 0.5)
+    assert json.loads(core.lyrics(song))["shift"] == 0.5
+
+
+def test_login_sync_logout(core, tmp_path):
+    accounts = json.loads(core.login("fake", "секрет"))
+    assert accounts[0]["account"] == "Даулет"
+    blob = (tmp_path / "accounts" / "fake.bin").read_bytes()
+    assert "секрет".encode() not in blob  # на диске зашифровано
+    result = json.loads(core.sync("fake"))
+    assert result["playlists"] == 1 and result["created"] == 1
+    lists = json.loads(core.playlists())
+    assert lists[0]["name"] == "Мой плейлист" and lists[0]["synced"]
+    assert json.loads(core.accounts())[0]["last_sync"]
+    core.logout("fake")
+    assert json.loads(core.playlists()) == []
+    assert not (tmp_path / "accounts" / "fake.bin").exists()
+
+
+def test_login_restored_on_start(tmp_path, monkeypatch):
+    module = importlib.reload(importlib.import_module("core"))
+    first = FakeSource()
+    module.start(str(tmp_path), FakeCipher(), {"fake": first})
+    module.login("fake", "токен")
+    module._db_thread.submit(module._library.close).result()
+
+    module = importlib.reload(module)
+    again = FakeSource()
+    accounts = json.loads(module.start(str(tmp_path), FakeCipher(), {"fake": again}))
+    assert again.restored == {"token": "токен"} and accounts[0]["account"] == "Даулет"
