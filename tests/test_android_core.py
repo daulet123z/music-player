@@ -302,3 +302,15 @@ def test_remove_from_account_playlist_goes_to_platform(core):
     core.remove_from_playlist(synced["id"], "[1]")
     assert core.fake.removed == ("PL1", [("v1", 1)])  # именно второе вхождение
     assert len(json.loads(core.playlist_tracks(synced["id"]))) == 1
+
+
+def test_sound_settings(core):
+    got = json.loads(core.sound_settings())
+    assert len(got["bands"]) == 10 and "Бас" in got["presets"]
+    assert got["equalizer"]["enabled"] is False and got["crossfade"] == 0
+    eq = json.loads(core.set_equalizer(True, "Бас"))
+    assert eq["preset"] == "Бас" and eq["gains"][0] == 6
+    eq = json.loads(core.set_equalizer(True, "", json.dumps([1] * 10)))
+    assert eq["preset"] == "Свой"
+    core.set_setting("crossfade", "5")
+    assert json.loads(core.sound_settings())["crossfade"] == 5

@@ -41,6 +41,7 @@ import kotlinx.coroutines.withContext
 @UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var effects: SoundEffects? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     override fun onCreate() {
@@ -61,6 +62,8 @@ class PlaybackService : MediaSessionService() {
             .build()
         player.addListener(Recovery(player))
         player.addListener(Autoplay(player))
+        effects = SoundEffects(player, scope).also(player::addListener)
+        scope.launch { runCatching { Sound.load() } }
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -81,6 +84,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         scope.cancel()
+        effects?.release()
+        effects = null
         session?.run {
             player.release()
             release()

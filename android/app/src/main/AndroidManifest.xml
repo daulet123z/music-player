@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Не дать телефону уснуть посреди загрузки следующего куска песни -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Эквалайзер и выравнивание громкости — звуковые эффекты Android на своём звуке -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Попросить One UI не глушить приложение (решает пользователь в системном окне) -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Скачивание для офлайна: фоновая работа с уведомлением о прогрессе -->

@@ -95,6 +95,15 @@ data class Account(
     val connected get() = account.isNotEmpty()
 }
 
+/** Эквалайзер: 10 полос (дБ), как на ПК; preset — имя пресета или «Свой». */
+data class EqState(val enabled: Boolean, val gains: List<Double>, val preset: String)
+
+/** Всё о звуке: полосы (Гц), пресеты, эквалайзер, выравнивание громкости, плавный переход (с). */
+data class SoundConfig(
+    val bands: List<Int>, val maxGain: Double, val presets: Map<String, List<Double>>,
+    val eq: EqState, val normalize: Boolean, val crossfade: Int,
+)
+
 data class SyncResult(val playlists: Int, val failed: Int, val created: Int, val updated: Int, val deleted: Int)
 
 internal fun <T> JSONArray?.objects(convert: (Any) -> T): List<T> =

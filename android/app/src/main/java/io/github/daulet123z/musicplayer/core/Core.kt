@@ -180,6 +180,28 @@ object Core {
 
     suspend fun setSetting(key: String, valueJson: String) = call { py.callAttr("set_setting", key, valueJson); Unit }
 
+    // --- Звук ----------------------------------------------------------------
+
+    suspend fun soundSettings(): SoundConfig = call {
+        val o = JSONObject(py.callAttr("sound_settings").toString())
+        val presets = o.getJSONObject("presets")
+        SoundConfig(
+            o.getJSONArray("bands").objects { (it as Number).toInt() },
+            o.getDouble("max_gain"),
+            presets.keys().asSequence().associateWith { k -> presets.getJSONArray(k).objects { (it as Number).toDouble() } },
+            eqState(o.getJSONObject("equalizer")),
+            o.getBoolean("normalize"), o.getInt("crossfade"),
+        )
+    }
+
+    /** Пресет (preset) или свои полосы (gains). */
+    suspend fun setEqualizer(enabled: Boolean, preset: String = "", gains: List<Double>? = null): EqState = call {
+        eqState(JSONObject(py.callAttr("set_equalizer", enabled, preset, gains?.let { JSONArray(it).toString() } ?: "").toString()))
+    }
+
+    private fun eqState(o: JSONObject) =
+        EqState(o.getBoolean("enabled"), o.getJSONArray("gains").objects { (it as Number).toDouble() }, o.optString("preset"))
+
     // --- Аккаунты ------------------------------------------------------------
 
     suspend fun accounts(): List<Account> = call { accounts(py.callAttr("accounts").toString()) }

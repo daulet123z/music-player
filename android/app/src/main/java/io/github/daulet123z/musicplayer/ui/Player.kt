@@ -102,6 +102,8 @@ fun FullPlayer(onClose: () -> Unit) {
     var seeking by remember { mutableStateOf<Float?>(null) }
     var showQueue by remember { mutableStateOf(false) }
     var showLyrics by rememberSaveable { mutableStateOf(false) }
+    var showSound by remember { mutableStateOf(false) }
+    if (showSound) SoundSheet { showSound = false }
     val duration = NowPlaying.duration
     val shown = seeking?.toDouble() ?: NowPlaying.position
 
@@ -120,6 +122,9 @@ fun FullPlayer(onClose: () -> Unit) {
             IconButton(onClick = onClose) { Icon(AppIcons.Collapse, "Свернуть", tint = Palette.Text, modifier = Modifier.size(32.dp)) }
             Text("Сейчас играет", color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
             Text("${NowPlaying.index + 1} из ${NowPlaying.queue.size}", color = Palette.Text3, fontSize = 13.sp)
+            IconButton(onClick = { showSound = true }) {
+                Icon(AppIcons.Equalizer, "Звук", tint = Palette.Text2)
+            }
             IconButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
                 Icon(AppIcons.Lyrics, "Текст песни", tint = if (showLyrics) Palette.Text else Palette.Text2)
             }

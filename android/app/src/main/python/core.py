@@ -389,6 +389,36 @@ def set_setting(key: str, value_json: str) -> None:
     _db(lambda: _library.set_setting(key, value))
 
 
+# --- Звук: эквалайзер, выравнивание громкости, плавный переход --------------
+# Те же полосы, пресеты и ключи настроек, что на ПК (player/equalizer.py).
+
+def sound_settings() -> str:
+    from player.equalizer import BANDS, MAX_GAIN, PRESETS, EqualizerSettings
+    eq = EqualizerSettings.from_dict(_db(lambda: _library.get_setting("equalizer")))
+    return _dumps({
+        "bands": list(BANDS), "max_gain": MAX_GAIN,
+        "presets": {name: list(map(float, gains)) for name, gains in PRESETS.items()},
+        "equalizer": eq.to_dict(),
+        "normalize": bool(_db(lambda: _library.get_setting("normalize", False))),
+        "crossfade": int(_db(lambda: _library.get_setting("crossfade", 0)) or 0),
+    })
+
+
+def set_equalizer(enabled: bool, preset: str = "", gains_json: str = "") -> str:
+    """Пресет (preset) или свои полосы (gains); ответ — что получилось (имя пресета
+    «Свой», если полосы двигали руками)."""
+    from player.equalizer import EqualizerSettings
+    eq = EqualizerSettings.from_dict(_db(lambda: _library.get_setting("equalizer")))
+    eq.enabled = bool(enabled)
+    if preset:
+        eq.apply_preset(preset)
+    elif gains_json:
+        for band, gain in enumerate(json.loads(gains_json)):
+            eq.set_gain(band, gain)
+    _db(lambda: _library.set_setting("equalizer", eq.to_dict()))
+    return _dumps(eq.to_dict())
+
+
 # --- Аккаунты площадок ------------------------------------------------------
 
 def _accounts_json() -> str:
