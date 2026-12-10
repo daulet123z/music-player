@@ -180,6 +180,17 @@ object Core {
 
     suspend fun setSetting(key: String, valueJson: String) = call { py.callAttr("set_setting", key, valueJson); Unit }
 
+    // --- Движок (yt-dlp) -----------------------------------------------------
+
+    /** Версия yt-dlp, которой сейчас достаём звук. */
+    suspend fun engineVersion(): String = call { JSONObject(py.callAttr("engine_info").toString()).getString("version") }
+
+    /** Скачать свежий yt-dlp; ответ — (версия, обновился ли). */
+    suspend fun updateEngine(): Pair<String, Boolean> = call {
+        val o = JSONObject(py.callAttr("update_engine").toString())
+        o.getString("version") to o.getBoolean("updated")
+    }
+
     // --- Звук ----------------------------------------------------------------
 
     suspend fun soundSettings(): SoundConfig = call {

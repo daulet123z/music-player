@@ -36,6 +36,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.github.daulet123z.musicplayer.core.Account
 import io.github.daulet123z.musicplayer.core.Core
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -164,6 +165,7 @@ fun ConnectionsScreen() {
                 }
             }
         }
+        EngineCard()
         Spacer(Modifier.height(16.dp))
     }
 
@@ -189,6 +191,44 @@ private val HINTS = mapOf(
     "ytmusic" to "На ПК: Music Player → Подключения → YouTube Music → «QR для телефона». Затем нажми кнопку ниже.",
     "soundcloud" to "«Войти» — вход на сайте SoundCloud. Если входишь через Google и он не пускает — «QR с ПК».",
 )
+
+/**
+ * Движок, которым достаём звук с YouTube и SoundCloud (yt-dlp). YouTube часто
+ * меняет сайт — тогда песни перестают играть, и помогает свежая версия.
+ */
+@Composable
+private fun EngineCard() {
+    var version by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { version = runCatching { Core.engineVersion() }.getOrDefault("") }
+    Card {
+        Text("Движок звука", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Text("yt-dlp ${version.ifEmpty { "…" }}", color = Palette.Text2, fontSize = 14.sp)
+        Text("Если песни с YouTube перестали играть — обнови: YouTube часто меняет сайт.",
+             color = Palette.Text3, fontSize = 12.sp)
+        if (status.isNotEmpty()) Text(status, color = Palette.Text, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+        Spacer(Modifier.height(12.dp))
+        PillButton(if (busy) "Проверяю…" else "Обновить движок", AppIcons.Refresh) {
+            if (busy) return@PillButton
+            busy = true
+            status = ""
+            LibraryStore.scope.launch {
+                status = try {
+                    val (v, updated) = Core.updateEngine()
+                    version = v
+                    if (updated) "Обновлено до $v" else "Уже самая свежая версия"
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Exception) {
+                    "Не получилось: ${err.message?.substringAfterLast(": ")?.ifBlank { null } ?: "нет сети?"}"
+                }
+                busy = false
+            }
+        }
+    }
+}
 
 @Composable
 private fun Card(content: @Composable () -> Unit) {

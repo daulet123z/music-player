@@ -14,17 +14,40 @@ android {
         applicationId = "io.github.daulet123z.musicplayer"
         minSdk = 26          // Android 8: ниже уже почти не встречается
         targetSdk = 37       // S24 Ultra — Android 17
-        versionCode = 1
-        versionName = "0.1"
+        // Номер сборки растёт с каждым коммитом — телефон видит, что это обновление.
+        versionCode = commitCount()
+        versionName = "0.11.${commitCount()}"
         // Только 64-битный ARM: это все современные телефоны, в том числе S24.
         // Каждая лишняя архитектура — ещё десятки МБ Python в APK.
         ndk { abiFilters += listOf("arm64-v8a") }
+    }
+
+    // Свой ключ подписи — копия ключа, которым приложение подписано с самого
+    // начала, вынесенная из папки Android Studio в ~/.musicplayer (не в репозиторий).
+    // Пока ключ тот же, новая версия ставится поверх старой без потери данных:
+    // входов, библиотеки и скачанного. Пароли — стандартные для отладочного ключа.
+    val appKey = file(providers.gradleProperty("musicplayer.keystore")
+        .orElse(System.getProperty("user.home") + "/.musicplayer/signing.keystore").get())
+    signingConfigs {
+        create("app") {
+            storeFile = appKey
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+    buildTypes {
+        debug { if (appKey.isFile) signingConfig = signingConfigs.getByName("app") }
     }
 
     buildFeatures {
         compose = true
     }
 }
+
+fun commitCount(): Int = runCatching {
+    providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
+}.getOrDefault(1)
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")

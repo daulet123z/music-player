@@ -314,3 +314,53 @@ def test_sound_settings(core):
     assert eq["preset"] == "Свой"
     core.set_setting("crossfade", "5")
     assert json.loads(core.sound_settings())["crossfade"] == 5
+
+
+def test_update_engine(core, monkeypatch):
+    """Свежий yt-dlp: скачивается, сверяется сумма, импортируется вместо встроенного."""
+    import hashlib
+    import io
+    import sys
+    import zipfile
+    import requests
+
+    buf = io.BytesIO()
+    buf.write(b"#!/usr/bin/env python3\n")  # как у настоящего yt-dlp: zip после строки запуска
+    with zipfile.ZipFile(buf, "a") as z:
+        z.writestr("yt_dlp/__init__.py", "FAKE_ENGINE = True\n")
+    blob = buf.getvalue()
+
+    class Resp:
+        def __init__(self, data=b"", js=None):
+            self.content, self.text, self._js = data, data.decode("latin-1"), js
+        def raise_for_status(self): pass
+        def json(self): return self._js
+
+    state = {"sum": hashlib.sha256(blob).hexdigest(), "tag": "2099.01.02"}
+    def fake_get(url, **kw):
+        if url == core._ENGINE_API:
+            return Resp(js={"tag_name": state["tag"], "assets": [
+                {"name": "yt-dlp", "browser_download_url": "u/yt-dlp"},
+                {"name": "SHA2-256SUMS", "browser_download_url": "u/sums"}]})
+        if url == "u/sums":
+            return Resp(f"{state['sum']}  yt-dlp\n0000  yt-dlp.exe\n".encode())
+        return Resp(blob)
+    monkeypatch.setattr(requests, "get", fake_get)
+    saved = {k: v for k, v in sys.modules.items() if k == "yt_dlp" or k.startswith("yt_dlp.")}
+    try:
+        got = json.loads(core.update_engine())
+        assert got == {"version": "2099.01.02", "updated": True}
+        import yt_dlp
+        assert getattr(yt_dlp, "FAKE_ENGINE", False)
+        assert json.loads(core.engine_info())["version"] == "2099.01.02"
+        assert json.loads(core.update_engine())["updated"] is False  # уже свежий
+        # Неверная сумма — не ставим.
+        state.update(sum="0" * 64, tag="2099.01.03")
+        with pytest.raises(RuntimeError):
+            core.update_engine()
+        assert json.loads(core.engine_info())["version"] == "2099.01.02"  # старый остался
+    finally:
+        sys.path[:] = [p for p in sys.path if not p.endswith("yt-dlp.zip")]
+        for name in [m for m in sys.modules if m == "yt_dlp" or m.startswith("yt_dlp.")]:
+            del sys.modules[name]
+        sys.modules.update(saved)

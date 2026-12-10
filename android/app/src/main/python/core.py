@@ -13,8 +13,10 @@ Kotlin зовёт функции этого модуля (через Chaquopy) �
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +33,7 @@ _sources: dict[str, Source] = {}
 _vault: Vault | None = None
 _library: Library | None = None
 _downloads_dir: Path | None = None  # скачанное — во внутренней папке приложения
+_engine_dir: Path | None = None     # свежий yt-dlp, скачанный кнопкой «Обновить движок»
 # SQLite в Python работает только из потока, где база открыта, а Kotlin зовёт
 # нас из разных фоновых потоков. Поэтому вся работа с базой — в одном потоке.
 _db_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library")
@@ -46,11 +49,13 @@ def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = Non
     sources — только для тестов (подменные площадки); в приложении None.
     Повторный вызов (Activity пересоздали) ничего не делает.
     """
-    global _vault, _library, _downloads_dir
+    global _vault, _library, _downloads_dir, _engine_dir
     if _library is not None:
         return _accounts_json()
     data = Path(data_dir)
     _downloads_dir = data / "downloads"
+    _engine_dir = data / "engine"
+    _use_engine()
     # yt-dlp и requests ищут домашнюю папку для своего кэша; на Android её нет.
     os.environ.setdefault("HOME", str(data))
     os.environ.setdefault("XDG_CACHE_HOME", str(data / "cache"))
@@ -387,6 +392,96 @@ def get_setting(key: str) -> str:
 def set_setting(key: str, value_json: str) -> None:
     value = json.loads(value_json)
     _db(lambda: _library.set_setting(key, value))
+
+
+# --- Движок: yt-dlp ------------------------------------------------------------
+# YouTube часто меняет сайт, и старый yt-dlp перестаёт доставать звук. Кнопка
+# «Обновить движок» скачивает свежий yt-dlp с его официальных релизов на GitHub
+# (один zip-файл чистого Python), сверяет контрольную сумму из того же релиза
+# и кладёт в папку приложения. Python берёт модули оттуда раньше встроенных.
+
+_ENGINE_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(x) for x in version.strip().split("."))
+    except ValueError:
+        return ()
+
+
+def _bundled_engine_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version("yt-dlp")
+    except PackageNotFoundError:
+        return ""
+
+
+def _downloaded_engine() -> tuple[Path, str] | None:
+    if _engine_dir is None:
+        return None
+    zip_path, ver = _engine_dir / "yt-dlp.zip", _engine_dir / "version.txt"
+    if zip_path.is_file() and ver.is_file():
+        return zip_path, ver.read_text(encoding="utf-8").strip()
+    return None
+
+
+def _use_engine() -> None:
+    """Скачанный yt-dlp — в начало путей поиска, если он новее встроенного."""
+    got = _downloaded_engine()
+    if not got or _version_key(got[1]) <= _version_key(_bundled_engine_version()):
+        return
+    path = str(got[0])
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    # Уже загруженный старый yt-dlp выгружаем: следующий импорт возьмёт новый.
+    for name in [m for m in sys.modules if m == "yt_dlp" or m.startswith("yt_dlp.")]:
+        del sys.modules[name]
+
+
+def engine_info() -> str:
+    got = _downloaded_engine()
+    bundled = _bundled_engine_version()
+    active = got[1] if got and _version_key(got[1]) > _version_key(bundled) else bundled
+    return _dumps({"version": active, "bundled": bundled})
+
+
+def update_engine() -> str:
+    """Скачать свежий yt-dlp, если он новее. Ответ: {version, updated}."""
+    import requests
+    release = requests.get(_ENGINE_API, timeout=20, headers={"Accept": "application/vnd.github+json"})
+    release.raise_for_status()
+    release = release.json()
+    latest = str(release.get("tag_name") or "").strip()
+    current = json.loads(engine_info())["version"]
+    if not latest or _version_key(latest) <= _version_key(current):
+        return _dumps({"version": current, "updated": False})
+    assets = {a.get("name"): a.get("browser_download_url") for a in release.get("assets") or []}
+    if not assets.get("yt-dlp") or not assets.get("SHA2-256SUMS"):
+        raise RuntimeError("В релизе yt-dlp нет нужных файлов — попробуй позже")
+    sums = requests.get(assets["SHA2-256SUMS"], timeout=20)
+    sums.raise_for_status()
+    expected = next((line.split()[0] for line in sums.text.splitlines()
+                     if line.split()[-1:] == ["yt-dlp"]), "")
+    blob = requests.get(assets["yt-dlp"], timeout=120)
+    blob.raise_for_status()
+    if not expected or hashlib.sha256(blob.content).hexdigest() != expected.lower():
+        raise RuntimeError("Файл yt-dlp не совпал с контрольной суммой — не ставлю")
+    _engine_dir.mkdir(parents=True, exist_ok=True)
+    tmp = _engine_dir / "yt-dlp.zip.part"
+    tmp.write_bytes(blob.content)
+    # Старый путь из sys.path убираем, файл заменяем, новый подключаем.
+    target = _engine_dir / "yt-dlp.zip"
+    if str(target) in sys.path:
+        sys.path.remove(str(target))
+    import zipimport
+    getattr(zipimport, "_zip_directory_cache", {}).pop(str(target), None)  # старое оглавление zip
+    sys.path_importer_cache.pop(str(target), None)
+    os.replace(tmp, target)
+    (_engine_dir / "version.txt").write_text(latest, encoding="utf-8")
+    _use_engine()
+    return _dumps({"version": latest, "updated": True})
 
 
 # --- Звук: эквалайзер, выравнивание громкости, плавный переход --------------
