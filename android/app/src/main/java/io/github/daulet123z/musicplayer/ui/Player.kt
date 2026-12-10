@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -100,6 +101,7 @@ fun FullPlayer(onClose: () -> Unit) {
     // Пока палец на ползунке — показываем его положение, а перематываем, когда отпустил.
     var seeking by remember { mutableStateOf<Float?>(null) }
     var showQueue by remember { mutableStateOf(false) }
+    var showLyrics by rememberSaveable { mutableStateOf(false) }
     val duration = NowPlaying.duration
     val shown = seeking?.toDouble() ?: NowPlaying.position
 
@@ -118,12 +120,17 @@ fun FullPlayer(onClose: () -> Unit) {
             IconButton(onClick = onClose) { Icon(AppIcons.Collapse, "Свернуть", tint = Palette.Text, modifier = Modifier.size(32.dp)) }
             Text("Сейчас играет", color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
             Text("${NowPlaying.index + 1} из ${NowPlaying.queue.size}", color = Palette.Text3, fontSize = 13.sp)
-            IconButton(onClick = { showQueue = !showQueue }) {
+            IconButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
+                Icon(AppIcons.Lyrics, "Текст песни", tint = if (showLyrics) Palette.Text else Palette.Text2)
+            }
+            IconButton(onClick = { showQueue = !showQueue; showLyrics = false }) {
                 Icon(AppIcons.Queue, "Очередь", tint = if (showQueue) Palette.Text else Palette.Text2)
             }
         }
         if (showQueue) {
             QueuePanel(Modifier.weight(3f))
+        } else if (showLyrics) {
+            LyricsPanel(track, Modifier.weight(3f))
         } else {
             Spacer(Modifier.weight(1f))
             Cover(track.thumbnail, 0.dp, corner = 8.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))

@@ -67,7 +67,8 @@ data class ArtistPage(
 )
 
 /** Строка текста песни; time — секунда начала (у несинхронного текста — 0). */
-data class LyricLine(val time: Double, val text: String)
+/** time — секунды от начала; null — текст без таймингов. */
+data class LyricLine(val time: Double?, val text: String)
 
 /** shift — сдвиг текста относительно звука, секунды (пользователь подгоняет сам). */
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String, val shift: Double)

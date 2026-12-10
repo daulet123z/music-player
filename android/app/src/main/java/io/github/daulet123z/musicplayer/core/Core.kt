@@ -91,7 +91,7 @@ object Core {
         val text = py.callAttr("lyrics", track.toJson().toString()).toString()
         if (text == "null") null else JSONObject(text).let { o ->
             Lyrics(
-                o.getJSONArray("lines").objects { (it as JSONArray).let { l -> LyricLine(l.getDouble(0), l.getString(1)) } },
+                o.getJSONArray("lines").objects { (it as JSONArray).let { l -> LyricLine(if (l.isNull(0)) null else l.getDouble(0), l.optString(1)) } },
                 o.getBoolean("synced"), o.optString("source"), o.optDouble("shift", 0.0),
             )
         }
