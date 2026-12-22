@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.LastError
@@ -130,6 +132,8 @@ fun ReportDialog(onClose: () -> Unit) {
         }
     }
     AlertDialog(
+        // Окно высокое: с клавиатурой его надо сжать, иначе «Отправить» окажется под ней.
+        modifier = Modifier.imePadding(), properties = DialogProperties(decorFitsSystemWindows = false),
         onDismissRequest = { if (!busy && text.isBlank() && photos.isEmpty()) close() },  // случайно не потерять написанное
         title = { Text("Сообщить о проблеме") },
         text = {
