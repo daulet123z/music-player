@@ -120,6 +120,7 @@ def main() -> None:
     sources = {s.name: s for s in (LocalFileSource(), YouTubeMusicSource(), SoundCloudSource())}
     window = MainWindow(Engine(), sources, library)
     window.show()
+    window.start_support_checks()
     if file_arg:
         window.open_path(file_arg)
 

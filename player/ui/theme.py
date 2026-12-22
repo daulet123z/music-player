@@ -148,6 +148,11 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #ConnectionStatus {{ color: {TEXT_3}; }}
 #ConnectionStatus[connected="true"] {{ color: #6fcf6f; }}
 #ErrorText {{ color: {LIKE}; }}
+#ChoiceButton {{ background: transparent; border: 1px solid #4a4a4a; border-radius: 16px; padding: 7px 14px; }}
+#ChoiceButton:hover {{ background: {HOVER}; }}
+#ChoiceButton:checked {{ background: {TEXT}; color: #000000; border-color: {TEXT}; }}
+#PhotoThumb {{ background: #151515; border: 1px solid #262626; border-radius: 8px; padding: 3px; }}
+#PhotoThumb:hover {{ border-color: {LIKE}; }}
 #SidebarGroup {{ color: {TEXT_3}; }}
 
 /* --- Эквалайзер -------------------------------------------------------- */

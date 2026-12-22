@@ -13,8 +13,8 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from ..login_transfer import make_payload
 
@@ -30,6 +30,13 @@ class Platform:
     description: str   # что даёт подключение
     available: bool = True  # False — площадка ещё не сделана («скоро»)
     several_accounts: bool = False  # с одним входом доступны несколько аккаунтов
+
+
+def fit_buttons(row: QBoxLayout, width: int) -> None:
+    """Кнопки в ряд, а если не помещаются по ширине — столбиком."""
+    buttons = [w for i in range(row.count()) if (w := row.itemAt(i).widget()) is not None and not w.isHidden()]
+    need = sum(b.sizeHint().width() for b in buttons) + row.spacing() * len(buttons)
+    row.setDirection(QBoxLayout.Direction.TopToBottom if need > width else QBoxLayout.Direction.LeftToRight)
 
 
 class ConnectionCard(QFrame):
@@ -57,7 +64,7 @@ class ConnectionCard(QFrame):
         text.addWidget(title)
         text.addWidget(about)
         text.addWidget(self.status)
-        buttons = QHBoxLayout()
+        buttons = self.buttons = QHBoxLayout()
         buttons.addWidget(self.phone_btn)
         buttons.addStretch(1)
         for btn in (self.connect_btn, self.sync_btn, self.switch_btn, self.disconnect_btn):
@@ -91,6 +98,11 @@ class ConnectionCard(QFrame):
         self.switch_btn.setEnabled(not busy)
         self.sync_btn.setEnabled(not busy)
         self.sync_btn.setText("Синхронизирую…" if busy else "⟳  Синхронизировать")
+        fit_buttons(self.buttons, self.contentsRect().width() - 36)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        fit_buttons(self.buttons, self.contentsRect().width() - 36)
 
 
 class ConnectionsPage(QWidget):
@@ -100,10 +112,19 @@ class ConnectionsPage(QWidget):
     phone_requested = Signal(str)
     switch_requested = Signal(str)
 
-    def __init__(self, platforms: list[Platform]) -> None:
+    def __init__(self, platforms: list[Platform], extra: QWidget | None = None) -> None:
+        """extra — карточка самого плеера под площадками."""
         super().__init__()
         self.cards: dict[str, ConnectionCard] = {}
-        layout = QVBoxLayout(self)
+        # Прокрутка: в маленьком окне карточки иначе сплющиваются.
+        body = QWidget(objectName="ConnectionsBody")
+        scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        body.setMinimumWidth(1)  # ширина — по окну, а не по кнопкам
+        scroll.setWidget(body)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(body)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(12)
         layout.addWidget(QLabel("Подключения", objectName="PageTitle"))
@@ -120,6 +141,8 @@ class ConnectionsPage(QWidget):
             card.phone_btn.clicked.connect(lambda _=False, n=name: self.phone_requested.emit(n))
             card.switch_btn.clicked.connect(lambda _=False, n=name: self.switch_requested.emit(n))
             layout.addWidget(card)
+        if extra is not None:
+            layout.addWidget(extra)
         layout.addStretch(1)
 
     def set_state(self, name: str, account: str, detail: str = "", busy: bool = False) -> None:

@@ -27,6 +27,7 @@ from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl, Sign
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -60,7 +61,9 @@ from ..sources import (AccountChoice, ArtistPage, BrowseItem, LocalFileSource, R
                        split_artist_names)
 from ..sources.local import AUDIO_EXTENSIONS
 from ..login_transfer import ytmusic_login_text
+from ..support import JsonStore, Support
 from ..vault import Vault
+from ..version import app_version
 from . import theme
 from .bridge import EngineBridge
 from .browse import SMALL_COVER, ItemGrid
@@ -76,6 +79,7 @@ from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
 from .now_page import NowPage
 from .slider import JumpSlider
+from .support_dialogs import AppCard, ReportDialog, ReportsDialog, UpdateDialog, error_text, open_download
 from .switch import SwitchRow
 from .system_media import SystemMediaControls
 from .tasks import run_in_background
@@ -269,6 +273,18 @@ class MainWindow(QMainWindow):
                     source.restore_login(secret)
                 except Exception as err:  # испорченная запись — просто «не подключено»
                     print(f"Не удалось восстановить вход {source.name}: {err}")
+
+        # Обращения к автору плеера и новая версия (player/support.py). Файл, а не база:
+        # с сервером говорим в фоне, а база работает только в главном потоке.
+        store = JsonStore(Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppLocalDataLocation)) / "support.json")
+        self.support = Support(store.get, store.set, "MusicPlayer-windows.zip")
+        self.version = app_version()
+        self._update: dict | None = None         # найденная новая версия
+        self._support_window: QDialog | None = None  # открытое окно с новостью: второе не показываем
+        self._my_reports: QDialog | None = None      # открыто «Мои обращения»
+        self._support_timer = QTimer(self, interval=60 * 60 * 1000)
+        self._support_timer.timeout.connect(self._check_support)
 
         self.setWindowTitle("Music Player")
         self.resize(1280, 780)
@@ -516,13 +532,100 @@ class MainWindow(QMainWindow):
         platforms = [Platform(s.name, s.title, PLATFORM_ABOUT.get(s.name, "Твои плейлисты из аккаунта."),
                               several_accounts=s.supports_account_choice)
                      for s in self._account_sources()]
-        page = self.connections_page = ConnectionsPage(platforms)
+        self.app_card = AppCard(self.version)
+        self.app_card.report_btn.clicked.connect(self.report_problem)
+        self.app_card.mine_btn.clicked.connect(self.show_my_reports)
+        self.app_card.update_btn.clicked.connect(self._update_clicked)
+        page = self.connections_page = ConnectionsPage(platforms, self.app_card)
         page.connect_requested.connect(self.connect_account)
         page.sync_requested.connect(self.sync_account)
         page.disconnect_requested.connect(self.disconnect_account)
         page.phone_requested.connect(self.show_phone_qr)
         page.switch_requested.connect(self.switch_account)
         return page
+
+    # --- Обращения к автору плеера и новая версия ---
+
+    def start_support_checks(self) -> None:
+        """Вызывает main.py после показа окна: при запуске и потом раз в час."""
+        self._support_timer.start()
+        self._check_support()
+
+    def _check_support(self) -> None:
+        """Тихо: нет сети — ничего не происходит, спросим через час."""
+        def found(update: dict | None) -> None:
+            self._update = update
+            self.app_card.set_update(update)
+            self._show_support_news()
+        self._apply_reports(self.support.reports())
+        run_in_background(self.support.check, self._apply_reports, lambda error: None)
+        run_in_background(lambda: self.support.update(self.version), found, lambda error: None)
+
+    def _apply_reports(self, reports: list[dict]) -> None:
+        self.app_card.mine_btn.setVisible(bool(reports))
+        self._show_support_news()
+
+    def _show_support_news(self) -> None:
+        """Окно с ответом или новой версией — по одному и только поверх открытого плеера.
+        Спрятан в трей — покажем, когда его откроют (showEvent)."""
+        if self._closing or not self.isVisible() or self.isMinimized() or self._support_window is not None:
+            return
+        reports = self.support.reports()
+        if any(r["news"] for r in reports):
+            dialog = ReportsDialog(reports, news=True, parent=self)
+            dialog.finished.connect(lambda _: self.support.seen())
+        elif self._update and self._update["remind"]:
+            update = self._update
+            dialog = UpdateDialog(update, self)
+            dialog.accepted.connect(lambda: open_download(update))
+            dialog.finished.connect(lambda _: self._update_later(update))
+        else:
+            return
+        self._support_window = dialog
+
+        def closed(_result: int) -> None:
+            self._support_window = None
+            dialog.deleteLater()
+            QTimer.singleShot(0, self._show_support_news)  # вдруг есть и второе
+        dialog.finished.connect(closed)
+        dialog.open()  # не exec: музыка и окно продолжают жить
+
+    def _update_later(self, update: dict) -> None:
+        update["remind"] = False
+        self.support.update_later(update["version"])
+
+    def _update_clicked(self) -> None:
+        if self._update:
+            self._update_later(self._update)
+            open_download(self._update)
+            return
+
+        def done(update: dict | None) -> None:
+            self._update = update
+            self.app_card.set_update(update, "Стоит самая свежая версия")
+        self.app_card.set_update(None, busy=True)
+        run_in_background(lambda: self.support.update(self.version, force=True), done,
+                          lambda error: self.app_card.set_update(None, error_text(error)))
+
+    def report_problem(self) -> None:
+        dialog = self._support_window = ReportDialog(self.support, self.version, self)
+        sent = dialog.exec()
+        self._support_window = None
+        if sent:
+            self.statusBar().showMessage("Отправлено, спасибо!", 6000)
+            self._apply_reports(self.support.reports())
+
+    def show_my_reports(self) -> None:
+        dialog = ReportsDialog(self.support.reports(), news=False, parent=self)
+
+        def fresh(reports: list[dict]) -> None:
+            if self._my_reports is dialog:
+                dialog.show_reports(reports)
+        self._my_reports = self._support_window = dialog  # новости видны и здесь — второе окно ни к чему
+        run_in_background(lambda: self.support.check(force=True), fresh, lambda error: None)
+        dialog.exec()
+        self._my_reports = self._support_window = None
+        self.support.seen()
 
     def _build_playlist_page(self) -> QWidget:
         header = self.playlist_header = CollectionHeader()
@@ -1075,6 +1178,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._sync_page_video()
+        QTimer.singleShot(0, self._show_support_news)  # пришло, пока плеер был в трее
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
