@@ -27,6 +27,7 @@ from typing import Any, Callable
 from player.library import Library
 from player.lyrics import find_lyrics
 from player.sources import ArtistPage, BrowseItem, RemotePlaylist, Source, Track
+from player.support import Support
 from player.vault import Cipher, Vault
 
 _sources: dict[str, Source] = {}
@@ -524,154 +525,36 @@ def update_engine() -> str:
     return _dumps({"version": latest, "updated": True})
 
 
-# --- Новая версия самого приложения -------------------------------------------
-# Раз в день спрашиваем GitHub, не вышла ли новая версия. Скачивает её браузер, а
-# установку подтверждает человек: сами мы ничего не ставим. О пользователе
-# GitHub не узнаёт ничего — это обычный запрос открытой страницы релизов.
+# --- Новая версия приложения и «Сообщить о проблеме» ----------------------------
+# Всё устройство — в player/support.py, общем с ПК. Храним в настройках базы.
 
-_APP_API = "https://api.github.com/repos/daulet123z/music-player/releases/latest"
-_APP_FILES = "https://github.com/daulet123z/music-player/releases/download/"
-_APP_CHECK_EVERY = 24 * 3600.0
-_APP_REMIND_AFTER = 3 * 24 * 3600.0  # «Позже» — напомнить через три дня
-
-
-def _fetch_app_release() -> dict:
-    import requests
-    answer = requests.get(_APP_API, timeout=15, headers={"Accept": "application/vnd.github+json"})
-    answer.raise_for_status()
-    release = answer.json()
-    url = next((a.get("browser_download_url") or "" for a in release.get("assets") or []
-                if a.get("name") == "MusicPlayer.apk"), "")
-    # Из описания берём только список изменений: «как поставить» в окне ни к чему.
-    notes = [line.strip()[2:].strip() for line in str(release.get("body") or "").splitlines()
-             if line.strip().startswith(("- ", "* "))]
-    return {"version": str(release.get("tag_name") or "").strip().removeprefix("v"),
-            "url": url if url.startswith(_APP_FILES) else "",
-            "notes": "\n".join(f"• {n}" for n in notes)[:1500]}
+_support = Support(lambda key: _db(lambda: _library.get_setting(key)),
+                   lambda key, value: _db(lambda: _library.set_setting(key, value)), "MusicPlayer.apk")
 
 
 def app_update(current: str, force: bool = False) -> str:
-    """Новая версия приложения: {version, url, notes, remind} или null.
-
-    remind — пора ли показать окно само (False — недавно нажали «Позже»).
-    force — спросить сейчас, а не раз в день; тогда ошибка сети — исключение.
-    """
-    saved = _db(lambda: _library.get_setting("app_update")) or {}
-    age = time.time() - float(saved.get("checked") or 0)
-    if force or not 0 <= age < _APP_CHECK_EVERY:
-        try:
-            saved = {**_fetch_app_release(), "checked": time.time()}
-            _db(lambda: _library.set_setting("app_update", saved))
-        except Exception as err:
-            if force:
-                raise RuntimeError("Не получилось проверить обновление — нет сети?") from err
-    version = str(saved.get("version") or "")
-    if not saved.get("url") or _version_key(version) <= _version_key(current):
-        return "null"
-    later = _db(lambda: _library.get_setting("app_update_later")) or {}
-    remind = later.get("version") != version or time.time() > float(later.get("until") or 0)
-    return _dumps({"version": version, "url": saved["url"], "notes": saved.get("notes") or "", "remind": remind})
+    return _dumps(_support.update(current, force))
 
 
 def app_update_later(version: str) -> None:
-    _db(lambda: _library.set_setting("app_update_later", {"version": version, "until": time.time() + _APP_REMIND_AFTER}))
-
-
-# --- «Сообщить о проблеме» ------------------------------------------------------
-# Обращение идёт на сервер поддержки (server/feedback), а он пересылает его автору
-# плеера в Telegram. Ключа бота в приложении нет. Отправляем ровно то, что человек
-# видит в окне. На каждое обращение сервер даёт ключ: по нему плеер узнаёт, что с
-# обращением стало и что ответил автор. Обращения храним здесь, в настройках.
-
-_REPORT_URL = "https://music-player-feedback.jarvis-telegram-worker.workers.dev"
-_REPORT_STAGES = ["new", "progress", "review", "done"]
-_REPORT_NEWS = {"progress": "🔧 Взяли в работу", "review": "🧪 Исправлено, изменения придут с обновлением плеера",
-                "done": "✅ Решено. Спасибо, что написал!"}
-_REPORTS_KEEP = 30
-_REPORTS_WATCH = 60 * 24 * 3600.0   # о старых обращениях больше не спрашиваем
-_REPORTS_CHECK_EVERY = 10 * 60.0
-_reports_checked = 0.0
-_reports_lock = threading.Lock()
-
-
-def _ask_support(path: str, **kwargs) -> dict:
-    import requests
-    try:
-        answer = requests.post(_REPORT_URL + path, timeout=60, **kwargs)
-        result = answer.json()
-    except Exception as err:
-        raise RuntimeError("Не получилось отправить — нет сети?") from err
-    if not isinstance(result, dict) or not result.get("ok"):
-        message = result.get("error") if isinstance(result, dict) else None
-        raise RuntimeError(str(message or "Не получилось отправить. Попробуй позже"))
-    return result
-
-
-def _load_reports() -> list[dict]:
-    return _db(lambda: _library.get_setting("reports")) or []
-
-
-def _save_reports(items: list[dict]) -> None:
-    _db(lambda: _library.set_setting("reports", items[:_REPORTS_KEEP]))
+    _support.update_later(version)
 
 
 def send_report(kind: str, text: str, contact: str, info: str, log: str = "", photos: str = "[]") -> None:
     """photos — JSON-список путей к уже сжатым JPEG."""
-    files = [("photo", (f"{i}.jpg", Path(path).read_bytes(), "image/jpeg")) for i, path in enumerate(json.loads(photos))]
-    # Поля — тоже частями (None вместо имени файла): так запрос всегда multipart, и без фото.
-    fields = {"kind": kind, "text": text, "contact": contact, "info": info, "log": log}
-    result = _ask_support("/", files=[(name, (None, value)) for name, value in fields.items()] + files)
-    with _reports_lock:
-        _save_reports([{"id": result["id"], "key": result["key"], "kind": kind, "text": text, "created": time.time(),
-                        "status": "new", "answers": [], "seen_status": "new", "seen_answers": 0}] + _load_reports())
-
-
-def _report_news(item: dict) -> list[str]:
-    """Чего автор обращения ещё не видел: карточка ушла вперёд, пришли ответы."""
-    news = []
-    if _REPORT_STAGES.index(item["status"]) > _REPORT_STAGES.index(item["seen_status"]):
-        news.append(_REPORT_NEWS[item["status"]])
-    return news + [f"💬 {a['text']}" for a in item["answers"][item["seen_answers"]:]]
+    _support.send(kind, text, contact, info, log, [Path(path).read_bytes() for path in json.loads(photos)])
 
 
 def reports() -> str:
-    """Мои обращения, новые сверху: {id, kind, text, created, status, answers, news}."""
-    with _reports_lock:
-        items = _load_reports()
-    return _dumps([{**{k: i[k] for k in ("id", "kind", "text", "created", "status")},
-                    "answers": [a["text"] for a in i["answers"]], "news": _report_news(i)} for i in items])
+    return _dumps(_support.reports())
 
 
 def check_reports(force: bool = False) -> str:
-    """Спросить сервер, что с обращениями, и вернуть reports(). Обращений нет — в сеть не ходим."""
-    global _reports_checked
-    with _reports_lock:
-        items = _load_reports()
-        watched = [i for i in items if time.time() - i["created"] < _REPORTS_WATCH]
-        due = force or not 0 <= time.time() - _reports_checked < _REPORTS_CHECK_EVERY
-        if watched and due:
-            answer = _ask_support("/status", json={"tickets": [{"id": i["id"], "key": i["key"]} for i in watched]})
-            _reports_checked = time.time()
-            fresh = {t["id"]: t for t in answer.get("tickets") or []}
-            for item in watched:
-                got = fresh.get(item["id"])
-                if not got or got.get("status") not in _REPORT_STAGES:
-                    continue
-                item["status"] = got["status"]
-                item["answers"] = [{"text": str(a.get("text") or "")} for a in got.get("answers") or []]
-                # Вернули назад — молча; сдвинут вперёд снова — скажем ещё раз.
-                if _REPORT_STAGES.index(item["status"]) < _REPORT_STAGES.index(item["seen_status"]):
-                    item["seen_status"] = item["status"]
-            _save_reports(items)
-    return reports()
+    return _dumps(_support.check(force))
 
 
 def reports_seen() -> None:
-    with _reports_lock:
-        items = _load_reports()
-        for item in items:
-            item["seen_status"], item["seen_answers"] = item["status"], len(item["answers"])
-        _save_reports(items)
+    _support.seen()
 
 
 # --- Звук: эквалайзер, выравнивание громкости, плавный переход --------------
