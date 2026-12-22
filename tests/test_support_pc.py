@@ -82,7 +82,9 @@ def test_log_has_nothing_private(tmp_path):
     text = ui.log_tail(log)
     for private in ("Фамилия", "googlevideo", "1.2.3.4", "example", "192.168", "abc.def", "aB3aB3"):
         assert private not in text
-    assert "Ошибка: трек не найден" in text and "line 5" in text and len(text.splitlines()) == ui.LOG_LINES
+    assert "Ошибка: трек не найден" in text and "line 5" in text and len(text.splitlines()) == ui.LOG_LINES + 1
+    (tmp_path / "previous-player.log").write_text("Упал", encoding="utf-8")
+    assert ui.log_tail(log).startswith("--- прошлый запуск ---\nУпал\n--- этот запуск ---\n")
     assert ui.log_tail(tmp_path / "нет.log") == ""
 
 

@@ -39,17 +39,21 @@ def report_info(version: str) -> str:
 
 
 def log_tail(path: Path | None = None) -> str:
-    """Конец журнала плеера без личного. Из исходников журнала нет — всё видно в консоли."""
+    """Конец журнала плеера (и прошлого запуска) без личного. Из исходников журнала нет — всё в консоли."""
     if path is None:
         path = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation)) / "player.log"
-    try:
-        with open(path, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 128 * 1024))
-            text = f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-    return redact("\n".join(text.splitlines()[-LOG_LINES:]))[-40_000:].strip()
+    lines: list[str] = []
+    for title, file in (("--- прошлый запуск ---", path.with_name(f"previous-{path.name}")), ("--- этот запуск ---", path)):
+        try:
+            with open(file, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - 128 * 1024))
+                text = f.read().decode("utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if text:
+            lines += [title, *text.splitlines()[-LOG_LINES:]]
+    return redact("\n".join(lines))[-40_000:].strip()
 
 
 def to_jpeg(image: QImage) -> bytes:

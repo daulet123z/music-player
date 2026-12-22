@@ -38,6 +38,10 @@ def redirect_output_to_log(name: str) -> None:
         return
     log_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
     log_dir.mkdir(parents=True, exist_ok=True)
+    try:  # журнал прошлого запуска: плеер упал, его открыли снова и пишут о проблеме
+        (log_dir / name).replace(log_dir / f"previous-{name}")
+    except OSError:
+        pass
     log = open(log_dir / name, "w", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = log
 
