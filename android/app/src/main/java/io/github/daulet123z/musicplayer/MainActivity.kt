@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import io.github.daulet123z.musicplayer.core.Core
+import io.github.daulet123z.musicplayer.core.LastError
 import io.github.daulet123z.musicplayer.ui.App
 import io.github.daulet123z.musicplayer.ui.LIBRARY_TAB
 import io.github.daulet123z.musicplayer.ui.WelcomeScreen
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LastError.install(this)
         Downloads.askNotifications = ::askNotificationsOnce
         // Приложение всегда тёмное: часы и значки сверху — светлые, даже при светлой теме телефона.
         SystemBarStyle.dark(Color.TRANSPARENT).let { enableEdgeToEdge(it, it) }

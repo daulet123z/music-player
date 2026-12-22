@@ -1,0 +1,18 @@
+# Посредник «плеер → Telegram-бот». Ключ бота здесь не хранится: он — секрет Cloudflare
+# (npx wrangler secret put BOT_TOKEN).
+name = "music-player-feedback"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+# С одного адреса — не больше 3 сообщений в минуту
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7301"
+simple = { limit = 3, period = 60 }
+
+# Кому пересылать и сколько сообщений было за день
+[[kv_namespaces]]
+binding = "STORE"
+id = "4e206629a84d46038d2153fc5668c9e1"

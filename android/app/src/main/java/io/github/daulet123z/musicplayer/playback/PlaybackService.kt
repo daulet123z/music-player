@@ -22,6 +22,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.daulet123z.musicplayer.MainActivity
 import io.github.daulet123z.musicplayer.core.Core
+import io.github.daulet123z.musicplayer.core.LastError
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -151,6 +152,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlayerError(error: PlaybackException) {
             val item = player.currentMediaItem ?: return
+            MediaItems.track(item).let { LastError.save(this@PlaybackService, "Песня ${it.source}:${it.id}", error) }
             val index = player.currentMediaItemIndex
             val position = player.currentPosition
             val http = generateSequence(error.cause) { it.cause }

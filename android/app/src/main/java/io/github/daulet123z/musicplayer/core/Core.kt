@@ -213,6 +213,10 @@ object Core {
         }
     }
 
+    /** Сообщение о проблеме автору. Не ушло — исключение с понятным текстом. */
+    suspend fun sendReport(text: String, contact: String, info: String) =
+        call { py.callAttr("send_report", text, contact, info); Unit }
+
     suspend fun appUpdateLater(version: String) = call { py.callAttr("app_update_later", version); Unit }
 
     // --- Звук ----------------------------------------------------------------

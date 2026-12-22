@@ -577,6 +577,26 @@ def app_update_later(version: str) -> None:
     _db(lambda: _library.set_setting("app_update_later", {"version": version, "until": time.time() + _APP_REMIND_AFTER}))
 
 
+# --- «Сообщить о проблеме» ------------------------------------------------------
+# Сообщение идёт посреднику (server/feedback), а он пересылает его автору в
+# Telegram. Ключа бота в приложении нет. Отправляем ровно то, что человек видит
+# в окне: его текст, контакт, если захотел, и сведения о телефоне и ошибке.
+
+_REPORT_URL = "https://music-player-feedback.jarvis-telegram-worker.workers.dev"
+
+
+def send_report(text: str, contact: str, info: str) -> None:
+    import requests
+    try:
+        answer = requests.post(_REPORT_URL, json={"text": text, "contact": contact, "info": info}, timeout=20)
+        result = answer.json()
+    except Exception as err:
+        raise RuntimeError("Не получилось отправить — нет сети?") from err
+    if not isinstance(result, dict) or not result.get("ok"):
+        message = result.get("error") if isinstance(result, dict) else None
+        raise RuntimeError(str(message or "Не получилось отправить. Попробуй позже"))
+
+
 # --- Звук: эквалайзер, выравнивание громкости, плавный переход --------------
 # Те же полосы, пресеты и ключи настроек, что на ПК (player/equalizer.py).
 

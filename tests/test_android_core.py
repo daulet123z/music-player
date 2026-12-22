@@ -539,3 +539,25 @@ def test_app_update_without_network_or_file(core, github):
         core.app_update("0.12.75", True)
     github.release = {**RELEASE, "assets": [{"name": "MusicPlayer.apk", "browser_download_url": "https://evil.example/x.apk"}]}
     assert core.app_update("0.12.75") == "null"  # чужой адрес не предлагаем
+
+
+def test_send_report(core, monkeypatch):
+    sent = []
+
+    class Answer:
+        body = {"ok": True}
+
+        def json(self): return self.body
+
+    def post(url, json, timeout):
+        sent.append((url, json))
+        return Answer()
+    monkeypatch.setattr("requests.post", post)
+    core.send_report("Не играет", "", "0.12.77")
+    assert sent[0][0].startswith("https://") and sent[0][1] == {"text": "Не играет", "contact": "", "info": "0.12.77"}
+    Answer.body = {"ok": False, "error": "Слишком часто"}
+    with pytest.raises(RuntimeError, match="Слишком часто"):
+        core.send_report("a", "", "")
+    monkeypatch.setattr("requests.post", lambda *a, **k: 1 / 0)
+    with pytest.raises(RuntimeError, match="нет сети"):
+        core.send_report("a", "", "")

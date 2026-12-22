@@ -103,6 +103,7 @@ fun AppCard() {
     val current = remember { Updates.version(context) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var reporting by remember { mutableStateOf(false) }
     val update = Updates.found
     Card {
         Text("Music Player", color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -127,5 +128,8 @@ fun AppCard() {
                 busy = false
             }
         }
+        Spacer(Modifier.height(8.dp))
+        PillButton("Сообщить о проблеме", AppIcons.Edit, primary = false) { reporting = true }
     }
+    if (reporting) ReportDialog(onClose = { reporting = false })
 }

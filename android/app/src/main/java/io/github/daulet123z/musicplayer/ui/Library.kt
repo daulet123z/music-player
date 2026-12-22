@@ -377,7 +377,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onDone: (io.github.daulet123z.mu
 }
 
 @Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
+fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedTextColor = Palette.Text, unfocusedTextColor = Palette.Text,
     focusedBorderColor = Palette.Text2, unfocusedBorderColor = Palette.Border, cursorColor = Palette.Text,
 )
