@@ -47,6 +47,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Track
+import io.github.daulet123z.musicplayer.playback.EXPIRED_LINK
+import io.github.daulet123z.musicplayer.playback.LinkErrorPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -114,7 +116,7 @@ fun ClipView(track: Track, modifier: Modifier) {
 }
 
 private fun PlaybackException.isExpiredLink() = generateSequence(cause) { it.cause }
-    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().any { it.responseCode in setOf(403, 404, 410) }
+    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().any { it.responseCode in EXPIRED_LINK }
 
 /** Показывает клип, пока не отменят; вернулась — значит, плеер споткнулся об эту ошибку. */
 @OptIn(UnstableApi::class)
@@ -125,7 +127,8 @@ private suspend fun playClip(
     val stream = Core.resolveVideo(track)
     val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000).setReadTimeoutMs(20_000).setDefaultRequestProperties(stream.headers)
-    val player = ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+    val player = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(LinkErrorPolicy())).build()
     try {
         var failure: PlaybackException? = null
         player.addListener(object : Player.Listener {

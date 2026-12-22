@@ -32,6 +32,12 @@ VIDEO_FORMAT = ("bestvideo[height<=720][vcodec^=avc1]+bestaudio/"
                 "bestvideo[height<=720]+bestaudio/best[height<=720]/best")
 
 
+# YouTube случайно отказывает целым «сеансам» yt-dlp: в таком сеансе на все
+# ссылки отвечает 403 (особенно без JS-движка, то есть на телефоне, — примерно
+# каждому третьему). Лечится новым сеансом; столько сеансов пробуем подряд.
+LINK_ATTEMPTS = 4
+
+
 def parse_playlist_id(text: str) -> str:
     """Достать id плейлиста из того, что вставил пользователь.
 
@@ -910,8 +916,14 @@ class YouTubeMusicSource(Source):
             "fixup": "never",  # «починки» контейнера требуют ffmpeg, которого нет
         }
         from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(WATCH_URL.format(track.id), download=True)
+        for attempt in range(1, LINK_ATTEMPTS + 1):
+            with YoutubeDL(opts) as ydl:  # каждый раз новый сеанс — см. LINK_ATTEMPTS
+                try:
+                    info = ydl.extract_info(WATCH_URL.format(track.id), download=True)
+                    break
+                except Exception as err:
+                    if attempt == LINK_ATTEMPTS or "403" not in str(err):
+                        raise
         downloads = info.get("requested_downloads") or [{}]
         path = Path(downloads[0].get("filepath") or ydl.prepare_filename(info))
         if not path.is_file():
@@ -924,6 +936,27 @@ class YouTubeMusicSource(Source):
                 self._cache.pop((track.id, video), None)
 
     def _fetch(self, video_id: str, video: bool) -> tuple[Stream, float]:
+        """Ссылка, которую сервер точно отдаёт. Проверка — ~0,1 с, а без неё
+        плеер узнавал бы об отказе сам и терял на этом несколько секунд."""
+        for attempt in range(1, LINK_ATTEMPTS + 1):
+            stream, expires = self._extract(video_id, video)
+            if attempt == LINK_ATTEMPTS or not self._refused(stream):
+                break
+            self._ydl_local.instances = {}  # следующий _ydl() начнёт новый сеанс
+            with self._lock:
+                self._cache.pop((video_id, True), None)  # клип из того же негодного сеанса
+        return stream, expires
+
+    @staticmethod
+    def _refused(stream: Stream) -> bool:
+        try:
+            with requests.get(stream.uri, headers={**stream.headers, "Accept-Encoding": "identity"},
+                              stream=True, timeout=5) as response:
+                return response.status_code == 403
+        except requests.RequestException:
+            return False  # сеть моргнула — это не отказ, пусть решает плеер
+
+    def _extract(self, video_id: str, video: bool) -> tuple[Stream, float]:
         info = self._ydl(video).extract_info(WATCH_URL.format(video_id), download=False)
         # Видео и звук раздельно (DASH) -> requested_formats из двух частей;
         # один готовый поток с картинкой и звуком -> просто url.

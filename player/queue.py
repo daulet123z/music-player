@@ -87,7 +87,10 @@ class PlayQueue:
         """Вставить сразу после текущего (и в списке, и в порядке игры)."""
         new = [Entry(next(self._ids), t) for t in tracks]
         cur_row = self.current_row
-        row = len(self._entries) if cur_row is None else cur_row + 1
+        if not self.shuffle:
+            row = self._pos + 1  # список = порядок игры, даже если играющую уже убрали из очереди
+        else:
+            row = len(self._entries) if cur_row is None else cur_row + 1
         self._entries[row:row] = new
         self._order[self._pos + 1:self._pos + 1] = [e.uid for e in new]
         return new

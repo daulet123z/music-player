@@ -54,6 +54,7 @@ from ..equalizer import EqualizerSettings
 from ..library import Library
 from ..desktop_lyrics import DesktopLyrics
 from ..lyrics import Lyrics, find_lyrics
+from ..net import online
 from ..queue import PlayQueue, Repeat
 from ..sources import (AccountChoice, ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
                        split_artist_names)
@@ -86,6 +87,8 @@ SEEK_STEP = 10         # секунд на одно нажатие ← / →
 PREPARE_LIMIT = 2        # одновременных заблаговременных загрузок ссылок
 LYRICS_SHIFT_STEP = 0.5  # шаг сдвига текста песни, с
 LYRICS_SHIFT_MAX = 30.0
+NETWORK_POLL_MS = 5000   # пропал интернет — как часто проверять, не появился ли
+NETWORK_WAIT = 600       # с: сколько ждать, чтобы продолжить песню самим
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
 NOW_PLAYING_ICON = 48  # обложка в панели плеера
 
@@ -222,6 +225,8 @@ class MainWindow(QMainWindow):
         self._video_loaded: Track | None = None  # чей клип сейчас загружен в mpv вместе со звуком
         self._video_adding = -1                  # запуск, к которому сейчас подключаем картинку
         self.video_window: VideoWindow | None = None
+        self._offline_since: float | None = None  # с какого момента ждём сеть
+        self._login_changes: dict[str, int] = {}  # площадка -> сколько раз меняли вход
         self._queue_source = ""          # откуда список в очереди («Любимые песни», радио…)
         self._queue_shown_row: int | None = None  # к какой песне очередь уже прокрутили
         # Видна ли правая панель: на большом экране песни — своё (по умолчанию видна),
@@ -1243,6 +1248,7 @@ class MainWindow(QMainWindow):
             self.mini.set_duration(seconds)
         if seconds > 0:
             self._errors_in_row = 0  # трек реально заиграл
+            self._offline_since = None
 
     def _on_pause(self, paused: bool) -> None:
         self._update_play_icon(paused or self.engine.finished)
@@ -1271,6 +1277,48 @@ class MainWindow(QMainWindow):
             # с того же места. Вторая ошибка того же запуска — пропускаем трек.
             self._retry_current()
             return
+        if reason == "error" and self.track is not None and self.track.source != "local":
+            # Виноват трек или пропала сеть? Без сети пропускать бессмысленно:
+            # так пролистали бы всю очередь.
+            request = self._play_request
+            run_in_background(online, lambda ok: self._on_network_checked(request, ok),
+                              lambda _: self._on_network_checked(request, True))
+            return
+        self._advance(reason)
+
+    def _on_network_checked(self, request: int, ok: bool) -> None:
+        if request != self._play_request or self._closing:
+            return  # пока проверяли, включили другое
+        if ok:
+            self._advance("error")
+            return
+        # Остаёмся на этой песне и на этом месте; Play тоже продолжит отсюда.
+        self._resume_position = self._last_position
+        self._update_play_icon(True)
+        if self._offline_since is None:
+            self._offline_since = time.monotonic()
+        if time.monotonic() - self._offline_since > NETWORK_WAIT:
+            self._offline_since = None  # музыка не должна внезапно заиграть через час
+            self.statusBar().showMessage("Нет интернета. Появится — нажми Play, песня продолжится с этого места.")
+            return
+        self.statusBar().showMessage("Нет интернета — жду сеть, песня продолжится сама…")
+        QTimer.singleShot(NETWORK_POLL_MS, lambda: self._poll_network(request))
+
+    def _poll_network(self, request: int) -> None:
+        if request != self._play_request or self._closing:
+            return
+
+        def checked(ok: bool) -> None:
+            if not ok or request != self._play_request or self._closing:
+                self._on_network_checked(request, False)
+            else:
+                self._offline_since = None
+                position = self._resume_position or 0
+                self.play_track(self.track, start=position if position > 1 else None)
+        run_in_background(online, checked, lambda _: checked(False))
+
+    def _advance(self, reason: str) -> None:
+        """Дальше по очереди: трек доиграл (eof) или не открылся (error)."""
         if reason == "error":
             self._errors_in_row += 1
             if self._errors_in_row >= max(len(self.queue), 1):
@@ -1604,17 +1652,22 @@ class MainWindow(QMainWindow):
             return
         source = self.sources[synced]
         _, remote_id = self.library.playlist_remote(playlist_id)
+        before = self.library.playlist_tracks(playlist_id)
         self.statusBar().showMessage(f"Добавляю в {source.title}…")
         run_in_background(
             lambda: source.add_to_account_playlist(remote_id, tracks),
-            lambda _: self._added_to_playlist(playlist_id, tracks),
+            lambda _: self._added_to_playlist(playlist_id, tracks, before),
             lambda error: self.statusBar().showMessage(error.split(": ", 1)[-1], 10000))
 
-    def _added_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
+    def _added_to_playlist(self, playlist_id: int, tracks: list[Track], before: list[Track] | None = None) -> None:
+        """before — плейлист аккаунта до добавления (None — свой плейлист)."""
         name = next((n for pid, n, _ in self.library.playlists() if pid == playlist_id), None)
         if name is None:  # пока добавляли на площадку, плейлист здесь удалили
             return
-        self.library.add_to_playlist(playlist_id, tracks)
+        if before is None:
+            self.library.add_to_playlist(playlist_id, tracks)
+        else:
+            self.library.finish_account_add(playlist_id, before, tracks)
         self._refresh_playlists()
         self.statusBar().showMessage(f"В плейлист «{name}» добавлено: {len(tracks)} тр.", 3000)
 
@@ -2056,6 +2109,7 @@ class MainWindow(QMainWindow):
         dialog = LoginDialog(source, self)
         if dialog.exec() != LoginDialog.DialogCode.Accepted or not dialog.secret:
             return
+        self._login_changed(name)
         self.vault.save(name, dialog.secret)
         self._sync_detail[name] = ""
         self._update_connection_card(name)
@@ -2127,12 +2181,25 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         source.logout()
+        self._login_changed(name)
         self.vault.delete(name)
         self.library.remove_synced_playlists(name)
         self.library.set_setting(f"last_sync_{name}", None)
         self._sync_detail[name] = ""
         self._update_connection_card(name)
         self._refresh_playlists()
+
+    def _login_changed(self, name: str) -> None:
+        """Вошли или вышли: синхронизация, которая сейчас идёт, — уже не про этот вход."""
+        self._login_changes[name] = self._login_changes.get(name, 0) + 1
+
+    def _sync_outdated(self, name: str, login: int) -> bool:
+        """Пока плейлисты грузились, вход сменили: ответ выбросить, для нового входа — начать заново."""
+        if login == self._login_changes.get(name, 0):
+            return False
+        self._update_connection_card(name)
+        self.sync_account(name)  # без входа ничего не сделает
+        return True
 
     def sync_account(self, name: str, quiet: bool = False) -> None:
         source = self.sources[name]
@@ -2142,16 +2209,18 @@ class MainWindow(QMainWindow):
         self._update_connection_card(name)
         if not quiet:
             self.statusBar().showMessage(f"{source.title}: синхронизирую плейлисты…")
+        login, mark = self._login_changes.get(name, 0), self.library.sync_mark()
         run_in_background(source.get_account_playlists,
-                          lambda result: self._on_account_synced(name, *result),
-                          lambda error: self._on_account_sync_failed(name, error))
+                          lambda result: self._on_account_synced(name, *result, login, mark),
+                          lambda error: self._on_account_sync_failed(name, error, login))
 
-    def _on_account_synced(self, name: str, playlists: list[RemotePlaylist], failed: int) -> None:
+    def _on_account_synced(self, name: str, playlists: list[RemotePlaylist], failed: int,
+                           login: int, mark: int) -> None:
         self._syncing.discard(name)
-        source = self.sources[name]
-        if not source.account:  # пока грузилось, площадку отключили
+        if self._sync_outdated(name, login):
             return
-        result = self.library.sync_playlists(name, playlists, complete=failed == 0)
+        source = self.sources[name]
+        result = self.library.sync_playlists(name, playlists, complete=failed == 0, since=mark)
         created, deleted = result.created, result.deleted
         now = time.time()
         self.library.set_setting(f"last_sync_{name}", now)
@@ -2172,8 +2241,10 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"{source.title}: плейлисты обновлены" + (f" ({', '.join(changes)})" if changes else ""), 6000)
 
-    def _on_account_sync_failed(self, name: str, error: str) -> None:
+    def _on_account_sync_failed(self, name: str, error: str, login: int) -> None:
         self._syncing.discard(name)
+        if self._sync_outdated(name, login):
+            return
         source = self.sources[name]
         self._sync_detail[name] = f"Не удалось обновить: {error.split(': ', 1)[-1][:160]}"
         self._update_connection_card(name)

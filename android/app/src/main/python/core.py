@@ -40,6 +40,7 @@ _db_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library")
 _syncing: set[str] = set()
 _checked_files: set[str] = set()  # скачанное, которое уже проверили mp4fix в этот запуск
 _sync_lock = threading.Lock()
+_login_changes: dict[str, int] = {}  # площадка -> сколько раз меняли вход: синхронизация узнаёт, что устарела
 
 
 # --- Запуск -----------------------------------------------------------------
@@ -329,9 +330,12 @@ def add_to_playlist(playlist_id: int, tracks_json: str) -> None:
     pid = int(playlist_id)
     synced = _db(lambda: _library.playlist_synced(pid))
     if synced:
+        before = _db(lambda: _library.playlist_tracks(pid))
         _, remote_id = _db(lambda: _library.playlist_remote(pid))
         _source(synced).add_to_account_playlist(remote_id, tracks)
-    _db(lambda: _library.add_to_playlist(pid, tracks))
+        _db(lambda: _library.finish_account_add(pid, before, tracks))
+    else:
+        _db(lambda: _library.add_to_playlist(pid, tracks))
 
 
 def rename_playlist(playlist_id: int, name: str) -> None:
@@ -364,7 +368,9 @@ def remove_from_playlist(playlist_id: int, rows_json: str) -> None:
             items.append((track, occurrence))
         _, remote_id = _db(lambda: _library.playlist_remote(pid))
         _source(synced).remove_from_account_playlist(remote_id, items)
-    _db(lambda: _library.remove_from_playlist(pid, rows))
+        _db(lambda: _library.finish_account_remove(pid, tracks, items))
+    else:
+        _db(lambda: _library.remove_from_playlist(pid, rows))
 
 
 def _save_remote(remote: RemotePlaylist) -> dict:
@@ -569,6 +575,7 @@ def login(source: str, text: str) -> str:
     """Войти по cookie/токену (как в окне «Подключения» на ПК); затем — sync."""
     src = _source(source)
     secret = src.login(text)
+    _login_changed(source)
     _vault.save(source, secret)
     return _accounts_json()
 
@@ -601,9 +608,14 @@ def choose_account(source: str, choice_id: str) -> str:
     return _accounts_json()
 
 
+def _login_changed(source: str) -> None:
+    _login_changes[source] = _login_changes.get(source, 0) + 1
+
+
 def logout(source: str) -> str:
     src = _source(source)
     src.logout()
+    _login_changed(source)
     _vault.delete(source)
     _db(lambda: (_library.remove_synced_playlists(source),
                  _library.set_setting(f"last_sync_{source}", None)))
@@ -620,9 +632,29 @@ def sync(source: str) -> str:
             return _dumps({"busy": True})
         _syncing.add(source)
     try:
-        remotes, failed = src.get_account_playlists()
-        result = _db(lambda: _library.sync_playlists(source, remotes, complete=failed == 0))
-        _db(lambda: _library.set_setting(f"last_sync_{source}", time.time()))
+        while True:
+            login_no, mark = _login_changes.get(source, 0), _db(_library.sync_mark)
+
+            def save():
+                # Проверяем в потоке базы: выход из аккаунта убирает плейлисты там же.
+                if login_no != _login_changes.get(source, 0):
+                    return None
+                done = _library.sync_playlists(source, remotes, complete=failed == 0, since=mark)
+                _library.set_setting(f"last_sync_{source}", time.time())
+                return done
+            try:
+                remotes, failed = src.get_account_playlists()
+            except Exception:
+                if login_no == _login_changes.get(source, 0):
+                    raise
+                result = None
+            else:
+                result = _db(save)
+            if result is not None:
+                break
+            # Пока грузилось, вход сменили: вышли — всё, вошли заново — грузим для нового.
+            if not src.account:
+                return _dumps({"playlists": 0, "failed": 0, "created": 0, "updated": 0, "deleted": 0})
     finally:
         _syncing.discard(source)
     return _dumps({"playlists": len(remotes), "failed": failed, "created": result.created,

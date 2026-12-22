@@ -165,17 +165,20 @@ object NowPlaying {
         }
     }
 
-    fun next() { controller?.seekToNext() }
+    /** После ошибки (не было сети) плеер стоит «выключенным» — без prepare другая песня не заиграет. */
+    private fun MediaController.wake() { if (playbackState == Player.STATE_IDLE) prepare() }
+
+    fun next() { controller?.run { seekToNext(); wake() } }
 
     /** Как на ПК: в начале песни — к предыдущей, дальше 3 с — в начало этой. */
-    fun previous() { controller?.seekToPrevious() }
+    fun previous() { controller?.run { seekToPrevious(); wake() } }
 
     fun seek(seconds: Double) {
         controller?.seekTo((seconds * 1000).toLong())
         position = seconds
     }
 
-    fun skipTo(i: Int) { controller?.run { seekTo(i, 0); play() } }
+    fun skipTo(i: Int) { controller?.run { seekTo(i, 0); wake(); play() } }
 
     fun toggleShuffle() { controller?.run { shuffleModeEnabled = !shuffleModeEnabled } }
 

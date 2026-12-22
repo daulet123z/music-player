@@ -423,3 +423,56 @@ def test_artist_without_id_is_searched_by_name(core, monkeypatch):
     assert asked == ["UC1"]
     with pytest.raises(LookupError, match="Не нашёл"):
         core.get_artist("fake", "", "Никто")
+
+
+def _during_sync(core, action):
+    """Выполнить action, пока sync ждёт ответа площадки."""
+    import threading
+    source = core._sources["fake"]
+    real, asked, go = source.get_account_playlists, threading.Event(), threading.Event()
+
+    def slow():
+        answer = real()
+        asked.set()
+        go.wait(5)
+        return answer
+    source.get_account_playlists = slow
+    thread = threading.Thread(target=core.sync, args=("fake",))
+    thread.start()
+    asked.wait(5)
+    action()
+    go.set()
+    thread.join(10)
+    source.__dict__.pop("get_account_playlists", None)
+    assert not thread.is_alive()
+
+
+def test_playlist_changes_during_sync_survive(core):
+    core.login("fake", "t")
+    core.sync("fake")
+    pid = json.loads(core.playlists())[0]["id"]
+    ids = lambda: [x["id"] for x in json.loads(core.playlist_tracks(pid))]
+    new = json.dumps([core._track_dict(Track("fake", "v2", "Новая", "Кто-то"))])
+    _during_sync(core, lambda: core.add_to_playlist(pid, new))
+    assert ids() == ["v1", "v2"]
+    _during_sync(core, lambda: core.remove_from_playlist(pid, "[0]"))
+    assert ids() == ["v2"]
+
+
+def test_logout_during_sync_leaves_nothing(core):
+    core.login("fake", "t")
+    core.sync("fake")
+    _during_sync(core, lambda: core.logout("fake"))
+    assert json.loads(core.playlists()) == []
+    assert json.loads(core.accounts())[0]["last_sync"] is None
+
+
+def test_new_login_during_sync_loads_new_account(core):
+    core.login("fake", "t")
+
+    def relogin():
+        core.logout("fake")
+        core.login("fake", "другой")
+        core.fake.get_account_playlists = lambda: ([RemotePlaylist("fake", "PL9", "Новый аккаунт", [SONG])], 0)
+    _during_sync(core, relogin)
+    assert [p["name"] for p in json.loads(core.playlists())] == ["Новый аккаунт"]

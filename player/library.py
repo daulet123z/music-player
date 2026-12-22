@@ -188,6 +188,10 @@ def _row_to_track(row: tuple) -> Track:
     return Track(*fields, artists=_artists_from_json(artists))
 
 
+def _count(tracks: list[Track], track: Track) -> int:
+    return sum((t.source, t.id) == (track.source, track.id) for t in tracks)
+
+
 class Library:
     def __init__(self, path: str | Path) -> None:
         """path — файл базы; ":memory:" — база в памяти (для тестов)."""
@@ -195,6 +199,8 @@ class Library:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
         self._db.execute("PRAGMA foreign_keys = ON")  # в SQLite по умолчанию выключено
+        self._edits = 0                        # счётчик изменений плейлистов — см. sync_mark
+        self._edited_at: dict[int, int] = {}   # плейлист -> номер последнего изменения
         self._migrate()
 
     def close(self) -> None:
@@ -305,7 +311,34 @@ class Library:
 
     # --- Синхронизация с аккаунтами площадок -------------------------------------
 
-    def sync_playlists(self, source: str, remotes: list, complete: bool = True) -> SyncResult:
+    def sync_mark(self) -> int:
+        """Взять перед загрузкой плейлистов с площадки и отдать в sync_playlists:
+        плейлисты, которые изменили здесь за время загрузки, она не тронет."""
+        return self._edits
+
+    def _edited(self, playlist_id: int) -> None:
+        self._edits += 1
+        self._edited_at[playlist_id] = self._edits
+
+    def finish_account_add(self, playlist_id: int, before: list[Track], tracks: list[Track]) -> None:
+        """Песни добавлены на площадке — добавить и здесь. before — плейлист до
+        этого: если синхронизация успела принести песню сама, второй раз не добавляем."""
+        now = self.playlist_tracks(playlist_id)
+        self.add_to_playlist(playlist_id, [t for t in tracks if _count(now, t) <= _count(before, t)])
+
+    def finish_account_remove(self, playlist_id: int, before: list[Track], items: list[tuple[Track, int]]) -> None:
+        """Песни убраны на площадке — убрать и здесь: items — (трек, какой он по счёту
+        среди одинаковых). Ищем заново: пока ждали площадку, номера строк могли сдвинуться."""
+        now = self.playlist_tracks(playlist_id)
+        rows = []
+        for track, occurrence in items:
+            same = [row for row, t in enumerate(now) if (t.source, t.id) == (track.source, track.id)]
+            if len(same) >= _count(before, track) and occurrence < len(same):
+                rows.append(same[occurrence])
+        self.remove_from_playlist(playlist_id, rows)
+
+    def sync_playlists(self, source: str, remotes: list, complete: bool = True,
+                       since: int | None = None) -> SyncResult:
         """Привести синхронизированные плейлисты источника к тому, что на площадке.
 
         remotes — RemotePlaylist'ы аккаунта (в порядке площадки). Найденные по
@@ -315,6 +348,8 @@ class Library:
         complete=False — часть плейлистов загрузить не удалось: тогда ничего
         не удаляем (не знаем, удалён плейлист на площадке или просто не дошёл).
         Плейлист, у которого на площадке ничего не поменялось, не трогаем вовсе.
+        since (sync_mark) — плейлисты, изменённые здесь позже, тоже не трогаем:
+        скачанный список старее нашего, изменения придут со следующей синхронизацией.
         Вернуть SyncResult. Всё — одной транзакцией.
         """
         created = updated = deleted = 0
@@ -336,6 +371,9 @@ class Library:
                     created += 1
                 else:
                     playlist_id = row[0]
+                    if since is not None and self._edited_at.get(playlist_id, 0) > since:
+                        seen.add(playlist_id)
+                        continue
                     if self._synced_unchanged(playlist_id, remote):
                         seen.add(playlist_id)
                         continue
@@ -437,6 +475,7 @@ class Library:
         return [_row_to_track(r) for r in rows]
 
     def add_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
+        self._edited(playlist_id)
         with self._db:
             start = self._db.execute(
                 "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?",
@@ -451,6 +490,7 @@ class Library:
 
     def remove_from_playlist(self, playlist_id: int, rows: list[int]) -> None:
         """Удалить строки по их номерам в плейлисте (0, 1, 2... как на экране)."""
+        self._edited(playlist_id)
         tracks = self.playlist_tracks(playlist_id)
         keep = [t for i, t in enumerate(tracks) if i not in set(rows)]
         with self._db:
