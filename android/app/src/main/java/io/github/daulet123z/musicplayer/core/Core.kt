@@ -81,6 +81,13 @@ object Core {
         Stream(o.getString("uri"), h.keys().asSequence().associateWith { h.getString(it) }, o.getBoolean("offline"))
     }
 
+    /** Картинка клипа (без звука). Есть только у треков с hasVideo. */
+    suspend fun resolveVideo(track: Track): Stream = call {
+        val o = JSONObject(py.callAttr("resolve_video", track.toJson().toString()).toString())
+        val h = o.getJSONObject("headers")
+        Stream(o.getString("uri"), h.keys().asSequence().associateWith { h.getString(it) }, false)
+    }
+
     /** Страница трека на площадке ("" — нет) — открыть в её приложении. */
     suspend fun trackUrl(track: Track): String = call { py.callAttr("track_url", track.toJson().toString()).toString() }
 
@@ -117,7 +124,7 @@ object Core {
             p as JSONObject
             Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"),
                      if (p.isNull("synced")) null else p.getString("synced"), p.optBoolean("remote"),
-                     p.optBoolean("editable", true))
+                     p.optBoolean("editable", true), p.optBoolean("pinned"))
         }
     }
 
@@ -129,6 +136,9 @@ object Core {
         call { py.callAttr("add_to_playlist", id, Track.listJson(tracks)); Unit }
 
     suspend fun renamePlaylist(id: Int, name: String) = call { py.callAttr("rename_playlist", id, name); Unit }
+
+    /** Закреплённые идут в списке первыми. */
+    suspend fun setPlaylistPinned(id: Int, pinned: Boolean) = call { py.callAttr("set_playlist_pinned", id, pinned); Unit }
 
     suspend fun deletePlaylist(id: Int) = call { py.callAttr("delete_playlist", id); Unit }
 

@@ -18,9 +18,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +47,40 @@ fun Cover(url: String, size: Dp, corner: Dp = 4.dp, modifier: Modifier = Modifie
         Icon(AppIcons.Music, null, tint = Palette.Text3, modifier = Modifier.size(size / 2.5f))
         if (url.isNotEmpty()) {
             AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+private val YOUTUBE_FRAME = Regex("""^https?://i\.ytimg\.com/vi(?:_webp)?/([\w-]+)/""")
+private val GOOGLE_SIZE = Regex("""=w\d+-h\d+""")
+
+/** Адреса крупной обложки, от лучшей к запасной: 1280×720 есть не у каждого видео. */
+fun bigCovers(url: String): List<String> {
+    val frame = YOUTUBE_FRAME.find(url)
+    return when {
+        url.isEmpty() -> emptyList()
+        frame != null -> frame.groupValues[1].let { id ->
+            listOf("https://i.ytimg.com/vi/$id/hq720.jpg", "https://i.ytimg.com/vi/$id/sddefault.jpg", url)
+        }
+        GOOGLE_SIZE.containsMatchIn(url) -> listOf(url.replaceFirst(GOOGLE_SIZE, "=w1200-h1200"), url)
+        else -> listOf(url)
+    }
+}
+
+/**
+ * Большая обложка, как в YouTube Music: картинка целиком, у широкой сверху и
+ * снизу чёрное. Пока грузится крупная — видна маленькая из списка.
+ */
+@Composable
+fun BigCover(url: String, modifier: Modifier = Modifier) {
+    val urls = remember(url) { bigCovers(url) }
+    var step by remember(url) { mutableIntStateOf(0) }
+    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        if (urls.isEmpty()) Icon(AppIcons.Music, null, tint = Palette.Text3, modifier = Modifier.size(96.dp))
+        else {
+            AsyncImage(url, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            AsyncImage(urls[step], null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                       onError = { if (step < urls.lastIndex) step++ })
         }
     }
 }

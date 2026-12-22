@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -129,7 +132,8 @@ fun LibraryScreen() {
             likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it треков") { opened = Opened.Liked } }
         }
         items(playlists, key = { it.id }) { p ->
-            LibraryRow(AppIcons.Playlist, p.name, "${p.count} треков • ${kindTitle(p)}") { opened = Opened.List(p) }
+            LibraryRow(AppIcons.Playlist, p.name, "${p.count} треков • ${kindTitle(p)}", p.pinned,
+                       onPin = { setPinned(p) }) { opened = Opened.List(p) }
         }
         if (playlists.isEmpty()) item {
             Text("Создай свой плейлист или подключи аккаунты — их плейлисты появятся здесь сами.",
@@ -160,17 +164,38 @@ private fun kindTitle(p: Playlist) = when {
     else -> "свой"
 }
 
+/** Закрепить или открепить: закреплённые идут в списке первыми. */
+private fun setPinned(p: Playlist) = LibraryStore.scope.launch {
+    Core.setPlaylistPinned(p.id, !p.pinned)
+    LibraryStore.changed()
+}
+
+/** onPin — плейлист можно закрепить: долгое нажатие открывает меню. */
 @Composable
-private fun LibraryRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+private fun LibraryRow(icon: ImageVector, title: String, subtitle: String, pinned: Boolean = false,
+                       onPin: (() -> Unit)? = null, onClick: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth()
+            .combinedClickable(onLongClick = if (onPin != null) ({ menu = true }) else null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(56.dp).clip(RoundedCornerShape(4.dp)).background(Palette.Surface), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = Palette.Text, modifier = Modifier.size(26.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(title, color = Palette.Text, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = Palette.Text2, fontSize = 13.sp)
+        }
+        Box {
+            if (pinned) Icon(AppIcons.Pin, "Закреплён", tint = Palette.Text2, modifier = Modifier.size(18.dp))
+            DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = Palette.Surface) {
+                DropdownMenuItem(
+                    text = { Text(if (pinned) "Открепить" else "Закрепить", color = Palette.Text) },
+                    leadingIcon = { Icon(AppIcons.Pin, null, tint = Palette.Text, modifier = Modifier.size(20.dp)) },
+                    onClick = { menu = false; onPin?.invoke() },
+                )
+            }
         }
     }
 }
@@ -233,6 +258,8 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                                 }
                             }
                         }
+                        if (playlist != null) PillButton(if (playlist.pinned) "Открепить" else "Закрепить", AppIcons.Pin,
+                                                         primary = false) { setPinned(playlist) }
                         if (playlist != null && playlist.own) {
                             PillButton("Переименовать", AppIcons.Edit, primary = false) { renaming = true }
                             PillButton("Удалить", AppIcons.Clear, primary = false) { deleting = true }
@@ -439,6 +466,9 @@ fun TrackMenuSheet() {
             MenuItem(AppIcons.Next, "Играть следующей") { NowPlaying.playNext(track); toast("Будет следующей"); TrackMenu.close() }
             MenuItem(AppIcons.Queue, "Добавить в очередь") { NowPlaying.addToQueue(track); toast("Добавлено в очередь"); TrackMenu.close() }
             MenuItem(AppIcons.Playlist, "Добавить в плейлист") { choosing = true }
+            track.artistLinks.take(4).forEach { link ->
+                MenuItem(AppIcons.Person, "Исполнитель: ${link.first}") { ArtistLink.open(track.source, link); TrackMenu.close() }
+            }
             if (track.source == "soundcloud") MenuItem(AppIcons.Link, "Открыть в SoundCloud") { openInSoundCloud() }
             val key = Downloads.key(track)
             when {

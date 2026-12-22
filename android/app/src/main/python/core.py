@@ -136,7 +136,11 @@ def get_playlist(source: str, ref: str) -> str:
 
 
 def get_artist(source: str, artist_id: str, name: str = "") -> str:
-    page: ArtistPage = _source(source).get_artist(artist_id, name)
+    src = _source(source)
+    artist_id = artist_id or src.find_artist(name)  # у старых записей сохранено только имя
+    if not artist_id:
+        raise LookupError(f"Не нашёл исполнителя «{name}»")
+    page: ArtistPage = src.get_artist(artist_id, name)
     return _dumps({
         "source": page.source, "id": page.id, "name": page.name, "thumbnail": page.thumbnail,
         "about": page.about, "kind": page.kind, "radio_id": page.radio_id,
@@ -178,6 +182,16 @@ def resolve(track_json: str) -> str:
         return _dumps({"uri": str(downloaded), "headers": {}, "offline": True})
     stream = _source(track.source).resolve(track)
     return _dumps({"uri": stream.uri, "headers": dict(stream.headers), "offline": False})
+
+
+def resolve_video(track_json: str) -> str:
+    """Картинка клипа — без звука: звук играет основной плеер."""
+    track = track_from_json(track_json)
+    src = _source(track.source)
+    stream = src.resolve(track, video=True) if src.has_video(track) else None
+    if stream is None or not stream.video:
+        raise LookupError("У этой песни нет видео")
+    return _dumps({"uri": stream.uri, "headers": dict(stream.headers)})
 
 
 # --- Скачанное для офлайна ---------------------------------------------------
@@ -288,11 +302,13 @@ def set_liked(track_json: str, value: bool) -> None:
 def playlists() -> str:
     """synced — плейлист аккаунта (его ведёт площадка, обновляется сам);
     remote — импортирован по ссылке (можно обновить с площадки);
-    editable — можно добавлять и убирать песни (чужой сохранённый — нельзя)."""
+    editable — можно добавлять и убирать песни (чужой сохранённый — нельзя);
+    pinned — закреплён (такие идут первыми)."""
     def collect():
+        pinned = _library.pinned_playlists()
         return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid),
                  "remote": _library.playlist_remote(pid) is not None,
-                 "editable": _library.playlist_editable(pid)}
+                 "editable": _library.playlist_editable(pid), "pinned": pid in pinned}
                 for pid, name, count in _library.playlists()]
     return _dumps(_db(collect))
 
@@ -323,6 +339,10 @@ def rename_playlist(playlist_id: int, name: str) -> None:
     if not name:
         raise ValueError("Название не может быть пустым")
     _db(lambda: _library.rename_playlist(int(playlist_id), name))
+
+
+def set_playlist_pinned(playlist_id: int, pinned: bool) -> None:
+    _db(lambda: _library.set_playlist_pinned(int(playlist_id), bool(pinned)))
 
 
 def delete_playlist(playlist_id: int) -> None:

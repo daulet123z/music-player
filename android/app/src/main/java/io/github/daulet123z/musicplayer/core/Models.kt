@@ -21,6 +21,13 @@ data class Track(
     /** Исполнители со ссылкой на страницу: (имя, id на площадке). */
     val artists: List<Pair<String, String>> = emptyList(),
 ) {
+    /** Есть ли клип: у «песен» с альбомов на YouTube вместо него неподвижная обложка. */
+    val hasVideo get() = source == "ytmusic" && kind == "video"
+
+    /** Исполнители для перехода на страницу; id "" — искать по имени (старые записи). */
+    val artistLinks: List<Pair<String, String>>
+        get() = artists.ifEmpty { artist.split(ARTIST_SEPARATORS).map { it.trim() }.filter { it.isNotEmpty() }.map { it to "" } }
+
     fun toJson(): JSONObject = JSONObject()
         .put("source", source).put("id", id).put("title", title).put("artist", artist)
         .put("album", album).put("duration", duration ?: JSONObject.NULL).put("kind", kind)
@@ -28,6 +35,8 @@ data class Track(
         .put("artists", JSONArray(artists.map { JSONArray(listOf(it.first, it.second)) }))
 
     companion object {
+        private val ARTIST_SEPARATORS = Regex(""",\s*|\s+&\s+|\s+(?:feat\.?|ft\.?|x)\s+""", RegexOption.IGNORE_CASE)
+
         fun from(o: JSONObject) = Track(
             source = o.getString("source"),
             id = o.getString("id"),
@@ -83,6 +92,7 @@ data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: S
 data class Playlist(
     val id: Int, val name: String, val count: Int, val synced: String?,
     val remote: Boolean = false, val editable: Boolean = true,
+    val pinned: Boolean = false,
 ) {
     /** Свой — его можно переименовать, менять песни, удалить. */
     val own get() = synced == null

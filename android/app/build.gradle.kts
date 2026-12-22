@@ -16,7 +16,7 @@ android {
         targetSdk = 37       // S24 Ultra — Android 17
         // Номер сборки растёт с каждым коммитом — телефон видит, что это обновление.
         versionCode = commitCount()
-        versionName = "0.11.${commitCount()}"
+        versionName = "0.12.${commitCount()}"
         // Только 64-битный ARM: это все современные телефоны, в том числе S24.
         // Каждая лишняя архитектура — ещё десятки МБ Python в APK.
         ndk { abiFilters += listOf("arm64-v8a") }

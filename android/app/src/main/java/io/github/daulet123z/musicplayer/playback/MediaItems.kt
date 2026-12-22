@@ -30,7 +30,7 @@ object MediaItems {
                     .setTitle(track.title)
                     .setArtist(track.artist)
                     .setAlbumTitle(track.album.ifEmpty { null })
-                    .setArtworkUri(track.thumbnail.takeIf { it.isNotEmpty() }?.let(Uri::parse))
+                    .setArtworkUri(artwork(track.thumbnail).takeIf { it.isNotEmpty() }?.let(Uri::parse))
                     .setDurationMs(track.duration?.let { (it * 1000).toLong() })
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
@@ -38,6 +38,9 @@ object MediaItems {
             )
             .build()
     }
+
+    /** Обложка для шторки и экрана блокировки: сохранённая — 120 точек, там она мыльная. */
+    private fun artwork(url: String) = url.replaceFirst(Regex("""=w\d+-h\d+"""), "=w544-h544")
 
     /**
      * Тот же трек, но как обычный файл, а не HLS-плейлист: скачанное с SoundCloud

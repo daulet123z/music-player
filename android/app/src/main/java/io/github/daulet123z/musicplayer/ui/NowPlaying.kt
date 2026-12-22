@@ -113,6 +113,9 @@ object NowPlaying {
         controller?.let { position = it.currentPosition / 1000.0 }
     }
 
+    /** Точная позиция прямо сейчас, мс — по ней подстраивается клип. */
+    fun positionMs(): Long = controller?.currentPosition ?: 0
+
     // --- Команды -------------------------------------------------------------
 
     suspend fun loadSettings() {

@@ -33,6 +33,16 @@ object SharedLink {
     var text by mutableStateOf<String?>(null)
 }
 
+/** Просьба открыть страницу исполнителя — из плеера или меню песни (App откроет в поиске). */
+object ArtistLink {
+    var page by mutableStateOf<Page.Artist?>(null)
+        private set
+
+    fun open(source: String, link: Pair<String, String>) { page = Page.Artist(source, link.second, link.first) }
+
+    fun done() { page = null }
+}
+
 private data class Tab(val title: String, val icon: ImageVector)
 
 private val TABS = listOf(
@@ -80,6 +90,13 @@ fun App() {
             android.widget.Toast.makeText(context, err.message ?: "Не получилось открыть ссылку", android.widget.Toast.LENGTH_LONG).show()
         }
         }
+    }
+    LaunchedEffect(ArtistLink.page) {
+        val page = ArtistLink.page ?: return@LaunchedEffect
+        tab = 0
+        fullPlayer = false
+        if (search.pages.lastOrNull() != page) search.pages = search.pages + page
+        ArtistLink.done()
     }
     // Позиция песни для ползунков: плеер о ней не сообщает, спрашиваем сами, пока играет.
     LaunchedEffect(NowPlaying.playing) {

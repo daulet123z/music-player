@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -26,6 +27,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -41,7 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,8 +125,10 @@ fun FullPlayer(onClose: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(AppIcons.Collapse, "Свернуть", tint = Palette.Text, modifier = Modifier.size(32.dp)) }
-            Text("Сейчас играет", color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
-            Text("${NowPlaying.index + 1} из ${NowPlaying.queue.size}", color = Palette.Text3, fontSize = 13.sp)
+            Text("${NowPlaying.index + 1} из ${NowPlaying.queue.size}", color = Palette.Text3, fontSize = 13.sp, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            VideoSwitch(track) { showQueue = false; showLyrics = false }
+            Spacer(Modifier.weight(1f))
             IconButton(onClick = { showSound = true }) {
                 Icon(AppIcons.Equalizer, "Звук", tint = Palette.Text2)
             }
@@ -138,14 +145,15 @@ fun FullPlayer(onClose: () -> Unit) {
             LyricsPanel(track, Modifier.weight(3f))
         } else {
             Spacer(Modifier.weight(1f))
-            Cover(track.thumbnail, 0.dp, corner = 8.dp, modifier = Modifier.fillMaxWidth().aspectRatio(1f))
+            val square = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp))
+            if (VideoMode.on && track.hasVideo) ClipView(track, square) else BigCover(track.thumbnail, square)
             Spacer(Modifier.weight(1f))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(track.title, color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                      maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track.artist, color = Palette.Text2, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ArtistName(track)
             }
             // Меню трека: в плейлист, следующей, в очередь…
             IconButton(onClick = { TrackMenu.open(track) }) {
@@ -197,6 +205,48 @@ fun FullPlayer(onClose: () -> Unit) {
                  modifier = Modifier.fillMaxWidth())
         }
         Spacer(Modifier.weight(0.5f))
+    }
+}
+
+/** Имя исполнителя: нажатие открывает его страницу; если их несколько — спрашивает, кого. */
+@Composable
+private fun ArtistName(track: Track) {
+    val links = track.artistLinks
+    var choosing by remember(track) { mutableStateOf(false) }
+    Box {
+        Text(track.artist, color = Palette.Text2, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+             modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(enabled = links.isNotEmpty()) {
+                 if (links.size == 1) ArtistLink.open(track.source, links[0]) else choosing = true
+             }.padding(vertical = 4.dp))
+        DropdownMenu(choosing, onDismissRequest = { choosing = false }, containerColor = Palette.Surface) {
+            links.forEach { link ->
+                DropdownMenuItem(text = { Text(link.first, color = Palette.Text) },
+                                 onClick = { choosing = false; ArtistLink.open(track.source, link) })
+            }
+        }
+    }
+}
+
+/** Переключатель «обложка / видео», как в YouTube Music. Нет клипа — видео серое. */
+@Composable
+private fun VideoSwitch(track: Track, onChoose: () -> Unit) {
+    val context = LocalContext.current
+    val video = VideoMode.on && track.hasVideo
+    Row(Modifier.clip(RoundedCornerShape(18.dp)).background(Palette.Surface).padding(3.dp)) {
+        @Composable
+        fun part(icon: ImageVector, title: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+            Box(Modifier.size(width = 44.dp, height = 30.dp).clip(RoundedCornerShape(15.dp))
+                    .background(if (selected) Palette.Border else Palette.Surface).clickable(onClick = onClick),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, title, modifier = Modifier.size(19.dp),
+                     tint = if (selected) Palette.Text else if (enabled) Palette.Text2 else Palette.Text3.copy(alpha = 0.5f))
+            }
+        }
+        part(AppIcons.Headphones, "Обложка", !video, true) { VideoMode.on = false; onChoose() }
+        part(AppIcons.Video, "Видео", video, track.hasVideo) {
+            if (track.hasVideo) { VideoMode.on = true; onChoose() }
+            else Toast.makeText(context, "У этой песни нет видео — только обложка", Toast.LENGTH_SHORT).show()
+        }
     }
 }
 
