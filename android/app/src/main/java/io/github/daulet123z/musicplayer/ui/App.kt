@@ -69,6 +69,7 @@ fun App(startTab: Int = 0) {
     // Вышла ли новая версия — каждый раз, когда приложение открывают (на GitHub — не чаще раза в день).
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) {
         Updates.check(context)
+        Reports.check()
         onStopOrDispose { }
     }
     // «Поделиться → Music Player»: песню — играть, плейлист или исполнителя — открыть в поиске.
@@ -147,6 +148,7 @@ fun App(startTab: Int = 0) {
         }
         TrackMenuSheet()
         UpdateDialog()
+        if (!Updates.asking) ReportNewsDialog()  // два окна сразу — путаница
     }
     // «Назад» (жест с края экрана) сначала сворачивает плеер, а не закрывает приложение.
     BackHandler(enabled = fullPlayer) { fullPlayer = false }

@@ -578,23 +578,100 @@ def app_update_later(version: str) -> None:
 
 
 # --- «Сообщить о проблеме» ------------------------------------------------------
-# Сообщение идёт посреднику (server/feedback), а он пересылает его автору в
-# Telegram. Ключа бота в приложении нет. Отправляем ровно то, что человек видит
-# в окне: его текст, контакт, если захотел, и сведения о телефоне и ошибке.
+# Обращение идёт на сервер поддержки (server/feedback), а он пересылает его автору
+# плеера в Telegram. Ключа бота в приложении нет. Отправляем ровно то, что человек
+# видит в окне. На каждое обращение сервер даёт ключ: по нему плеер узнаёт, что с
+# обращением стало и что ответил автор. Обращения храним здесь, в настройках.
 
 _REPORT_URL = "https://music-player-feedback.jarvis-telegram-worker.workers.dev"
+_REPORT_STAGES = ["new", "progress", "review", "done"]
+_REPORT_NEWS = {"progress": "🔧 Взяли в работу", "review": "🧪 Исправлено, изменения придут с обновлением плеера",
+                "done": "✅ Решено. Спасибо, что написал!"}
+_REPORTS_KEEP = 30
+_REPORTS_WATCH = 60 * 24 * 3600.0   # о старых обращениях больше не спрашиваем
+_REPORTS_CHECK_EVERY = 10 * 60.0
+_reports_checked = 0.0
+_reports_lock = threading.Lock()
 
 
-def send_report(text: str, contact: str, info: str) -> None:
+def _ask_support(path: str, **kwargs) -> dict:
     import requests
     try:
-        answer = requests.post(_REPORT_URL, json={"text": text, "contact": contact, "info": info}, timeout=20)
+        answer = requests.post(_REPORT_URL + path, timeout=60, **kwargs)
         result = answer.json()
     except Exception as err:
         raise RuntimeError("Не получилось отправить — нет сети?") from err
     if not isinstance(result, dict) or not result.get("ok"):
         message = result.get("error") if isinstance(result, dict) else None
         raise RuntimeError(str(message or "Не получилось отправить. Попробуй позже"))
+    return result
+
+
+def _load_reports() -> list[dict]:
+    return _db(lambda: _library.get_setting("reports")) or []
+
+
+def _save_reports(items: list[dict]) -> None:
+    _db(lambda: _library.set_setting("reports", items[:_REPORTS_KEEP]))
+
+
+def send_report(kind: str, text: str, contact: str, info: str, log: str = "", photos: str = "[]") -> None:
+    """photos — JSON-список путей к уже сжатым JPEG."""
+    files = [("photo", (f"{i}.jpg", Path(path).read_bytes(), "image/jpeg")) for i, path in enumerate(json.loads(photos))]
+    # Поля — тоже частями (None вместо имени файла): так запрос всегда multipart, и без фото.
+    fields = {"kind": kind, "text": text, "contact": contact, "info": info, "log": log}
+    result = _ask_support("/", files=[(name, (None, value)) for name, value in fields.items()] + files)
+    with _reports_lock:
+        _save_reports([{"id": result["id"], "key": result["key"], "kind": kind, "text": text, "created": time.time(),
+                        "status": "new", "answers": [], "seen_status": "new", "seen_answers": 0}] + _load_reports())
+
+
+def _report_news(item: dict) -> list[str]:
+    """Чего автор обращения ещё не видел: карточка ушла вперёд, пришли ответы."""
+    news = []
+    if _REPORT_STAGES.index(item["status"]) > _REPORT_STAGES.index(item["seen_status"]):
+        news.append(_REPORT_NEWS[item["status"]])
+    return news + [f"💬 {a['text']}" for a in item["answers"][item["seen_answers"]:]]
+
+
+def reports() -> str:
+    """Мои обращения, новые сверху: {id, kind, text, created, status, answers, news}."""
+    with _reports_lock:
+        items = _load_reports()
+    return _dumps([{**{k: i[k] for k in ("id", "kind", "text", "created", "status")},
+                    "answers": [a["text"] for a in i["answers"]], "news": _report_news(i)} for i in items])
+
+
+def check_reports(force: bool = False) -> str:
+    """Спросить сервер, что с обращениями, и вернуть reports(). Обращений нет — в сеть не ходим."""
+    global _reports_checked
+    with _reports_lock:
+        items = _load_reports()
+        watched = [i for i in items if time.time() - i["created"] < _REPORTS_WATCH]
+        due = force or not 0 <= time.time() - _reports_checked < _REPORTS_CHECK_EVERY
+        if watched and due:
+            answer = _ask_support("/status", json={"tickets": [{"id": i["id"], "key": i["key"]} for i in watched]})
+            _reports_checked = time.time()
+            fresh = {t["id"]: t for t in answer.get("tickets") or []}
+            for item in watched:
+                got = fresh.get(item["id"])
+                if not got or got.get("status") not in _REPORT_STAGES:
+                    continue
+                item["status"] = got["status"]
+                item["answers"] = [{"text": str(a.get("text") or "")} for a in got.get("answers") or []]
+                # Вернули назад — молча; сдвинут вперёд снова — скажем ещё раз.
+                if _REPORT_STAGES.index(item["status"]) < _REPORT_STAGES.index(item["seen_status"]):
+                    item["seen_status"] = item["status"]
+            _save_reports(items)
+    return reports()
+
+
+def reports_seen() -> None:
+    with _reports_lock:
+        items = _load_reports()
+        for item in items:
+            item["seen_status"], item["seen_answers"] = item["status"], len(item["answers"])
+        _save_reports(items)
 
 
 # --- Звук: эквалайзер, выравнивание громкости, плавный переход --------------

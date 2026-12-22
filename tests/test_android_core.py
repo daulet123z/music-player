@@ -541,23 +541,55 @@ def test_app_update_without_network_or_file(core, github):
     assert core.app_update("0.12.75") == "null"  # чужой адрес не предлагаем
 
 
-def test_send_report(core, monkeypatch):
-    sent = []
+@pytest.fixture
+def support(monkeypatch):
+    """Подменный сервер поддержки: sent — запросы, tickets — что он ответит на /status."""
+    class Support:
+        def __init__(self):
+            self.sent, self.tickets, self.error = [], [], None
 
-    class Answer:
-        body = {"ok": True}
+        def post(self, url, timeout, files=None, json=None):
+            assert url.startswith("https://")
+            self.sent.append((url.rpartition("/")[2], files or json))
+            if self.error:
+                return type("Answer", (), {"json": lambda _: {"ok": False, "error": self.error}})()
+            body = {"ok": True, "tickets": self.tickets} if json else {"ok": True, "id": len(self.sent), "key": "k"}
+            return type("Answer", (), {"json": lambda _: body})()
+    fake = Support()
+    monkeypatch.setattr("requests.post", fake.post)
+    return fake
 
-        def json(self): return self.body
 
-    def post(url, json, timeout):
-        sent.append((url, json))
-        return Answer()
-    monkeypatch.setattr("requests.post", post)
-    core.send_report("Не играет", "", "0.12.77")
-    assert sent[0][0].startswith("https://") and sent[0][1] == {"text": "Не играет", "contact": "", "info": "0.12.77"}
-    Answer.body = {"ok": False, "error": "Слишком часто"}
+def test_send_report_with_photo(core, support, tmp_path, monkeypatch):
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(b"jpeg")
+    core.send_report("idea", "Тёмная тема", "@me", "0.12.78", "журнал", json.dumps([str(photo)]))
+    parts = support.sent[0][1]
+    assert ("kind", (None, "idea")) in parts and ("log", (None, "журнал")) in parts
+    assert parts[-1] == ("photo", ("0.jpg", b"jpeg", "image/jpeg"))
+    mine = json.loads(core.reports())
+    assert [(r["id"], r["kind"], r["status"], r["news"]) for r in mine] == [(1, "idea", "new", [])]
+    assert "key" not in mine[0]
+    support.error = "Слишком часто"
     with pytest.raises(RuntimeError, match="Слишком часто"):
-        core.send_report("a", "", "")
+        core.send_report("idea", "a", "", "")
+    assert len(json.loads(core.reports())) == 1   # не ушло — в «моих» его нет
     monkeypatch.setattr("requests.post", lambda *a, **k: 1 / 0)
     with pytest.raises(RuntimeError, match="нет сети"):
-        core.send_report("a", "", "")
+        core.send_report("idea", "a", "", "")
+
+
+def test_report_news_until_seen(core, support):
+    assert core.check_reports() == "[]" and not support.sent      # обращений нет — в сеть не ходим
+    core.send_report("broken", "Не играет", "", "")
+    support.tickets = [{"id": 1, "status": "progress", "answers": [{"text": "Смотрю", "at": 1}]}]
+    news = json.loads(core.check_reports())[0]["news"]
+    assert news == ["🔧 Взяли в работу", "💬 Смотрю"]
+    assert json.loads(core.reports())[0]["news"] == news           # закрыли плеер, не прочитав — покажем снова
+    core.reports_seen()
+    assert json.loads(core.check_reports())[0]["news"] == []
+    assert len(support.sent) == 2                                  # чаще раза в 10 минут не спрашиваем
+    support.tickets = [{"id": 1, "status": "new", "answers": [{"text": "Смотрю"}]}]
+    assert json.loads(core.check_reports(True))[0]["news"] == []   # назад — молча
+    support.tickets = [{"id": 1, "status": "done", "answers": [{"text": "Смотрю"}, {"text": "Готово"}]}]
+    assert json.loads(core.check_reports(True))[0]["news"] == ["✅ Решено. Спасибо, что написал!", "💬 Готово"]

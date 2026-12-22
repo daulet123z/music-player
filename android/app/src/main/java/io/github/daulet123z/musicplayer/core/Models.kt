@@ -131,3 +131,15 @@ internal fun <T> JSONArray?.objects(convert: (Any) -> T): List<T> =
 
 /** Вышла новая версия приложения. remind — показать окно само (не нажимали «Позже» недавно). */
 data class AppUpdate(val version: String, val url: String, val notes: String, val remind: Boolean)
+
+/** Моё обращение к автору плеера. news — чего я ещё не видел: перешло дальше или пришёл ответ. */
+data class Report(val id: Int, val kind: String, val text: String, val created: Double, val status: String,
+                  val answers: List<String>, val news: List<String>) {
+    companion object {
+        fun list(text: String): List<Report> = JSONArray(text).objects {
+            it as JSONObject
+            Report(it.getInt("id"), it.getString("kind"), it.getString("text"), it.getDouble("created"), it.getString("status"),
+                   it.optJSONArray("answers").objects { a -> a as String }, it.optJSONArray("news").objects { n -> n as String })
+        }
+    }
+}

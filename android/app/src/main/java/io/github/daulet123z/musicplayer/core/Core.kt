@@ -213,9 +213,16 @@ object Core {
         }
     }
 
-    /** Сообщение о проблеме автору. Не ушло — исключение с понятным текстом. */
-    suspend fun sendReport(text: String, contact: String, info: String) =
-        call { py.callAttr("send_report", text, contact, info); Unit }
+    /** Обращение автору плеера; photos — пути к сжатым JPEG. Не ушло — исключение с понятным текстом. */
+    suspend fun sendReport(kind: String, text: String, contact: String, info: String, log: String, photos: List<String>) =
+        call { py.callAttr("send_report", kind, text, contact, info, log, JSONArray(photos).toString()); Unit }
+
+    /** Мои обращения; ask — сначала спросить сервер, что с ними стало (force — не ждать десяти минут). */
+    suspend fun reports(ask: Boolean = false, force: Boolean = false): List<Report> = call {
+        Report.list((if (ask) py.callAttr("check_reports", force) else py.callAttr("reports")).toString())
+    }
+
+    suspend fun reportsSeen() = call { py.callAttr("reports_seen"); Unit }
 
     suspend fun appUpdateLater(version: String) = call { py.callAttr("app_update_later", version); Unit }
 
