@@ -524,6 +524,59 @@ def update_engine() -> str:
     return _dumps({"version": latest, "updated": True})
 
 
+# --- Новая версия самого приложения -------------------------------------------
+# Раз в день спрашиваем GitHub, не вышла ли новая версия. Скачивает её браузер, а
+# установку подтверждает человек: сами мы ничего не ставим. О пользователе
+# GitHub не узнаёт ничего — это обычный запрос открытой страницы релизов.
+
+_APP_API = "https://api.github.com/repos/daulet123z/music-player/releases/latest"
+_APP_FILES = "https://github.com/daulet123z/music-player/releases/download/"
+_APP_CHECK_EVERY = 24 * 3600.0
+_APP_REMIND_AFTER = 3 * 24 * 3600.0  # «Позже» — напомнить через три дня
+
+
+def _fetch_app_release() -> dict:
+    import requests
+    answer = requests.get(_APP_API, timeout=15, headers={"Accept": "application/vnd.github+json"})
+    answer.raise_for_status()
+    release = answer.json()
+    url = next((a.get("browser_download_url") or "" for a in release.get("assets") or []
+                if a.get("name") == "MusicPlayer.apk"), "")
+    # Из описания берём только список изменений: «как поставить» в окне ни к чему.
+    notes = [line.strip()[2:].strip() for line in str(release.get("body") or "").splitlines()
+             if line.strip().startswith(("- ", "* "))]
+    return {"version": str(release.get("tag_name") or "").strip().removeprefix("v"),
+            "url": url if url.startswith(_APP_FILES) else "",
+            "notes": "\n".join(f"• {n}" for n in notes)[:1500]}
+
+
+def app_update(current: str, force: bool = False) -> str:
+    """Новая версия приложения: {version, url, notes, remind} или null.
+
+    remind — пора ли показать окно само (False — недавно нажали «Позже»).
+    force — спросить сейчас, а не раз в день; тогда ошибка сети — исключение.
+    """
+    saved = _db(lambda: _library.get_setting("app_update")) or {}
+    age = time.time() - float(saved.get("checked") or 0)
+    if force or not 0 <= age < _APP_CHECK_EVERY:
+        try:
+            saved = {**_fetch_app_release(), "checked": time.time()}
+            _db(lambda: _library.set_setting("app_update", saved))
+        except Exception as err:
+            if force:
+                raise RuntimeError("Не получилось проверить обновление — нет сети?") from err
+    version = str(saved.get("version") or "")
+    if not saved.get("url") or _version_key(version) <= _version_key(current):
+        return "null"
+    later = _db(lambda: _library.get_setting("app_update_later")) or {}
+    remind = later.get("version") != version or time.time() > float(later.get("until") or 0)
+    return _dumps({"version": version, "url": saved["url"], "notes": saved.get("notes") or "", "remind": remind})
+
+
+def app_update_later(version: str) -> None:
+    _db(lambda: _library.set_setting("app_update_later", {"version": version, "until": time.time() + _APP_REMIND_AFTER}))
+
+
 # --- Звук: эквалайзер, выравнивание громкости, плавный переход --------------
 # Те же полосы, пресеты и ключи настроек, что на ПК (player/equalizer.py).
 

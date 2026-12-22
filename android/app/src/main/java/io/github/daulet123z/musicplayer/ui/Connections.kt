@@ -218,6 +218,7 @@ fun ConnectionsScreen() {
             }
         }
         EngineCard()
+        AppCard()
         Spacer(Modifier.height(16.dp))
     }
 

@@ -128,3 +128,6 @@ data class SyncResult(val playlists: Int, val failed: Int, val created: Int, val
 
 internal fun <T> JSONArray?.objects(convert: (Any) -> T): List<T> =
     if (this == null) emptyList() else (0 until length()).map { convert(get(it)) }
+
+/** Вышла новая версия приложения. remind — показать окно само (не нажимали «Позже» недавно). */
+data class AppUpdate(val version: String, val url: String, val notes: String, val remind: Boolean)

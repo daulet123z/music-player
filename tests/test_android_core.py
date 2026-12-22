@@ -476,3 +476,66 @@ def test_new_login_during_sync_loads_new_account(core):
         core.fake.get_account_playlists = lambda: ([RemotePlaylist("fake", "PL9", "Новый аккаунт", [SONG])], 0)
     _during_sync(core, relogin)
     assert [p["name"] for p in json.loads(core.playlists())] == ["Новый аккаунт"]
+
+
+# --- Новая версия приложения ---
+
+RELEASE = {
+    "tag_name": "v0.12.80",
+    "body": "**Что нового**\n- Первое\r\n- Второе\n\n**Как поставить:** скачай файл",
+    "assets": [{"name": "MusicPlayer.apk",
+                "browser_download_url": "https://github.com/daulet123z/music-player/releases/download/v0.12.80/MusicPlayer.apk"}],
+}
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Подменный GitHub: calls — сколько раз спросили, release — что ответит (None — сети нет)."""
+    class GitHub:
+        calls, release = 0, RELEASE
+
+        def get(self, url, **kwargs):
+            assert url.endswith("/daulet123z/music-player/releases/latest")
+            self.calls += 1
+            if self.release is None:
+                raise ConnectionError("нет сети")
+            return self
+
+        def raise_for_status(self): pass
+
+        def json(self): return self.release
+    fake = GitHub()
+    monkeypatch.setattr("requests.get", fake.get)
+    return fake
+
+
+def test_app_update_found_once_a_day(core, github):
+    update = json.loads(core.app_update("0.12.75"))
+    assert update["version"] == "0.12.80" and update["url"].endswith("/MusicPlayer.apk") and update["remind"]
+    assert update["notes"] == "• Первое\n• Второе"          # без «как поставить»
+    assert json.loads(core.app_update("0.12.75")) and github.calls == 1  # второй раз — из памяти
+    assert core.app_update("0.12.80") == "null"               # поставили — больше не предлагаем
+    assert core.app_update("0.12.100") == "null"              # 100 новее 80: сравниваем числа, не буквы
+    core.app_update("0.12.75", True)
+    assert github.calls == 2                                  # кнопка спрашивает сразу
+
+
+def test_app_update_later(core, github, monkeypatch):
+    core.app_update("0.12.75")
+    core.app_update_later("0.12.80")
+    assert json.loads(core.app_update("0.12.75"))["remind"] is False
+    now = core.time.time()
+    monkeypatch.setattr(core.time, "time", lambda: now + 4 * 24 * 3600)
+    assert json.loads(core.app_update("0.12.75"))["remind"] is True   # через три дня напоминаем
+    core.app_update_later("0.12.80")
+    github.release = {**RELEASE, "tag_name": "v0.12.81"}
+    assert json.loads(core.app_update("0.12.75", True))["remind"] is True  # вышла ещё новее
+
+
+def test_app_update_without_network_or_file(core, github):
+    github.release = None
+    assert core.app_update("0.12.75") == "null"
+    with pytest.raises(RuntimeError, match="нет сети"):
+        core.app_update("0.12.75", True)
+    github.release = {**RELEASE, "assets": [{"name": "MusicPlayer.apk", "browser_download_url": "https://evil.example/x.apk"}]}
+    assert core.app_update("0.12.75") == "null"  # чужой адрес не предлагаем

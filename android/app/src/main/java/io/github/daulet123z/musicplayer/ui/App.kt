@@ -66,6 +66,11 @@ fun App(startTab: Int = 0) {
         // Плейлисты аккаунтов — при запуске (если давно не обновлялись); дальше — фоновая работа раз в 3 часа.
         if (runCatching { Core.syncAll(maxAge = 30 * 60.0) }.getOrDefault(0) > 0) LibraryStore.changed()
     }
+    // Вышла ли новая версия — каждый раз, когда приложение открывают (на GitHub — не чаще раза в день).
+    androidx.lifecycle.compose.LifecycleStartEffect(Unit) {
+        Updates.check(context)
+        onStopOrDispose { }
+    }
     // «Поделиться → Music Player»: песню — играть, плейлист или исполнителя — открыть в поиске.
     // Ключ эффекта не трогаем: раньше обнуление SharedLink.text перезапускало
     // эффект и отменяло открытие ссылки на полпути («coroutine was canceled»).
@@ -141,6 +146,7 @@ fun App(startTab: Int = 0) {
             FullPlayer(onClose = { fullPlayer = false })
         }
         TrackMenuSheet()
+        UpdateDialog()
     }
     // «Назад» (жест с края экрана) сначала сворачивает плеер, а не закрывает приложение.
     BackHandler(enabled = fullPlayer) { fullPlayer = false }

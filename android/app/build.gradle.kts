@@ -16,7 +16,8 @@ android {
         targetSdk = 37       // S24 Ultra — Android 17
         // Номер сборки растёт с каждым коммитом — телефон видит, что это обновление.
         versionCode = commitCount()
-        versionName = "0.12.${commitCount()}"
+        // Проверить окно «Вышла новая версия»: -Pmusicplayer.versionName=0.12.1
+        versionName = providers.gradleProperty("musicplayer.versionName").getOrElse("0.12.${commitCount()}")
         // Только 64-битный ARM: это все современные телефоны, в том числе S24.
         // Каждая лишняя архитектура — ещё десятки МБ Python в APK.
         // Для проверки в эмуляторе на ПК: -Pmusicplayer.abi=x86_64

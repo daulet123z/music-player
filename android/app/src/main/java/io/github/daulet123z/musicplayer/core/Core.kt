@@ -205,6 +205,16 @@ object Core {
         o.getString("version") to o.getBoolean("updated")
     }
 
+    /** Новая версия приложения на GitHub; null — стоит самая свежая. force — проверить сейчас, а не раз в день. */
+    suspend fun appUpdate(current: String, force: Boolean): AppUpdate? = call {
+        val text = py.callAttr("app_update", current, force).toString()
+        if (text == "null") null else JSONObject(text).let {
+            AppUpdate(it.getString("version"), it.getString("url"), it.getString("notes"), it.getBoolean("remind"))
+        }
+    }
+
+    suspend fun appUpdateLater(version: String) = call { py.callAttr("app_update_later", version); Unit }
+
     // --- Звук ----------------------------------------------------------------
 
     suspend fun soundSettings(): SoundConfig = call {
