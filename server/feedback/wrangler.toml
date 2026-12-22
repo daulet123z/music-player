@@ -1,18 +1,35 @@
-# Посредник «плеер → Telegram-бот». Ключ бота здесь не хранится: он — секрет Cloudflare
-# (npx wrangler secret put BOT_TOKEN).
+# Поддержка плеера: обращения → Telegram-бот и доска. Ключ бота здесь не хранится:
+# он — секрет Cloudflare (npx wrangler secret put BOT_TOKEN).
 name = "music-player-feedback"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 preview_urls = false
 
-# С одного адреса — не больше 3 сообщений в минуту
+# Доска (мини-приложение в боте): public/app/
+[assets]
+directory = "public"
+
+# С одного адреса — не больше 3 обращений в минуту
 [[ratelimits]]
 name = "LIMITER"
 namespace_id = "7301"
 simple = { limit = 3, period = 60 }
 
-# Кому пересылать и сколько сообщений было за день
+# «Что с моим обращением?»
+[[ratelimits]]
+name = "STATUS_LIMITER"
+namespace_id = "7302"
+simple = { limit = 20, period = 60 }
+
+# Кто владелец бота и настроен ли webhook
 [[kv_namespaces]]
 binding = "STORE"
 id = "4e206629a84d46038d2153fc5668c9e1"
+
+# Обращения (схема — migrations/)
+[[d1_databases]]
+binding = "DB"
+database_name = "music-player-feedback"
+database_id = "64812c0a-8bbf-488c-88a5-fc76cebbef9f"
+migrations_dir = "migrations"

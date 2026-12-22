@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Music Player: доска поддержки</title>
+  <!-- Скрипт Telegram: подпись владельца (initData) и цвета темы. -->
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Доска поддержки</h1>
+    <button type="button" class="icon" id="refresh" aria-label="Обновить">↻</button>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Колонки"></nav>
+  <div id="message" class="message" hidden></div>
+  <main class="board" id="board"></main>
+
+  <section class="sheet" id="sheet" hidden aria-modal="true" role="dialog" aria-labelledby="d-title">
+    <div class="sheet-box">
+      <div class="sheet-head">
+        <button type="button" class="icon" id="d-close" aria-label="Закрыть">✕</button>
+        <h2 id="d-title"></h2>
+      </div>
+      <div class="d-meta" id="d-meta"></div>
+      <p class="d-text" id="d-text"></p>
+      <p class="d-meta" id="d-info" style="white-space:pre-wrap"></p>
+      <div class="d-photos" id="d-photos"></div>
+      <button type="button" class="link" id="d-log" hidden>📄 Показать журнал плеера</button>
+      <pre class="d-logtext" id="d-logtext" hidden></pre>
+
+      <h3>Колонка</h3>
+      <div class="d-columns" id="d-columns"></div>
+
+      <h3>Заметка для себя</h3>
+      <textarea id="d-note" rows="2" maxlength="2000" placeholder="Что сделано, в каком коммите, что проверить"></textarea>
+      <div class="row-end"><button type="button" class="ghost" id="d-note-save">Сохранить заметку</button></div>
+
+      <h3>Ответ автору</h3>
+      <div id="d-answers"></div>
+      <textarea id="d-reply" rows="3" maxlength="3500" placeholder="Автор увидит ответ в плеере"></textarea>
+      <div class="row-end"><button type="button" class="primary" id="d-reply-send">Отправить ответ</button></div>
+      <p class="d-msg" id="d-msg"></p>
+    </div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>
