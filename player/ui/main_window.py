@@ -73,6 +73,7 @@ from .icons import icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
+from .now_page import NowPage
 from .slider import JumpSlider
 from .switch import SwitchRow
 from .system_media import SystemMediaControls
@@ -91,7 +92,7 @@ NOW_PLAYING_ICON = 48  # обложка в панели плеера
 # Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
 # Номер страницы = номер строки в верхнем меню (Поиск, Понравившиеся, Скачанное);
 # страница плейлиста — последней: она открывается из списка плейлистов.
-PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST, PAGE_ARTIST = range(6)
+PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST, PAGE_ARTIST, PAGE_NOW = range(7)
 SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
 # Что даёт подключение — подпись на карточке площадки.
 PLATFORM_ABOUT = {
@@ -162,6 +163,21 @@ class LinkLabel(ElidedLabel):
         super().mousePressEvent(event)
 
 
+class NavList(QListWidget):
+    """Список бокового меню. Получив фокус (например, закрыли окно клипа), Qt
+    сам выбирает первую строку, если не выбрана никакая, — и плеер прыгал бы
+    на «Поиск». Фокус — не выбор: оставляем всё как было."""
+
+    def focusInEvent(self, event) -> None:
+        row = self.currentRow()
+        blocked = self.blockSignals(True)
+        super().focusInEvent(event)
+        if row < 0:
+            self.setCurrentRow(-1)
+            self.clearSelection()
+        self.blockSignals(blocked)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, engine: Engine, sources: dict[str, Source], library: Library) -> None:
         super().__init__()
@@ -201,9 +217,12 @@ class MainWindow(QMainWindow):
         self.mini: MiniPlayer | None = None  # мини-плеер — создаётся при первом открытии
         # Режим клипа: окно с видео открыто — треки с клипом грузим вместе с картинкой.
         # Не сохраняется между запусками: видео тяжелее звука, включать — осознанно.
-        self._video_mode = False
+        # Где показываем: "" — нигде, "window" — отдельное окно, "page" — большой экран песни.
+        self._video_place = ""
+        self._video_loaded: Track | None = None  # чей клип сейчас загружен в mpv вместе со звуком
+        self._video_adding = -1                  # запуск, к которому сейчас подключаем картинку
         self.video_window: VideoWindow | None = None
-        self._continue_request = -1       # запуск, который должен продолжить с текущего места
+        self._now_origin = PAGE_SEARCH   # откуда открыли большой экран — туда и вернёмся
         # Автоплей: от какого трека уже подбирали похожие (чтобы не спрашивать
         # дважды) и надо ли сразу играть, когда они придут (очередь уже кончилась).
         self._autoplay_seed: str | None = None
@@ -265,6 +284,9 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self._build_connections_page())  # PAGE_CONNECTIONS
         self.pages.addWidget(self._build_playlist_page())  # PAGE_PLAYLIST
         self.pages.addWidget(self._build_artist_page())    # PAGE_ARTIST
+        self.now_page = NowPage()
+        self.now_page.video_toggled.connect(lambda _: self._sync_page_video())
+        self.pages.addWidget(self.now_page)                # PAGE_NOW
 
         self.queue_panel = self._build_queue_panel()
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -281,6 +303,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.addWidget(splitter, stretch=1)
         layout.addWidget(self._build_player_bar())
+        self.pages.currentChanged.connect(self._on_page_changed)
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
@@ -297,7 +320,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QWidget:
         # Два списка: разделы (Поиск, Понравившиеся) и плейлисты. Выделена
         # всегда одна строка из двух списков — это поддерживает _sync_nav.
-        self.nav_list = QListWidget(objectName="NavList")
+        self.nav_list = NavList(objectName="NavList")
         for name, text in (("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное"),
                            ("link", "Подключения")):
             self.nav_list.addItem(QListWidgetItem(icon(name, 20), text))
@@ -308,10 +331,13 @@ class MainWindow(QMainWindow):
         self.nav_list.currentRowChanged.connect(lambda row: row >= 0 and self._open_page(row))
 
         caption = QLabel("ПЛЕЙЛИСТЫ", objectName="SidebarCaption")
-        self.playlists_list = QListWidget(objectName="PlaylistNav")
+        self.playlists_list = NavList(objectName="PlaylistNav")
         self.playlists_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.playlists_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.playlists_list.currentRowChanged.connect(self._on_playlist_selected)
+        self.playlists_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.playlists_list.customContextMenuRequested.connect(self._show_playlist_menu)
+        self.playlists_list.setIconSize(QSize(14, 14))  # булавка у закреплённых
 
         new_btn = QPushButton("+   Новый плейлист", objectName="SidebarButton")
         new_btn.clicked.connect(lambda: self.create_playlist())
@@ -725,6 +751,9 @@ class MainWindow(QMainWindow):
         self.cover_label = QLabel()
         self.cover_label.setFixedSize(NOW_PLAYING_ICON, NOW_PLAYING_ICON)
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
+        self.cover_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cover_label.setToolTip("Открыть песню на весь экран плеера")
+        self.cover_label.mousePressEvent = lambda event: self.toggle_now_page()
         self.title_label = ElidedLabel("Ничего не играет", objectName="NowTitle")
         self.artist_label = LinkLabel("", objectName="NowArtist")
         self.artist_label.clicked.connect(self._open_current_artist)
@@ -770,13 +799,17 @@ class MainWindow(QMainWindow):
         self.eq_btn.setCheckable(True)
         self.eq_btn.clicked.connect(self.show_equalizer)
         # Клип: кнопка подсвечена, пока открыто окно видео.
-        self.video_btn = self._tool_button(icon("video", 22, "#aaaaaa"), "Смотреть клип (Ctrl+Shift+V)", size=22)
+        self.video_btn = self._tool_button(icon("video", 22, "#aaaaaa"), "Смотреть клип в отдельном окне (Ctrl+Shift+V)", size=22)
         self.video_btn.setCheckable(True)
         self.video_btn.setEnabled(False)
         self.video_btn.toggled.connect(self.set_video_mode)
+        # Большой экран песни — крайняя справа, как на сайте YouTube Music.
+        self.now_btn = self._tool_button(icon("up", 22), "Открыть песню", size=22)
+        self.now_btn.clicked.connect(self.toggle_now_page)
+        self.now_btn.setEnabled(False)
         right = self._row(self.volume_icon, self.volume_slider, 12, self.shuffle_btn, self.repeat_btn,
                           self.eq_btn, self.video_btn, self.open_btn, self.lyrics_btn, self.queue_btn,
-                          self.mini_btn)
+                          self.mini_btn, self.now_btn)
 
         row = QHBoxLayout()
         row.setContentsMargins(12, 2, 16, 8)
@@ -851,6 +884,10 @@ class MainWindow(QMainWindow):
     def _has_video(self, track: Track | None) -> bool:
         return track is not None and self.sources[track.source].has_video(track)
 
+    @property
+    def _video_mode(self) -> bool:
+        return bool(self._video_place)
+
     def _wants_video(self, track: Track) -> bool:
         """Грузить ли трек вместе с картинкой."""
         return self._video_mode and self._has_video(track)
@@ -862,48 +899,150 @@ class MainWindow(QMainWindow):
     def _update_video_button(self) -> None:
         # Кнопка доступна, если у трека есть клип — или режим уже включён
         # (чтобы его можно было выключить на треке без клипа).
-        self.video_btn.setEnabled(self._video_mode or self._has_video(self.track))
+        self.video_btn.setEnabled(self._video_place == "window" or self._has_video(self.track))
 
     def set_video_mode(self, on: bool) -> None:
-        if on == self._video_mode or self._closing:
+        """Кнопка «клип в отдельном окне»."""
+        if on == (self._video_place == "window") or self._closing:
             return
-        self._video_mode = on
         if on:
+            self.now_page.video_on = False  # клип один: из большого экрана он уходит в окно
+        self._set_video_place("window" if on else "")
+        self._sync_page_video()
+
+    def _set_video_place(self, place: str) -> None:
+        """Включить картинку в окне или на большом экране, перенести или выключить."""
+        if place == self._video_place:
+            return
+        self._video_place = place
+        if place == "window":
             if self.video_window is None:
                 self.video_window = VideoWindow(self)
                 self.video_window.closed.connect(lambda: self.video_btn.setChecked(False))
                 self.video_window.pause_requested.connect(self.toggle_pause)
-                # Номер окна отдаём mpv один раз: окно потом только прячем/показываем.
-                self.engine.set_video_window(self.video_window.surface_id())
             self.video_window.show()
             self.video_window.raise_()
-            self._show_video_state()
-            track = self.track
-            if self._has_video(track) and not self._loading and self._resume_position is None \
-                    and not self.engine.finished:
-                # Трек уже играет одним звуком — перезапускаем его с картинкой.
-                # Пока клип грузится (7–11 с), звук играет дальше, а начнём
-                # с того места, где будем В МОМЕНТ готовности (_continue_request).
-                self.play_track(track)
-                self._continue_request = self._play_request
-        else:
+        elif self.video_window is not None and self.video_window.isVisible():
+            self.video_window.hide()
+        if self.video_btn.isChecked() != (place == "window"):
+            self.video_btn.setChecked(place == "window")
+        if not place:
             self.engine.hide_video()  # звук не прерываем
-            if self.video_window is not None and self.video_window.isVisible():
-                self.video_window.hide()
+        else:
+            target = self._video_target()
+            if self._video_loaded is not None:  # клип уже играет (или спрятан) — только показать здесь
+                self.engine.show_video(target.surface_id())
+            else:
+                self.engine.set_video_window(target.surface_id())
+                self._add_video()
+        self._show_video_state()
         self._update_video_button()
 
-    def _show_video_state(self, stream: Stream | None = None) -> None:
-        """Что показать в окне клипа для текущего трека."""
-        window = self.video_window
-        if window is None or not self._video_mode:
+    def _add_video(self) -> None:
+        """Трек уже играет одним звуком — подключить к нему картинку. Пока она
+        грузится, песня играет дальше."""
+        track, request = self.track, self._play_request
+        if not self._has_video(track) or self._loading or self._resume_position is not None \
+                or self.engine.finished or self._video_adding == request:
             return
+        self._video_adding = request
+        source = self.sources[track.source]
+
+        def current() -> bool:
+            return request == self._play_request and not self._closing
+
+        def resolved(stream: Stream) -> None:
+            if current() and self._video_mode and stream.video:
+                place = self._video_place
+                run_in_background(lambda: self.engine.add_video(stream), lambda _: added(place), failed)
+            else:
+                stop()
+
+        def added(place: str) -> None:
+            stop()
+            if not current():
+                return
+            self._video_loaded = track
+            # Пока грузилось, видео могли выключить или перенести в другое окно.
+            if not self._video_mode:
+                self.engine.hide_video()
+            elif self._video_place != place:
+                self.engine.show_video(self._video_target().surface_id())
+            self._show_video_state()
+
+        def failed(error: str) -> None:
+            stop()
+            if current():
+                self.statusBar().showMessage(f"Видео не загрузилось: {error}", 6000)
+
+        def stop() -> None:
+            if self._video_adding == request:
+                self._video_adding = -1
+                if not self._closing:
+                    self._show_video_state()
+        run_in_background(lambda: source.resolve(track, video=True), resolved, failed)
+
+    def _video_target(self) -> VideoWindow | NowPage:
+        return self.video_window if self._video_place == "window" else self.now_page
+
+    # --- Большой экран песни --------------------------------------------------------
+
+    def toggle_now_page(self) -> None:
+        """Стрелка справа внизу / клик по обложке: открыть песню на всю середину
+        окна, ещё раз — вернуться туда, где были."""
+        if self.pages.currentIndex() != PAGE_NOW:
+            if self.track is not None:
+                self._now_origin = self.pages.currentIndex()
+                self._open_page(PAGE_NOW)
+            return
+        origin = self._now_origin
+        if origin == PAGE_PLAYLIST and self._playlist_id is None:
+            origin = PAGE_LIKED  # плейлист тем временем удалили
+        self._open_page(origin)
+
+    def _on_page_changed(self, page: int) -> None:
+        opened = page == PAGE_NOW
+        self.now_btn.setIcon(icon("down" if opened else "up", 22))
+        self.now_btn.setToolTip("Свернуть песню (Esc)" if opened else "Открыть песню")
+        self._sync_page_video()
+
+    def _sync_page_video(self) -> None:
+        """Клип на большом экране идёт, только пока его видно: ушли на другую
+        страницу или спрятали окно в трей — остаётся один звук."""
+        if self._closing:
+            return
+        visible = self.pages.currentIndex() == PAGE_NOW and self.isVisible()
+        if self.now_page.video_on and visible:
+            self._set_video_place("page")
+        elif self._video_place == "page":
+            self._set_video_place("")
+        self._show_video_state()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_page_video()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sync_page_video()
+
+    def _show_video_state(self) -> None:
+        """Что показать в окне клипа и на большом экране для текущего трека."""
         track = self.track
+        loaded = track is not None and track == self._video_loaded and not self._loading
+        waiting = self._video_place == "page" and self._has_video(track) and not loaded \
+            and (self._loading or self._video_adding == self._play_request)
+        self.now_page.set_state(self._has_video(track), self._video_place == "page" and loaded,
+                                "Загружаю видео…" if waiting else "")
+        window = self.video_window
+        if window is None or self._video_place != "window":
+            return
         if track is None:
             window.show_message("Ничего не играет.")
         elif not self._has_video(track):
             window.show_message("У этого трека нет клипа — играет только звук.\n"
                                 "Клипы есть у результатов с пометкой «Видео».", track.title)
-        elif stream is None or not stream.video:
+        elif not loaded:
             window.show_message("Загружаю клип…", track.title)
         else:
             window.show_video(track.title)
@@ -952,6 +1091,9 @@ class MainWindow(QMainWindow):
         }
         for key, action in shortcuts.items():
             QShortcut(QKeySequence(key), self, activated=action)
+        # Esc сворачивает большой экран песни; на остальных страницах он ничего не значит.
+        QShortcut(QKeySequence("Escape"), self,
+                  activated=lambda: self.pages.currentIndex() == PAGE_NOW and self.toggle_now_page())
 
     def focus_search(self) -> None:
         self._open_page(PAGE_SEARCH)
@@ -1465,18 +1607,26 @@ class MainWindow(QMainWindow):
         self.playlists_list.clear()
         # Сначала свои (и импортированные по ссылке), потом — группами по
         # площадкам — синхронизированные с аккаунтами.
+        # Закреплённые — самыми первыми, с булавкой, с какой бы площадки ни были.
+        pinned = self.library.pinned_playlists()
         groups: dict[str, list[tuple[int, str, int]]] = {}
         for pid, name, count in playlists:
             synced = self.library.playlist_synced(pid)
-            if synced:
+            if synced and pid not in pinned:
                 groups.setdefault(synced, []).append((pid, name, count))
                 continue
             imported = self.library.playlist_remote(pid) is not None
             item = QListWidgetItem(("☁  " if imported else "") + name)
             item.setData(Qt.ItemDataRole.UserRole, pid)
             hint = f"{name}\n{count} тр."
-            if imported:
+            if synced:
+                hint += f" • из аккаунта {self._source_title(synced)}"
+            elif imported:
                 hint += " • импортирован по ссылке"
+            if pid in pinned:
+                item.setText(name)
+                item.setIcon(icon("pin", 14, "#aaaaaa"))
+                hint += " • закреплён"
             item.setToolTip(hint)
             self.playlists_list.addItem(item)
         for source_name, items in groups.items():
@@ -1501,6 +1651,21 @@ class MainWindow(QMainWindow):
         if reload_open:
             self._show_playlist()
         self._sync_nav()
+
+    def _show_playlist_menu(self, pos: QPoint) -> None:
+        """Правый клик по плейлисту в боковом меню."""
+        item = self.playlists_list.itemAt(pos)
+        pid = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if pid is None:  # пустое место или заголовок группы
+            return
+        pinned = pid in self.library.pinned_playlists()
+        menu = QMenu(self)
+        menu.addAction("Открепить" if pinned else "Закрепить", lambda: self.pin_playlist(pid, not pinned))
+        menu.exec(self.playlists_list.viewport().mapToGlobal(pos))
+
+    def pin_playlist(self, playlist_id: int, pinned: bool) -> None:
+        self.library.set_playlist_pinned(playlist_id, pinned)
+        self._refresh_playlists(reload_open=False)
 
     def _on_playlist_selected(self, row: int) -> None:
         item = self.playlists_list.item(row)
@@ -2421,7 +2586,10 @@ class MainWindow(QMainWindow):
         self._ensure_lyrics()
         self._ensure_desktop_lyrics(track)
         self._show_now_playing_cover(track)
+        self._show_large_cover(track)
+        self.now_btn.setEnabled(True)
         self._update_video_button()
+        self._show_video_state()
         if self.tray is not None:
             self.tray.set_track(track.title, track.artist)
         if self.mini is not None:
@@ -2443,6 +2611,14 @@ class MainWindow(QMainWindow):
                 self.cover_label.setPixmap(pm)
         self.images.load(url, apply)
 
+    def _show_large_cover(self, track: Track) -> None:
+        self.now_page.cover.set_pixmap(None)
+
+        def apply(pixmap: QPixmap) -> None:
+            if self.track is track:
+                self.now_page.cover.set_pixmap(pixmap)
+        self.images.load_large(track.thumbnail, apply)
+
     def play_track(self, track: Track, start: float | None = None, offline: bool = True,
                    crossfade: bool = False) -> None:
         """Получить поток (в фоне — это может идти в сеть) и начать играть.
@@ -2453,6 +2629,7 @@ class MainWindow(QMainWindow):
         self._play_request += 1
         request = self._play_request
         self._loading = True
+        self._video_loaded = None
 
         self._show_track_info(track)
         self._update_like_button()
@@ -2475,8 +2652,6 @@ class MainWindow(QMainWindow):
         if request != self._play_request or self._closing:
             return  # пользователь уже выбрал другой трек (или закрыл окно)
         self._loading = False
-        if request == self._continue_request and not self.engine.finished:
-            start = self.engine.position or start  # включили клип: продолжаем с того места, где звук сейчас
         if stream.video and not self._video_mode:
             # Клип выключили, пока он грузился: играем из того же ответа только звук.
             stream = Stream(uri=stream.audio_uri or stream.uri, headers=stream.headers)
@@ -2484,15 +2659,19 @@ class MainWindow(QMainWindow):
             self.engine.crossfade(stream, self.sound.crossfade)  # сам сыграет обычно, если старый уже доиграл
         else:
             self.engine.play(stream, start=start)
-        self._show_video_state(stream)
+        self._video_loaded = self.track if stream.video else None
+        self._show_video_state()
         if self.engine.paused:
             self.engine.toggle_pause()
         self.statusBar().clearMessage()
+        if self._video_mode and not stream.video:
+            self._add_video()  # видео включили, пока грузился один звук
 
     def _on_resolve_failed(self, request: int, error: str) -> None:
         if request != self._play_request or self._closing:
             return
         self._loading = False
+        self._show_video_state()
         self.statusBar().showMessage(f"Не удалось загрузить: {error}")
         self._on_track_ended("error")  # ведём себя как при ошибке воспроизведения — дальше по очереди
 

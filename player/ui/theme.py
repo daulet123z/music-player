@@ -117,6 +117,14 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #PanelTab:hover {{ color: {TEXT}; }}
 #PanelTab:checked {{ color: {TEXT}; border-bottom-color: {TEXT}; }}
 
+/* --- Большой экран песни --------------------------------------------- */
+#VideoSwitch {{ background: {SURFACE}; border-radius: 18px; }}
+#VideoSwitch QToolButton {{ color: {TEXT_2}; border: none; border-radius: 15px; padding: 6px 16px; font-size: 13px; }}
+#VideoSwitch QToolButton:hover {{ color: {TEXT}; }}
+#VideoSwitch QToolButton:checked {{ background: #3d3d3d; color: {TEXT}; }}
+#VideoSwitch QToolButton:disabled {{ color: #555555; }}
+#NowPageStatus {{ color: {TEXT_2}; font-size: 13px; }}
+
 /* --- Окно клипа -------------------------------------------------------- */
 #VideoSurface {{ background: #000000; }}
 #VideoMessage {{ background: #000000; color: {TEXT_2}; font-size: 15px; padding: 20px; }}

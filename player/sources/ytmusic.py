@@ -936,7 +936,23 @@ class YouTubeMusicSource(Source):
             video=video and (main.get("vcodec") or "none") != "none",
             audio_uri=parts[1]["url"] if len(parts) > 1 else "",
         )
+        if not video:
+            self._remember_video(video_id, info, main["url"])
         return stream, self._expires_at(main["url"])
+
+    def _remember_video(self, video_id: str, info: dict, audio_url: str) -> None:
+        """В ответе на запрос звука YouTube перечисляет и видеодорожки. Запоминаем
+        подходящую (как в VIDEO_FORMAT: до 720p, H.264) — тогда включение клипа
+        не ждёт второго запроса (7–11 с). Не нашлась — клип запросим как обычно."""
+        found = [f for f in info.get("formats") or []
+                 if f.get("url") and f.get("protocol") == "https" and (f.get("vcodec") or "").startswith("avc1")
+                 and (f.get("acodec") or "none") == "none" and (f.get("height") or 9999) <= 720]
+        if not found:
+            return
+        best = max(found, key=lambda f: (f["height"], f.get("fps") or 0, f.get("tbr") or 0))
+        stream = Stream(uri=best["url"], headers=dict(best.get("http_headers") or {}), video=True, audio_uri=audio_url)
+        with self._lock:
+            self._cache[(video_id, True)] = (stream, min(self._expires_at(best["url"]), self._expires_at(audio_url)))
 
     def _ydl(self, video: bool):
         """yt-dlp этого потока для звука или клипа (создаётся при первом обращении)."""

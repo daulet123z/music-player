@@ -164,7 +164,7 @@ def test_playlists_and_queue(core):
     pid = core.create_playlist("Дорога")
     core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False,
-                                                "editable": True}]
+                                                "editable": True, "pinned": False}]
     assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
     core.save_queue(json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.load_queue())[0]["id"] == "v1"
@@ -395,3 +395,31 @@ def test_track_url(core, monkeypatch):
     assert core.track_url(song) == ""  # у площадки нет страниц
     monkeypatch.setattr(core.fake, "track_url", lambda t: f"https://fake/{t.id}")
     assert core.track_url(song) == "https://fake/v1"
+
+
+def test_pin_playlist(core):
+    first, second = core.create_playlist("Первый"), core.create_playlist("Второй")
+    core.set_playlist_pinned(second, True)
+    assert [(p["id"], p["pinned"]) for p in json.loads(core.playlists())] == [(second, True), (first, False)]
+
+
+def test_video_only_for_clips(core, monkeypatch):
+    from player.sources import Stream
+    source = core._source("fake")
+    monkeypatch.setattr(source, "has_video", lambda t: t.kind == "video", raising=False)
+    monkeypatch.setattr(source, "resolve", lambda t, video=False: Stream("https://v", {"A": "b"}, video=video), raising=False)
+    song = core._track_dict(SONG)
+    with pytest.raises(LookupError, match="нет видео"):
+        core.resolve_video(json.dumps(song | {"kind": "song"}))
+    assert json.loads(core.resolve_video(json.dumps(song | {"kind": "video"}))) == {"uri": "https://v", "headers": {"A": "b"}}
+
+
+def test_artist_without_id_is_searched_by_name(core, monkeypatch):
+    from player.sources import ArtistPage
+    source, asked = core._source("fake"), []
+    monkeypatch.setattr(source, "find_artist", lambda name: "UC1" if name == "MACAN" else None, raising=False)
+    monkeypatch.setattr(source, "get_artist", lambda aid, name="": asked.append(aid) or ArtistPage("fake", aid, name), raising=False)
+    core.get_artist("fake", "", "MACAN")
+    assert asked == ["UC1"]
+    with pytest.raises(LookupError, match="Не нашёл"):
+        core.get_artist("fake", "", "Никто")

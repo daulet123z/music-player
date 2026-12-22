@@ -164,6 +164,25 @@ class Engine:
                 options["audio_file"] = stream.audio_uri
         player.loadfile(stream.uri, **options)
 
+    def add_video(self, stream: Stream) -> None:
+        """Подключить картинку клипа к уже играющему звуку (куда рисовать — задано
+        в set_video_window). Песня не перезапускается. Ждёт сеть — только из
+        фона; не вышло или трек тем временем сменился — исключение."""
+        player = self._mpv
+        player.http_header_fields = [f"{k}: {v}" for k, v in stream.headers.items()]
+        player.command("video-add", stream.uri, "select")
+
+    def show_video(self, window_id: int) -> None:
+        """Показать картинку играющего клипа в окне window_id (в том числе перенести
+        из другого окна), не прерывая звук. mpv создаёт картинку заново, поэтому
+        сначала её выключаем: новое окно он берёт только при создании."""
+        try:
+            self._mpv.vid = "no"
+            self.set_video_window(window_id)
+            self._mpv.vid = "auto"
+        except SystemError:
+            pass  # ничего не играет
+
     def hide_video(self) -> None:
         """Выключить картинку у текущего файла, не прерывая звук."""
         try:

@@ -33,6 +33,20 @@ def sized(url: str, px: int) -> str:
     return _SIZE_IN_URL.sub(f"=w{px}-h{px}", url, count=1)
 
 
+_YOUTUBE_FRAME = re.compile(r"^https?://i\.ytimg\.com/vi(?:_webp)?/([\w-]+)/")
+
+
+def large_covers(url: str) -> list[str]:
+    """Адреса крупной обложки, от лучшей к запасной (1280×720 есть не у каждого видео)."""
+    if not url:
+        return []
+    frame = _YOUTUBE_FRAME.match(url)
+    if frame:
+        base = f"https://i.ytimg.com/vi/{frame.group(1)}"
+        return [f"{base}/hq720.jpg", f"{base}/sddefault.jpg", url]
+    return list(dict.fromkeys((sized(url, 1200), url)))
+
+
 def square(pixmap: QPixmap) -> QPixmap:
     """Обрезать по центру до квадрата: кадры видео 16:9, а обложки квадратные —
     в списке всё должно выглядеть одинаково."""
@@ -55,6 +69,7 @@ class ImageLoader(QObject):
         # url -> кто ждёт эту картинку. Если одна обложка нужна в поиске и в
         # очереди одновременно, качаем её один раз.
         self._waiting: dict[str, list[Callable[[QPixmap], None]]] = {}
+        self._large: tuple[str, QPixmap] | None = None  # крупная — только последняя: они тяжёлые
 
     def cached(self, url: str) -> QPixmap | None:
         return self._memory.get(url)
@@ -81,6 +96,32 @@ class ImageLoader(QObject):
         )
         reply = self._net.get(request)
         reply.finished.connect(lambda: self._on_finished(url, reply))
+
+    def load_large(self, url: str, callback: Callable[[QPixmap], None]) -> None:
+        """Крупная обложка целиком (без обрезки до квадрата) — для большого экрана песни."""
+        if self._large and self._large[0] == url:
+            callback(self._large[1])
+            return
+
+        def attempt(urls: list[str]) -> None:
+            if not urls:
+                return
+            request = QNetworkRequest(QUrl(urls[0]))
+            request.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute,
+                                 QNetworkRequest.CacheLoadControl.PreferCache)
+            reply = self._net.get(request)
+
+            def finished() -> None:
+                pixmap = QPixmap()
+                ok = reply.error() == QNetworkReply.NetworkError.NoError and pixmap.loadFromData(reply.readAll())
+                reply.deleteLater()
+                if ok:
+                    self._large = (url, pixmap)
+                    callback(pixmap)
+                else:
+                    attempt(urls[1:])  # такого размера нет — берём запасной
+            reply.finished.connect(finished)
+        attempt(large_covers(url))
 
     def _on_finished(self, url: str, reply: QNetworkReply) -> None:
         callbacks = self._waiting.pop(url, [])

@@ -110,6 +110,33 @@ def _eq(p: QPainter) -> None:
         p.drawEllipse(QRectF(x - 2.6, knob - 2.6, 5.2, 5.2))
 
 
+def _pin(p: QPainter) -> None:
+    # Канцелярская кнопка: шляпка, ножка-конус и игла.
+    p.drawRoundedRect(QRectF(6.5, 2.5, 11, 2.6), 1.2, 1.2)
+    p.fillPath(_poly((8.5, 4), (15.5, 4), (16, 10), (19, 13.5), (19, 15), (5, 15), (5, 13.5), (8, 10)), p.brush())
+    p.fillPath(_poly((11.1, 14.5), (12.9, 14.5), (12.9, 20), (12, 22), (11.1, 20)), p.brush())
+
+
+def _up(p: QPainter) -> None:
+    p.fillPath(_poly((5, 15.5), (12, 8), (19, 15.5)), p.brush())
+
+
+def _down(p: QPainter) -> None:
+    p.fillPath(_poly((5, 8.5), (12, 16), (19, 8.5)), p.brush())
+
+
+def _headphones(p: QPainter) -> None:
+    arc = QPainterPath()
+    arc.moveTo(3, 13)
+    arc.arcTo(QRectF(3, 3, 18, 18), 180, -180)
+    arc.lineTo(18.8, 13)
+    arc.arcTo(QRectF(5.2, 5.2, 13.6, 13.6), 0, 180)
+    arc.closeSubpath()
+    p.fillPath(arc, p.brush())
+    p.drawRoundedRect(QRectF(3, 12, 5, 8.5), 1.8, 1.8)
+    p.drawRoundedRect(QRectF(16, 12, 5, 8.5), 1.8, 1.8)
+
+
 def _video(p: QPainter) -> None:
     # Экран со скруглёнными углами и треугольник «play» внутри (вырезан).
     screen = QPainterPath()
@@ -188,7 +215,7 @@ SHAPES: dict[str, Callable[[QPainter], None]] = {
     "link": _link,
     "mini": _mini, "expand": _expand, "close": _close, "radio": _radio,
     "downloaded": _downloaded, "download": _download,
-    "video": _video,
+    "video": _video, "pin": _pin, "up": _up, "down": _down, "headphones": _headphones,
     "eq": _eq,
     "lyrics": _lyrics,
     "play": _play, "pause": _pause, "prev": _prev, "next": _next,
