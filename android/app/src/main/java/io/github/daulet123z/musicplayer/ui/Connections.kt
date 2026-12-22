@@ -45,11 +45,10 @@ import java.util.Locale
 
 /**
  * Подключения площадок.
- *  - SoundCloud: вход на сайте прямо в приложении (свой вход у телефона —
- *    токен обновления одноразовый, делить его с ПК нельзя); запасной путь —
- *    QR с ПК из отдельного окна инкогнито.
- *  - YouTube Music: Google не пускает вход во встроенных окнах приложений,
- *    поэтому вход передаётся с ПК: ПК → Подключения → «QR для телефона».
+ *  - «Войти» — вход на сайте площадки прямо в приложении (WebLogin), ПК не нужен.
+ *    У телефона так свой вход: у SoundCloud токен обновления одноразовый,
+ *    делить его с ПК нельзя.
+ *  - «QR с ПК» — запасной путь: ПК → Подключения → «QR для телефона».
  * После входа плейлисты аккаунта загружаются сразу.
  */
 @Composable
@@ -59,7 +58,7 @@ fun ConnectionsScreen() {
     var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
     var message by remember { mutableStateOf("") }
     var syncing by remember { mutableStateOf(setOf<String>()) }
-    var soundCloudLogin by remember { mutableStateOf(false) }
+    var webLogin by remember { mutableStateOf<LoginSite?>(null) }
     var confirmLogout by remember { mutableStateOf<Account?>(null) }
     var choosing by remember { mutableStateOf<Pair<Account, List<AccountChoice>>?>(null) }
     var switching by remember { mutableStateOf(false) }  // ждём ответ площадки
@@ -158,10 +157,11 @@ fun ConnectionsScreen() {
             }
     }
 
-    if (soundCloudLogin) {
-        SoundCloudLogin(
-            onDone = { soundCloudLogin = false; connected(it) },
-            onCancel = { soundCloudLogin = false },
+    webLogin?.let { site ->
+        WebLogin(
+            site,
+            onDone = { webLogin = null; connected(it) },
+            onCancel = { webLogin = null },
         )
         return
     }
@@ -196,12 +196,8 @@ fun ConnectionsScreen() {
                         }
                         PillButton("Отключить", AppIcons.Clear, primary = false) { confirmLogout = account }
                     } else {
-                        if (account.source == "soundcloud") {
-                            PillButton("Войти", AppIcons.Link) { soundCloudLogin = true }
-                            PillButton("QR с ПК", AppIcons.Search, primary = false) { scanQr() }
-                        } else {
-                            PillButton("Сканировать QR с ПК", AppIcons.Search) { scanQr() }
-                        }
+                        LOGIN_SITES[account.source]?.let { site -> PillButton("Войти", AppIcons.Link) { message = ""; webLogin = site } }
+                        PillButton("QR с ПК", AppIcons.Search, primary = false) { scanQr() }
                     }
                 }
             }
@@ -247,7 +243,7 @@ fun ConnectionsScreen() {
 }
 
 private val HINTS = mapOf(
-    "ytmusic" to "На ПК: Music Player → Подключения → YouTube Music → «QR для телефона». Затем нажми кнопку ниже.",
+    "ytmusic" to "«Войти» — вход на странице Google. Если Google не пускает — «QR с ПК»: Music Player на ПК → Подключения → «QR для телефона».",
     "soundcloud" to "«Войти» — вход на сайте SoundCloud. Если входишь через Google и он не пускает — «QR с ПК».",
 )
 
