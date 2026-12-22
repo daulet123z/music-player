@@ -98,6 +98,18 @@ class RemotePlaylist:
     title: str
     tracks: list[Track]
     skipped: int = 0  # сколько треков пропущено (удалены, недоступны в регионе...)
+    # Плейлист аккаунта: можно ли менять его состав. В библиотеке аккаунта лежат
+    # и чужие плейлисты (сохранённые, лайкнутые) — в них площадка писать не даст.
+    editable: bool = True
+    owner: str = ""   # id владельца на площадке, если источник его знает
+
+
+@dataclass(frozen=True)
+class AccountChoice:
+    """Один из аккаунтов, доступных с тем же входом (в браузере их может быть несколько)."""
+    id: str
+    label: str        # «Даулет (@handle) — плейлистов: 21»
+    current: bool = False
 
 
 @dataclass(frozen=True)
@@ -224,6 +236,17 @@ class Source(ABC):
 
     def logout(self) -> None:
         """Забыть вход (сам secret удаляет окно)."""
+
+    supports_account_choice = False  # с одним входом доступны несколько аккаунтов
+
+    def account_choices(self) -> list[AccountChoice]:
+        """Аккаунты, доступные с текущим входом. Сеть — только из фона."""
+        return []
+
+    def choose_account(self, choice_id: str) -> dict:
+        """Перейти на другой аккаунт того же входа. Вернуть новый secret для
+        хранилища. Сеть — только из фона."""
+        raise NotImplementedError(f"В {self.title or self.name} выбирать аккаунт нельзя")
 
     def add_to_account_playlist(self, remote_id: str, tracks: list[Track]) -> None:
         """Добавить треки в плейлист аккаунта НА ПЛОЩАДКЕ (remote_id — как при

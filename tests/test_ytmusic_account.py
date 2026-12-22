@@ -2,7 +2,9 @@
 import threading
 
 import pytest
+import requests
 
+from player.sources import Track
 from player.sources.ytmusic import LIKED_ID, LoginError, YouTubeMusicSource, parse_login_text
 
 COOKIE = "SID=abc; __Secure-3PAPISID=XyZ/123; HSID=q"
@@ -118,6 +120,7 @@ def make_source(account):
     source._yt = object()                        # анонимный клиент не должен понадобиться
     source._account_yt, source._account = account, "Тест"
     source._account_headers = None
+    source._logins, source._owners = None, {}
     source._lock = threading.Lock()
     return source
 
@@ -158,3 +161,92 @@ def test_restore_login_is_lazy(monkeypatch):
     assert len(made) == 1 and [p.id for p in playlists] == [LIKED_ID]
     source.get_account_playlists()
     assert len(made) == 1                                # и дальше переиспользует
+
+
+# --- Два аккаунта Google в одном входе -----------------------------------------
+
+class GoogleAccount:
+    """Аккаунт с номером: свои плейлисты может менять, чужие — только читать."""
+
+    def __init__(self, name, channel, own, library, world):
+        self.name, self.channel, self.own, self.library, self.world = name, channel, own, library, world
+        self.added = []
+
+    def get_account_info(self):
+        return {"accountName": self.name, "channelHandle": "@" + self.channel}
+
+    def get_library_playlists(self, limit=25):
+        return [{"playlistId": p} for p in self.library]
+
+    def get_playlist(self, pid, limit=None):
+        owner = self.channel if pid == LIKED_ID else self.world[pid]
+        return {"title": pid, "owned": pid in self.own, "author": {"name": owner, "id": owner},
+                "tracks": [{"videoId": "v", "setVideoId": "s"}]}
+
+    def add_playlist_items(self, pid, ids, duplicates=False):
+        assert pid in self.own, "YouTube не дал бы"
+        self.added.append((pid, ids))
+        return {"status": "STATUS_SUCCEEDED"}
+
+
+@pytest.fixture
+def two_accounts(monkeypatch):
+    world = {"A1": "main", "B1": "second", "X": "stranger"}
+    accounts = {"0": GoogleAccount("Главный", "main", {"A1"}, ["A1"], world),
+                "1": GoogleAccount("Второй", "second", {"B1"}, ["A1", "B1", "X"], world)}
+
+    class SignedOut:
+        def get_account_info(self):
+            raise KeyError("header")
+
+    monkeypatch.setattr(YouTubeMusicSource, "_make_account_client",
+                        staticmethod(lambda h: accounts.get(h["x-goog-authuser"], SignedOut())))
+    source = make_source(None)
+    source.restore_login({"headers": {"cookie": COOKIE, "x-goog-authuser": "1", "x-goog-pageid": "7"},
+                          "account": "Второй"})
+    return source, accounts
+
+
+SONG = Track("ytmusic", "song", "Песня")
+
+
+def test_add_uses_owner_account(two_accounts):
+    source, accounts = two_accounts
+    source.add_to_account_playlist("A1", [SONG])  # лежит в библиотеке второго, владелец — главный
+    source.add_to_account_playlist("B1", [SONG])
+    assert accounts["0"].added == [("A1", ["song"])] and accounts["1"].added == [("B1", ["song"])]
+    with pytest.raises(ValueError, match="чужой"):
+        source.add_to_account_playlist("X", [SONG])
+
+
+def test_sync_marks_editable(two_accounts):
+    playlists, failed = two_accounts[0].get_account_playlists()
+    assert failed == 0
+    assert {p.id: p.editable for p in playlists} == {LIKED_ID: True, "A1": True, "B1": True, "X": False}
+
+
+def test_choose_account(two_accounts):
+    source, _ = two_accounts
+    assert [(c.id, c.label, c.current) for c in source.account_choices()] == [
+        ("0", "Главный (@main) — плейлистов: 1", False), ("1", "Второй (@second) — плейлистов: 3", True)]
+    secret = source.choose_account("0")
+    assert secret["headers"]["x-goog-authuser"] == "0" and "x-goog-pageid" not in secret["headers"]
+    assert secret["account"] == source.account == "Главный (@main)"
+    assert [p.id for p in source.get_account_playlists()[0]] == [LIKED_ID, "A1"]
+    with pytest.raises(LoginError):
+        source.choose_account("5")
+
+
+@pytest.mark.parametrize("error, text", [
+    (requests.ConnectionError("x"), "Нет связи"),
+    (RuntimeError("Server returned HTTP 401: Unauthorized."), "устарел"),
+    (RuntimeError("Server returned HTTP 409: Conflict."), "ошибка 409"),
+])
+def test_add_shows_real_reason(two_accounts, monkeypatch, error, text):
+    source, accounts = two_accounts
+
+    def boom(*a, **k):
+        raise error
+    monkeypatch.setattr(accounts["1"], "add_playlist_items", boom)
+    with pytest.raises((ValueError, LoginError), match=text):
+        source.add_to_account_playlist("B1", [SONG])

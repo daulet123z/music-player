@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from player.sources import Link, RemotePlaylist, Source, Stream, Track
+from player.sources import AccountChoice, Link, RemotePlaylist, Source, Stream, Track
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "android" / "app" / "src" / "main" / "python"))
 
@@ -81,6 +81,15 @@ class FakeSource(Source):
         progress(0.5)
         progress(1.0)
         return path
+
+    supports_account_choice = True
+
+    def account_choices(self):
+        return [AccountChoice("0", "Главный"), AccountChoice("1", "Второй", current=True)]
+
+    def choose_account(self, choice_id):
+        self._account = f"Аккаунт {choice_id}"
+        return {"token": choice_id}
 
     def add_to_account_playlist(self, remote_id, tracks):
         self.added = (remote_id, [t.id for t in tracks])
@@ -154,7 +163,8 @@ def test_library_from_other_threads(core):
 def test_playlists_and_queue(core):
     pid = core.create_playlist("Дорога")
     core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
-    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False}]
+    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False,
+                                                "editable": True}]
     assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
     core.save_queue(json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.load_queue())[0]["id"] == "v1"
@@ -364,3 +374,17 @@ def test_update_engine(core, monkeypatch):
         for name in [m for m in sys.modules if m == "yt_dlp" or m.startswith("yt_dlp.")]:
             del sys.modules[name]
         sys.modules.update(saved)
+
+
+def test_choose_account(core):
+    core.login("fake", "token")
+    core.sync("fake")
+    assert [c["label"] for c in json.loads(core.account_choices("fake"))] == ["Главный", "Второй"]
+    core._syncing.add("fake")
+    with pytest.raises(ValueError, match="Идёт синхронизация"):
+        core.choose_account("fake", "0")
+    core._syncing.clear()
+    [account] = json.loads(core.choose_account("fake", "0"))
+    assert account["account"] == "Аккаунт 0" and account["can_switch"] and account["last_sync"] is None
+    assert core._vault.load("fake") == {"token": "0"}
+    assert json.loads(core.playlists()) == []  # плейлисты прежнего аккаунта убраны

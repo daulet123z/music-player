@@ -82,7 +82,7 @@ def test_ytmusic_remove_picks_right_occurrence(monkeypatch):
         removed = None
 
         def get_playlist(self, pid, limit=None):
-            return {"tracks": [{"videoId": "a", "setVideoId": "s1"}, {"videoId": "b", "setVideoId": "s2"},
+            return {"owned": True, "tracks": [{"videoId": "a", "setVideoId": "s1"}, {"videoId": "b", "setVideoId": "s2"},
                                {"videoId": "a", "setVideoId": "s3"}]}
 
         def remove_playlist_items(self, pid, videos):
@@ -104,6 +104,20 @@ def test_soundcloud_remove_keeps_other_tracks(monkeypatch):
     monkeypatch.setattr(source.api, "send", lambda method, path, body=None: sent.append((method, path, body)))
     source.remove_from_account_playlist("77", [(Track("soundcloud", "1", "X"), 0)])
     assert sent == [("PUT", "/playlists/77", {"playlist": {"tracks": [2, 1]}})]
+
+
+def test_soundcloud_never_writes_partial_playlist(monkeypatch):
+    """Список пришёл не целиком — записав его, мы стёрли бы остальные треки."""
+    source = SoundCloudSource()
+    monkeypatch.setattr(source, "_my_id", lambda: 5)
+    monkeypatch.setattr(source.api, "get",
+                        lambda path, **kw: {"user": {"id": 5}, "track_count": 3, "tracks": [{"id": 1}]})
+    monkeypatch.setattr(source.api, "send", lambda *a, **k: pytest.fail("ничего не пишем"))
+    track = Track("soundcloud", "9", "X")
+    with pytest.raises(ValueError, match="не полностью"):
+        source.add_to_account_playlist("77", [track])
+    with pytest.raises(ValueError, match="не полностью"):
+        source.remove_from_account_playlist("77", [(track, 0)])
 
 
 def test_soundcloud_client_id_survives_network_blip(monkeypatch):
@@ -136,3 +150,22 @@ def test_soundcloud_client_id_from_page(monkeypatch):
     api = SoundCloudAPI()
     monkeypatch.setattr(api.session, "get", lambda url, **k: Resp(pages[url]))
     assert api.client_id() == "A1" * 16
+
+
+@pytest.mark.parametrize("status, body, text", [
+    (403, '{"url":"https://geo.captcha-delivery.com/captcha/"}', "не робот"),
+    (500, "", "ошибка 500"),
+])
+def test_soundcloud_write_error_reason(monkeypatch, status, body, text):
+    import requests
+    source = SoundCloudSource()
+    monkeypatch.setattr(source, "_my_id", lambda: 5)
+    monkeypatch.setattr(source.api, "get", lambda path, **kw: {"user": {"id": 5}, "tracks": []})
+    response = requests.Response()
+    response.status_code, response._content = status, body.encode()
+
+    def refuse(*a, **k):
+        raise requests.HTTPError("нет", response=response)
+    monkeypatch.setattr(source.api, "send", refuse)
+    with pytest.raises(ValueError, match=text):
+        source.add_to_account_playlist("77", [Track("soundcloud", "9", "X")])

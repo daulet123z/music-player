@@ -13,16 +13,17 @@ import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
+import requests
 from ytmusicapi import YTMusic
 from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
-from .base import ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track
+from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
 # Видео не выше 720p (экономим трафик: окно клипа обычно небольшое). H.264
@@ -97,10 +98,26 @@ def parse_length(text: str) -> float | None:
 LIKED_ID = "LM"  # «Понравившаяся музыка» аккаунта — тоже плейлист, со своим id
 # Служебные «плейлисты» библиотеки, которые нечем играть: эпизоды подкастов «на потом».
 SKIP_LIBRARY_IDS = {"SE"}
+MAX_LOGINS = 10  # больше аккаунтов сразу браузер и не держит
 
 
 class LoginError(Exception):
     """Вход не удался — текст можно показывать пользователю как есть."""
+
+
+@dataclass(frozen=True)
+class _Login:
+    """Один из аккаунтов Google, в которые вошли в браузере. Cookie у них общие,
+    отличаются номером (заголовок x-goog-authuser: 0 — первый)."""
+    index: str
+    name: str
+    handle: str
+    channel: str      # id канала — по нему видно, чей плейлист
+    client: YTMusic
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.handle})" if self.handle else self.name
 
 
 # Из скопированного берём только то, что относится ко входу. Остальное
@@ -206,6 +223,7 @@ class YouTubeMusicSource(Source):
     name = "ytmusic"
     title = "YouTube Music"
     supports_account = True
+    supports_account_choice = True
 
     def __init__(self) -> None:
         # Язык оставляем английским: ytmusicapi разбирает ответы по служебным
@@ -227,6 +245,8 @@ class YouTubeMusicSource(Source):
         self._account_yt: YTMusic | None = None
         self._account_headers: dict | None = None  # из хранилища; клиент создаётся по первому запросу
         self._account = ""
+        self._logins: list[_Login] | None = None  # все аккаунты этого входа — узнаём, когда понадобятся
+        self._owners: dict[str, str] = {}         # id плейлиста -> номер аккаунта-владельца
 
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск как на сайте YouTube Music, но только то, что можно сыграть.
@@ -311,7 +331,8 @@ class YouTubeMusicSource(Source):
                 thumbnail=self._best_thumbnail(item),
             ))
         tracks = self._fill_missing_artists(tracks)
-        return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped)
+        return RemotePlaylist(self.name, playlist_id, data.get("title") or "Плейлист", tracks, skipped,
+                              editable=bool(data.get("owned")), owner=(data.get("author") or {}).get("id") or "")
 
     def open_link(self, url: str) -> Link | None:
         """music.youtube.com / youtube.com / youtu.be: песня, плейлист, альбом, исполнитель."""
@@ -502,6 +523,7 @@ class YouTubeMusicSource(Source):
         name = info.get("accountName") or info.get("channelHandle") or "аккаунт"
         with self._lock:
             self._account_yt, self._account_headers, self._account = client, headers, name
+            self._logins, self._owners = None, {}
         return {"headers": headers, "account": name}
 
     def restore_login(self, secret: dict) -> None:
@@ -511,10 +533,134 @@ class YouTubeMusicSource(Source):
         with self._lock:
             self._account_yt, self._account_headers = None, dict(secret["headers"])
             self._account = secret.get("account") or "аккаунт"
+            self._logins, self._owners = None, {}
+
+    # --- Несколько аккаунтов в одном входе ---
+
+    def _all_logins(self) -> list[_Login]:
+        """Все аккаунты Google, доступные с этими cookie; текущий — среди них.
+        Первый раз — по 2 запроса на аккаунт, дальше из памяти."""
+        with self._lock:
+            if self._logins is not None:
+                return self._logins
+            headers = dict(self._account_headers or {})
+        current_client = self._account_client()
+        if current_client is None:
+            raise LoginError("Вход в YouTube Music не выполнен")
+        current = headers.get("x-goog-authuser", "0")
+        logins = []
+        for number in range(MAX_LOGINS):
+            index = str(number)
+            if index == current:
+                client = current_client
+            else:
+                # Номер «канала бренда» относится только к своему аккаунту.
+                other = {k: v for k, v in headers.items() if k != "x-goog-pageid"} | {"x-goog-authuser": index}
+                client = self._make_account_client(other)
+            try:
+                info = client.get_account_info()
+            except requests.RequestException:
+                raise  # нет сети — это не «аккаунты кончились»
+            except Exception:  # noqa: BLE001 — страница «без входа»: такого номера нет
+                if number < int(current):
+                    continue
+                break
+            try:  # владелец «Понравившейся музыки» — сам аккаунт: так узнаём id его канала
+                channel = ((client.get_playlist(LIKED_ID, limit=1).get("author") or {}).get("id")) or ""
+            except requests.RequestException:
+                raise
+            except Exception:  # noqa: BLE001 — аккаунт без канала YouTube
+                channel = ""
+            logins.append(_Login(index, info.get("accountName") or "аккаунт",
+                                 info.get("channelHandle") or "", channel, client))
+        with self._lock:
+            if (self._account_headers or {}).get("x-goog-authuser", "0") == current:
+                self._logins = logins
+        return logins
+
+    def account_choices(self) -> list[AccountChoice]:
+        with self._lock:
+            current = (self._account_headers or {}).get("x-goog-authuser", "0")
+        choices = []
+        for login in self._all_logins():
+            try:
+                items = login.client.get_library_playlists(limit=None)
+                count = sum(1 for i in items if i.get("playlistId") not in SKIP_LIBRARY_IDS | {LIKED_ID, None})
+            except requests.RequestException:
+                raise
+            except Exception:  # noqa: BLE001 — библиотеки нет
+                count = 0
+            choices.append(AccountChoice(login.index, f"{login.label} — плейлистов: {count}", login.index == current))
+        return choices
+
+    def choose_account(self, choice_id: str) -> dict:
+        login = next((x for x in self._all_logins() if x.index == choice_id), None)
+        if login is None:
+            raise LoginError("Этого аккаунта больше нет в сохранённом входе")
+        with self._lock:
+            headers = dict(self._account_headers or {})
+            if headers.get("x-goog-authuser", "0") != login.index:
+                headers.pop("x-goog-pageid", None)
+                headers["x-goog-authuser"] = login.index
+            self._account_yt, self._account_headers, self._account = login.client, headers, login.label
+        return {"headers": headers, "account": login.label}
+
+    def _owner_client(self, playlist_id: str) -> YTMusic:
+        """Клиент того из твоих аккаунтов, которому принадлежит плейлист: менять
+        его YouTube даёт только владельцу, а в библиотеке одного аккаунта часто
+        лежит плейлист другого."""
+        current = self._account_client()
+        if current is None:
+            raise LoginError("Вход в YouTube Music не выполнен")
+        with self._lock:
+            index = (self._account_headers or {}).get("x-goog-authuser", "0")
+            owner = self._owners.get(playlist_id)
+        error: Exception | None = None
+        seen = False
+        # Сначала текущий: обычно владелец он, и остальных спрашивать незачем.
+        if owner in (None, index):
+            try:
+                if current.get_playlist(playlist_id, limit=1).get("owned"):
+                    return self._remember_owner(playlist_id, index, current)
+                seen = True
+            except Exception as err:  # noqa: BLE001 — например, приватный плейлист другого аккаунта
+                error = err
+        for login in sorted(self._all_logins(), key=lambda x: x.index != owner):
+            if login.index == index:
+                continue
+            try:
+                if login.client.get_playlist(playlist_id, limit=1).get("owned"):
+                    return self._remember_owner(playlist_id, login.index, login.client)
+                seen = True
+            except Exception as err:  # noqa: BLE001
+                error = error or err
+        if not seen and error is not None:
+            raise error
+        raise ValueError("Это чужой плейлист YouTube Music — менять его может только автор")
+
+    def _remember_owner(self, playlist_id: str, index: str, client: YTMusic) -> YTMusic:
+        with self._lock:
+            self._owners[playlist_id] = index
+        return client
+
+    @staticmethod
+    def _write_error(action: str, err: Exception) -> Exception:
+        """Настоящая причина отказа — понятными словами (подробности — в журнал)."""
+        if type(err) in (LoginError, ValueError):  # наш текст; наследники ValueError — чужие (разбор JSON)
+            return err
+        print(f"YouTube Music: {action} не удалось: {type(err).__name__}: {err}")
+        if isinstance(err, requests.RequestException):
+            return ValueError("Нет связи с YouTube Music — попробуй ещё раз")
+        code = re.search(r"HTTP (\d{3})", str(err))
+        if code and code.group(1) == "401":
+            return LoginError("Вход в YouTube Music устарел — подключись заново на странице «Подключения»")
+        reason = f"ошибка {code.group(1)}" if code else type(err).__name__
+        return ValueError(f"YouTube Music не дал {action} ({reason})")
 
     def logout(self) -> None:
         with self._lock:
             self._account_yt, self._account_headers, self._account = None, None, ""
+            self._logins, self._owners = None, {}
 
     def add_to_account_playlist(self, remote_id: str, tracks: list[Track]) -> None:
         client = self._account_client()
@@ -528,12 +674,12 @@ class YouTubeMusicSource(Source):
                 client.rate_song(video_id, "LIKE")
             return
         try:
-            result = client.add_playlist_items(remote_id, ids, duplicates=True)
+            result = self._owner_client(remote_id).add_playlist_items(remote_id, ids, duplicates=True)
         except Exception as err:  # noqa: BLE001 — ytmusicapi бросает что угодно
-            print(f"YouTube Music: добавить в плейлист не удалось: {type(err).__name__}: {err}")
-            raise ValueError("YouTube Music не дал добавить: похоже, это чужой плейлист") from err
-        if "SUCCEEDED" not in str((result or {}).get("status", "")):
-            raise ValueError("YouTube Music не дал добавить: похоже, это чужой плейлист")
+            raise self._write_error("добавить песню", err) from err
+        status = str((result or {}).get("status", ""))
+        if "SUCCEEDED" not in status:
+            raise ValueError(f"YouTube Music не дал добавить песню ({status or 'без объяснения'})")
 
     def remove_from_account_playlist(self, remote_id: str, items: list[tuple[Track, int]]) -> None:
         client = self._account_client()
@@ -543,6 +689,10 @@ class YouTubeMusicSource(Source):
             for track, _ in items:
                 client.rate_song(track.id, "INDIFFERENT")
             return
+        try:
+            client = self._owner_client(remote_id)
+        except Exception as err:  # noqa: BLE001
+            raise self._write_error("убрать песню", err) from err
         # Убрать из плейлиста можно только по setVideoId — id строки плейлиста.
         wanted = {(t.id, n) for t, n in items}
         seen: dict[str, int] = {}
@@ -560,10 +710,9 @@ class YouTubeMusicSource(Source):
         try:
             result = client.remove_playlist_items(remote_id, targets)
         except Exception as err:  # noqa: BLE001
-            print(f"YouTube Music: убрать из плейлиста не удалось: {type(err).__name__}: {err}")
-            raise ValueError("YouTube Music не дал убрать песню: похоже, это чужой плейлист") from err
+            raise self._write_error("убрать песню", err) from err
         if "SUCCEEDED" not in str(result):
-            raise ValueError("YouTube Music не дал убрать песню: похоже, это чужой плейлист")
+            raise ValueError("YouTube Music не дал убрать песню")
 
     def _account_client(self) -> YTMusic | None:
         """Клиент со входом (None — входа нет). Сеть при первом вызове — только из фона."""
@@ -600,9 +749,27 @@ class YouTubeMusicSource(Source):
                 continue
             if playlist_id == LIKED_ID:
                 # В меню он и так под заголовком площадки — длинное имя не нужно.
-                remote = replace(remote, title="Понравившиеся")
+                remote = replace(remote, title="Понравившиеся", editable=True)  # менять = ставить лайки
             playlists.append(remote)
+        if any(not p.editable for p in playlists):
+            playlists = self._mark_own(playlists)
         return playlists, failed
+
+    def _mark_own(self, playlists: list[RemotePlaylist]) -> list[RemotePlaylist]:
+        """Плейлисты других твоих аккаунтов того же входа тоже можно менять."""
+        try:
+            channels = {x.channel: x.index for x in self._all_logins() if x.channel}
+        except Exception as err:  # noqa: BLE001 — не узнали: синхронизации это не мешает
+            print(f"YouTube Music: список аккаунтов не получен: {type(err).__name__}")
+            return playlists
+        result = []
+        for p in playlists:
+            if not p.editable and p.owner in channels:
+                p = replace(p, editable=True)
+                with self._lock:
+                    self._owners[p.id] = channels[p.owner]
+            result.append(p)
+        return result
 
     def get_related(self, track: Track, limit: int = 20) -> list[Track]:
         """Похожие: очередь «Далее», которую YouTube Music строит после трека

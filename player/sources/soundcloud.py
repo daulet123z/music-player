@@ -269,7 +269,9 @@ class SoundCloudSource(Source):
             if data.get("kind") != "playlist":
                 raise ValueError("Это не плейлист и не альбом SoundCloud")
         tracks, skipped = self._full_tracks(data.get("tracks") or [])
-        return RemotePlaylist(self.name, str(data["id"]), data.get("title") or "Плейлист", tracks, skipped)
+        owner = int((data.get("user") or {}).get("id") or 0)
+        return RemotePlaylist(self.name, str(data["id"]), data.get("title") or "Плейлист", tracks, skipped,
+                              editable=bool(owner) and owner == self._user_id, owner=str(owner or ""))
 
     def open_link(self, url: str) -> Link | None:
         """soundcloud.com/…, а также короткие on.soundcloud.com/… из «Поделиться»."""
@@ -546,6 +548,26 @@ class SoundCloudSource(Source):
             self.secret_changed(self._secret())  # запомнить id на будущее
         return self._user_id
 
+    def _whole_playlist(self, remote_id: str) -> dict:
+        """Плейлист перед перезаписью. Пришёл не целиком — не трогаем: записав
+        неполный список, мы стёрли бы остальные треки на SoundCloud."""
+        data = self.api.get(f"/playlists/{remote_id}")
+        if len(data.get("tracks") or []) < int(data.get("track_count") or 0):
+            raise ValueError("SoundCloud прислал плейлист не полностью — ничего не меняю, попробуй ещё раз")
+        return data
+
+    @staticmethod
+    def _write_error(action: str, err: requests.HTTPError) -> Exception:
+        code = err.response.status_code if err.response is not None else 0
+        if code == 401:
+            return LoginError("Вход в SoundCloud устарел — подключись заново на странице «Подключения»")
+        # Изменения через api-v2 SoundCloud закрывает защитой от ботов: вместо
+        # ответа присылает капчу. Обходить её не пытаемся — честно говорим, как быть.
+        if code == 403 and "captcha" in err.response.text:
+            return ValueError("SoundCloud требует проверку «я не робот» и не даёт плееру менять плейлисты. "
+                              "Сделай это в приложении SoundCloud — сюда всё придёт само")
+        return ValueError(f"SoundCloud не дал {action} (ошибка {code})" if code else f"SoundCloud не дал {action}")
+
     def add_to_account_playlist(self, remote_id: str, tracks: list[Track]) -> None:
         ids = [int(t.id) for t in tracks if t.source == self.name and t.id.isdigit()]
         if not ids:
@@ -556,14 +578,16 @@ class SoundCloudSource(Source):
                     self.api.send("PUT", f"/users/{self._my_id()}/track_likes/{track_id}")
                 return
             # API меняет плейлист целиком: текущий список треков + новые.
-            data = self.api.get(f"/playlists/{remote_id}")
+            data = self._whole_playlist(remote_id)
             if int((data.get("user") or {}).get("id") or 0) != self._my_id():
                 raise ValueError("Это чужой плейлист SoundCloud — добавлять в него можно только автору")
             current = [int(t["id"]) for t in data.get("tracks") or []]
             self.api.send("PUT", f"/playlists/{remote_id}", {"playlist": {"tracks": current + ids}})
         except requests.HTTPError as err:
             print(f"SoundCloud: добавить в плейлист не удалось: {err}")
-            raise ValueError("SoundCloud не дал добавить трек в плейлист") from err
+            raise self._write_error("добавить трек", err) from err
+        except requests.RequestException as err:
+            raise ValueError("Нет связи с SoundCloud — попробуй ещё раз") from err
 
     def remove_from_account_playlist(self, remote_id: str, items: list[tuple[Track, int]]) -> None:
         try:
@@ -571,7 +595,7 @@ class SoundCloudSource(Source):
                 for track, _ in items:
                     self.api.send("DELETE", f"/users/{self._my_id()}/track_likes/{track.id}")
                 return
-            data = self.api.get(f"/playlists/{remote_id}")
+            data = self._whole_playlist(remote_id)
             if int((data.get("user") or {}).get("id") or 0) != self._my_id():
                 raise ValueError("Это чужой плейлист SoundCloud — убирать из него может только автор")
             wanted = {(t.id, n) for t, n in items}
@@ -586,7 +610,9 @@ class SoundCloudSource(Source):
             self.api.send("PUT", f"/playlists/{remote_id}", {"playlist": {"tracks": keep}})
         except requests.HTTPError as err:
             print(f"SoundCloud: убрать из плейлиста не удалось: {err}")
-            raise ValueError("SoundCloud не дал убрать трек из плейлиста") from err
+            raise self._write_error("убрать трек", err) from err
+        except requests.RequestException as err:
+            raise ValueError("Нет связи с SoundCloud — попробуй ещё раз") from err
 
     def _likes(self) -> RemotePlaylist:
         items = self.api.pages(f"/users/{self._my_id()}/track_likes")

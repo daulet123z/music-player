@@ -206,7 +206,8 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                     Text(listOfNotNull("${list.size} треков", playlist?.let { kindTitle(it) }).joinToString(" • "),
                          color = Palette.Text2, fontSize = 14.sp)
                     if (playlist?.synced != null) {
-                        Text("Плейлист аккаунта: меняется в ${SOURCE_TITLES[playlist.synced]}, сюда приходит сам.",
+                        Text(if (playlist.editable) "Плейлист аккаунта: добавленное здесь появится и в ${SOURCE_TITLES[playlist.synced]}."
+                             else "Чужой плейлист из ${SOURCE_TITLES[playlist.synced]}: менять его может только автор.",
                              color = Palette.Text3, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(12.dp))
@@ -243,7 +244,8 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
             itemsIndexed(list, key = { i, t -> "$i:${t.source}:${t.id}" }) { i, t ->
                 // Меню умеет убрать песню из плейлиста (в плейлисте аккаунта — и на
                 // площадке), в «Понравившихся» — снять лайк.
-                val remove: () -> Unit = if (playlist == null) {
+                val remove: (() -> Unit)? = if (playlist != null && !playlist.editable) null
+                else if (playlist == null) {
                     { LibraryStore.scope.launch { Core.setLiked(t, false); LibraryStore.changed() } }
                 } else {
                     {
@@ -376,8 +378,8 @@ fun TrackMenuSheet() {
     LaunchedEffect(track) {
         liked = Core.isLiked(track)
         // Свои — все; плейлисты аккаунта — только той же площадки, что и песня
-        // (песню с YouTube Music в плейлист SoundCloud не положить).
-        playlists = Core.playlists().filter { it.own || it.synced == track.source }
+        // (песню с YouTube Music в плейлист SoundCloud не положить) и не чужие.
+        playlists = Core.playlists().filter { it.own || (it.synced == track.source && it.editable) }
     }
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     fun addTo(id: Int, name: String) = scope.launch {

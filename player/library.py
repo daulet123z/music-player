@@ -129,7 +129,14 @@ SCHEMA_V7 = """
 ALTER TABLE lyrics ADD COLUMN shift REAL NOT NULL DEFAULT 0;
 """
 
-MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7]  # шаг N = MIGRATIONS[N - 1]
+# Шаг 8: можно ли менять состав плейлиста аккаунта (0 — чужой, только слушать).
+# У старых записей 1: правильное значение проставит ближайшая синхронизация.
+SCHEMA_V8 = """
+ALTER TABLE playlists ADD COLUMN editable INTEGER NOT NULL DEFAULT 1;
+"""
+
+MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+              SCHEMA_V8]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -311,9 +318,9 @@ class Library:
                 if row is None:
                     # created_at задаёт порядок в меню: держим порядок площадки.
                     cur = self._db.execute(
-                        """INSERT INTO playlists (name, created_at, remote_source, remote_id, synced)
-                           VALUES (?, ?, ?, ?, 1)""",
-                        (remote.title, time.time() + order * 1e-3, source, remote.id),
+                        """INSERT INTO playlists (name, created_at, remote_source, remote_id, synced, editable)
+                           VALUES (?, ?, ?, ?, 1, ?)""",
+                        (remote.title, time.time() + order * 1e-3, source, remote.id, int(remote.editable)),
                     )
                     playlist_id = cur.lastrowid
                     created += 1
@@ -322,8 +329,8 @@ class Library:
                     if self._synced_unchanged(playlist_id, remote):
                         seen.add(playlist_id)
                         continue
-                    self._db.execute("UPDATE playlists SET name = ?, synced = 1 WHERE id = ?",
-                                     (remote.title, playlist_id))
+                    self._db.execute("UPDATE playlists SET name = ?, synced = 1, editable = ? WHERE id = ?",
+                                     (remote.title, int(remote.editable), playlist_id))
                     updated += 1
                 seen.add(playlist_id)
                 changed.add(playlist_id)
@@ -344,9 +351,9 @@ class Library:
 
     def _synced_unchanged(self, playlist_id: int, remote) -> bool:
         """Название, состав, порядок и данные треков — те же, что пришли?"""
-        name, synced = self._db.execute(
-            "SELECT name, synced FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
-        if name != remote.title or not synced:
+        name, synced, editable = self._db.execute(
+            "SELECT name, synced, editable FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+        if name != remote.title or not synced or bool(editable) != remote.editable:
             return False
         rows = self._db.execute(
             f"""SELECT {_TRACK_COLUMNS} FROM playlist_tracks pt
@@ -367,6 +374,12 @@ class Library:
             "SELECT remote_source FROM playlists WHERE id = ? AND synced = 1", (playlist_id,)
         ).fetchone()
         return row[0] if row else None
+
+    def playlist_editable(self, playlist_id: int) -> bool:
+        """Можно ли добавлять и убирать песни. Свои — всегда; плейлисты аккаунта —
+        если их владелец ты (чужие, сохранённые в библиотеку, — нет)."""
+        row = self._db.execute("SELECT synced, editable FROM playlists WHERE id = ?", (playlist_id,)).fetchone()
+        return bool(row) and (not row[0] or bool(row[1]))
 
     def rename_playlist(self, playlist_id: int, name: str) -> None:
         with self._db:

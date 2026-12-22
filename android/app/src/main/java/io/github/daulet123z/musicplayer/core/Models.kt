@@ -77,8 +77,13 @@ data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: S
  * Плейлист в базе. synced — площадка, чей это плейлист аккаунта (его ведёт
  * площадка, при синхронизации он перезаписывается); remote — импортирован
  * по ссылке (можно обновить с площадки). Ни то ни другое — свой.
+ * editable — можно добавлять и убирать песни: чужой плейлист, сохранённый
+ * в аккаунт, площадка менять не даёт.
  */
-data class Playlist(val id: Int, val name: String, val count: Int, val synced: String?, val remote: Boolean = false) {
+data class Playlist(
+    val id: Int, val name: String, val count: Int, val synced: String?,
+    val remote: Boolean = false, val editable: Boolean = true,
+) {
     /** Свой — его можно переименовать, менять песни, удалить. */
     val own get() = synced == null
 }
@@ -91,9 +96,14 @@ data class ImportResult(val id: Int, val title: String, val count: Int, val skip
 data class Account(
     val source: String, val title: String, val account: String,
     val warning: String, val syncing: Boolean, val lastSync: Double?,
+    /** С этим входом может быть доступно несколько аккаунтов. */
+    val canSwitch: Boolean = false,
 ) {
     val connected get() = account.isNotEmpty()
 }
+
+/** Один из аккаунтов, доступных с тем же входом. */
+data class AccountChoice(val id: String, val label: String, val current: Boolean)
 
 /** Эквалайзер: 10 полос (дБ), как на ПК; preset — имя пресета или «Свой». */
 data class EqState(val enabled: Boolean, val gains: List<Double>, val preset: String)

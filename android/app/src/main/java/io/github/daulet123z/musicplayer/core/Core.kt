@@ -113,7 +113,8 @@ object Core {
         JSONArray(py.callAttr("playlists").toString()).objects { p ->
             p as JSONObject
             Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"),
-                     if (p.isNull("synced")) null else p.getString("synced"), p.optBoolean("remote"))
+                     if (p.isNull("synced")) null else p.getString("synced"), p.optBoolean("remote"),
+                     p.optBoolean("editable", true))
         }
     }
 
@@ -222,6 +223,17 @@ object Core {
     /** Вход из QR-кода, который показал плеер на ПК. */
     suspend fun importLogin(payload: String): List<Account> = call { accounts(py.callAttr("import_login", payload).toString()) }
 
+    /** Аккаунты, доступные с этим входом (в браузере на ПК их бывает несколько). */
+    suspend fun accountChoices(source: String): List<AccountChoice> = call {
+        JSONArray(py.callAttr("account_choices", source).toString()).objects { c ->
+            c as JSONObject
+            AccountChoice(c.getString("id"), c.getString("label"), c.optBoolean("current"))
+        }
+    }
+
+    suspend fun chooseAccount(source: String, id: String): List<Account> =
+        call { accounts(py.callAttr("choose_account", source, id).toString()) }
+
     suspend fun logout(source: String): List<Account> = call { accounts(py.callAttr("logout", source).toString()) }
 
     suspend fun sync(source: String): SyncResult? = call {
@@ -242,7 +254,8 @@ object Core {
     private fun accounts(text: String): List<Account> = JSONArray(text).objects { a ->
         a as JSONObject
         Account(a.getString("source"), a.getString("title"), a.getString("account"), a.optString("warning"),
-                a.optBoolean("syncing"), if (a.isNull("last_sync")) null else a.getDouble("last_sync"))
+                a.optBoolean("syncing"), if (a.isNull("last_sync")) null else a.getDouble("last_sync"),
+                a.optBoolean("can_switch"))
     }
 
     private suspend fun <T> call(block: () -> T): T = withContext(Dispatchers.IO) {

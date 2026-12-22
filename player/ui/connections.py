@@ -29,6 +29,7 @@ class Platform:
     title: str         # «YouTube Music»
     description: str   # что даёт подключение
     available: bool = True  # False — площадка ещё не сделана («скоро»)
+    several_accounts: bool = False  # с одним входом доступны несколько аккаунтов
 
 
 class ConnectionCard(QFrame):
@@ -46,7 +47,9 @@ class ConnectionCard(QFrame):
         self.disconnect_btn = QPushButton("Отключить", objectName="PillButton")
         self.phone_btn = QPushButton("QR для телефона", objectName="PillButton")
         self.phone_btn.setToolTip("Передать вход в приложение Music Player на телефоне")
-        for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn, self.phone_btn):
+        self.switch_btn = QPushButton("Сменить аккаунт", objectName="PillButton")
+        self.switch_btn.setToolTip("В браузере несколько аккаунтов — выбрать, чьи плейлисты показывать")
+        for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn, self.phone_btn, self.switch_btn):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         text = QVBoxLayout()
@@ -57,7 +60,7 @@ class ConnectionCard(QFrame):
         buttons = QHBoxLayout()
         buttons.addWidget(self.phone_btn)
         buttons.addStretch(1)
-        for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn):
+        for btn in (self.connect_btn, self.sync_btn, self.switch_btn, self.disconnect_btn):
             buttons.addWidget(btn)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
@@ -66,7 +69,7 @@ class ConnectionCard(QFrame):
 
         if not platform.available:
             self.status.setText("Скоро")
-            for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn, self.phone_btn):
+            for btn in (self.connect_btn, self.sync_btn, self.disconnect_btn, self.phone_btn, self.switch_btn):
                 btn.hide()
         else:
             self.set_state("", "", busy=False)
@@ -84,6 +87,8 @@ class ConnectionCard(QFrame):
         # YouTube Music передаёт свой сохранённый вход — только когда подключён.
         # SoundCloud — всегда: телефону нужен отдельный вход (токен одноразовый).
         self.phone_btn.setVisible(connected or self.platform.name == "soundcloud")
+        self.switch_btn.setVisible(connected and self.platform.several_accounts)
+        self.switch_btn.setEnabled(not busy)
         self.sync_btn.setEnabled(not busy)
         self.sync_btn.setText("Синхронизирую…" if busy else "⟳  Синхронизировать")
 
@@ -93,6 +98,7 @@ class ConnectionsPage(QWidget):
     sync_requested = Signal(str)
     disconnect_requested = Signal(str)
     phone_requested = Signal(str)
+    switch_requested = Signal(str)
 
     def __init__(self, platforms: list[Platform]) -> None:
         super().__init__()
@@ -112,6 +118,7 @@ class ConnectionsPage(QWidget):
             card.sync_btn.clicked.connect(lambda _=False, n=name: self.sync_requested.emit(n))
             card.disconnect_btn.clicked.connect(lambda _=False, n=name: self.disconnect_requested.emit(n))
             card.phone_btn.clicked.connect(lambda _=False, n=name: self.phone_requested.emit(n))
+            card.switch_btn.clicked.connect(lambda _=False, n=name: self.switch_requested.emit(n))
             layout.addWidget(card)
         layout.addStretch(1)
 

@@ -55,7 +55,7 @@ from ..library import Library
 from ..desktop_lyrics import DesktopLyrics
 from ..lyrics import Lyrics, find_lyrics
 from ..queue import PlayQueue, Repeat
-from ..sources import (ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
+from ..sources import (AccountChoice, ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
                        split_artist_names)
 from ..sources.local import AUDIO_EXTENSIONS
 from ..login_transfer import ytmusic_login_text
@@ -477,13 +477,15 @@ class MainWindow(QMainWindow):
         return self._page(header, self.downloads_list, margins=False)
 
     def _build_connections_page(self) -> QWidget:
-        platforms = [Platform(s.name, s.title, PLATFORM_ABOUT.get(s.name, "Твои плейлисты из аккаунта."))
+        platforms = [Platform(s.name, s.title, PLATFORM_ABOUT.get(s.name, "Твои плейлисты из аккаунта."),
+                              several_accounts=s.supports_account_choice)
                      for s in self._account_sources()]
         page = self.connections_page = ConnectionsPage(platforms)
         page.connect_requested.connect(self.connect_account)
         page.sync_requested.connect(self.sync_account)
         page.disconnect_requested.connect(self.disconnect_account)
         page.phone_requested.connect(self.show_phone_qr)
+        page.switch_requested.connect(self.switch_account)
         return page
 
     def _build_playlist_page(self) -> QWidget:
@@ -988,10 +990,17 @@ class MainWindow(QMainWindow):
 
         # Подменю строим каждый раз заново — список плейлистов мог измениться.
         submenu = menu.addMenu("Добавить в плейлист")
-        # Синхронизированные не предлагаем: их состав ведёт площадка, и
-        # добавленное здесь пропало бы при следующей синхронизации.
-        playlists = [p for p in self.library.playlists() if not self.library.playlist_synced(p[0])]
-        for playlist_id, name, _count in playlists:
+        # Плейлисты аккаунтов — только те, что можно менять (чужие нельзя), и
+        # только для треков той же площадки.
+        playlists = []
+        for playlist_id, name, _count in self.library.playlists():
+            synced = self.library.playlist_synced(playlist_id)
+            if synced:
+                if not self.library.playlist_editable(playlist_id) or any(t.source != synced for t in tracks):
+                    continue
+                name = f"{name}  •  {self._source_title(synced)}"
+            playlists.append((playlist_id, name))
+        for playlist_id, name in playlists:
             # pid=playlist_id: «замораживаем» значение для каждой лямбды. Без этого
             # все пункты добавляли бы в ПОСЛЕДНИЙ плейлист цикла — классическая
             # ловушка замыканий в Python.
@@ -1382,9 +1391,26 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Создан плейлист «{name.strip()}»", 3000)
 
     def add_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
+        """В свой плейлист — сразу в базу. В плейлист аккаунта — сначала на
+        площадку (иначе ближайшая синхронизация стёрла бы песню), потом в базу."""
+        synced = self.library.playlist_synced(playlist_id)
+        if not synced:
+            self._added_to_playlist(playlist_id, tracks)
+            return
+        source = self.sources[synced]
+        _, remote_id = self.library.playlist_remote(playlist_id)
+        self.statusBar().showMessage(f"Добавляю в {source.title}…")
+        run_in_background(
+            lambda: source.add_to_account_playlist(remote_id, tracks),
+            lambda _: self._added_to_playlist(playlist_id, tracks),
+            lambda error: self.statusBar().showMessage(error.split(": ", 1)[-1], 10000))
+
+    def _added_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
+        name = next((n for pid, n, _ in self.library.playlists() if pid == playlist_id), None)
+        if name is None:  # пока добавляли на площадку, плейлист здесь удалили
+            return
         self.library.add_to_playlist(playlist_id, tracks)
         self._refresh_playlists()
-        name = next(n for pid, n, _ in self.library.playlists() if pid == playlist_id)
         self.statusBar().showMessage(f"В плейлист «{name}» добавлено: {len(tracks)} тр.", 3000)
 
     def rename_playlist(self) -> None:
@@ -1770,8 +1796,8 @@ class MainWindow(QMainWindow):
         synced = self.library.playlist_synced(self._playlist_id)
         if synced:
             self.statusBar().showMessage(
-                f"Этот плейлист — из аккаунта {self._source_title(synced)}: меняй его там, "
-                "здесь он обновится сам", 6000)
+                f"Этот плейлист — из аккаунта {self._source_title(synced)}: убрать песню можно там "
+                "или в приложении на телефоне, здесь он обновится сам", 6000)
         return bool(synced)
 
     def _update_connection_card(self, name: str) -> None:
@@ -1805,6 +1831,50 @@ class MainWindow(QMainWindow):
         self._sync_detail[name] = ""
         self._update_connection_card(name)
         self.statusBar().showMessage(f"{source.title}: вход выполнен ({source.account})", 5000)
+        self.sync_account(name)
+
+    def switch_account(self, name: str) -> None:
+        """«Сменить аккаунт»: в одном входе (cookie браузера) бывает несколько."""
+        if name in self._syncing:
+            return
+        self._syncing.add(name)  # пока выбираем, синхронизация не начнётся со старым аккаунтом
+        self._update_connection_card(name)
+        self.statusBar().showMessage("Смотрю, какие аккаунты есть в этом входе…")
+        run_in_background(self.sources[name].account_choices,
+                          lambda choices: self._pick_account(name, choices),
+                          lambda error: self._switch_finished(name, error.split(": ", 1)[-1]))
+
+    def _switch_finished(self, name: str, message: str = "") -> None:
+        self._syncing.discard(name)
+        self._update_connection_card(name)
+        if message:
+            self.statusBar().showMessage(message, 8000)
+        else:
+            self.statusBar().clearMessage()
+
+    def _pick_account(self, name: str, choices: list[AccountChoice]) -> None:
+        source = self.sources[name]
+        if len(choices) < 2:
+            self._switch_finished(name, "В этом входе только один аккаунт")
+            return
+        labels = [c.label for c in choices]
+        current = next((i for i, c in enumerate(choices) if c.current), 0)
+        label, ok = QInputDialog.getItem(self, f"{source.title}: аккаунт", "Чьи плейлисты показывать:",
+                                         labels, current, False)
+        choice = choices[labels.index(label)] if ok else None
+        if choice is None or choice.current or not source.account:
+            self._switch_finished(name)
+            return
+        run_in_background(lambda: source.choose_account(choice.id),
+                          lambda secret: self._account_switched(name, secret),
+                          lambda error: self._switch_finished(name, error.split(": ", 1)[-1]))
+
+    def _account_switched(self, name: str, secret: dict) -> None:
+        self.vault.save(name, secret)
+        self.library.remove_synced_playlists(name)  # это были плейлисты прежнего аккаунта
+        self._sync_detail[name] = ""
+        self._switch_finished(name)
+        self._refresh_playlists()
         self.sync_account(name)
 
     def show_phone_qr(self, name: str) -> None:

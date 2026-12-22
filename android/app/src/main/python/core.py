@@ -281,10 +281,12 @@ def set_liked(track_json: str, value: bool) -> None:
 
 def playlists() -> str:
     """synced — плейлист аккаунта (его ведёт площадка, обновляется сам);
-    remote — импортирован по ссылке (можно обновить с площадки)."""
+    remote — импортирован по ссылке (можно обновить с площадки);
+    editable — можно добавлять и убирать песни (чужой сохранённый — нельзя)."""
     def collect():
         return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid),
-                 "remote": _library.playlist_remote(pid) is not None}
+                 "remote": _library.playlist_remote(pid) is not None,
+                 "editable": _library.playlist_editable(pid)}
                 for pid, name, count in _library.playlists()]
     return _dumps(_db(collect))
 
@@ -529,6 +531,7 @@ def _accounts_json() -> str:
         "source": name, "title": getattr(s, "title", name), "account": s.account,
         "warning": s.account_warning() if s.account else "",
         "syncing": name in _syncing, "last_sync": last_sync(name),
+        "can_switch": bool(s.account) and s.supports_account_choice,
     } for name, s in _sources.items()])
 
 
@@ -549,6 +552,27 @@ def import_login(payload: str) -> str:
     from player.login_transfer import parse_payload
     source, text = parse_payload(payload)
     return login(source, text)
+
+
+def account_choices(source: str) -> str:
+    """Аккаунты, доступные с этим входом (в браузере их бывает несколько)."""
+    return _dumps([asdict(c) for c in _source(source).account_choices()])
+
+
+def choose_account(source: str, choice_id: str) -> str:
+    """Перейти на другой аккаунт того же входа; затем — sync."""
+    src = _source(source)
+    with _sync_lock:  # синхронизация старого аккаунта записала бы его плейлисты поверх
+        if source in _syncing:
+            raise ValueError("Идёт синхронизация — подожди немного и попробуй ещё раз")
+        _syncing.add(source)
+    try:
+        _vault.save(source, src.choose_account(choice_id))
+        _db(lambda: (_library.remove_synced_playlists(source),
+                     _library.set_setting(f"last_sync_{source}", None)))
+    finally:
+        _syncing.discard(source)
+    return _accounts_json()
 
 
 def logout(source: str) -> str:

@@ -237,3 +237,16 @@ def test_sync_skips_unchanged_playlists():
     assert lib.playlist_tracks(pl1)[0].artists == (("X", "UC1"),)
     renamed = lib.sync_playlists("ytmusic", [_remote("LM", "Любимое", ["a", "b"]), linked])
     assert renamed.updated == 1 and lib.find_remote_playlist("ytmusic", "LM") in renamed.changed
+
+
+def test_sync_remembers_editable():
+    from dataclasses import replace
+    lib = Library(":memory:")
+    own = lib.create_playlist("Свой")
+    foreign = replace(_remote("X", "Чужой", ["a"]), editable=False)
+    lib.sync_playlists("ytmusic", [foreign])
+    pid = lib.find_remote_playlist("ytmusic", "X")
+    assert lib.playlist_editable(own) and not lib.playlist_editable(pid)
+    # Поменялось только право менять — это тоже изменение.
+    assert lib.sync_playlists("ytmusic", [replace(foreign, editable=True)]).updated == 1
+    assert lib.playlist_editable(pid)

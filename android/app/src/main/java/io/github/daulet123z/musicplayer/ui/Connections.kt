@@ -2,6 +2,7 @@ package io.github.daulet123z.musicplayer.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -34,6 +35,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.github.daulet123z.musicplayer.core.Account
+import io.github.daulet123z.musicplayer.core.AccountChoice
 import io.github.daulet123z.musicplayer.core.Core
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -59,6 +61,8 @@ fun ConnectionsScreen() {
     var syncing by remember { mutableStateOf(setOf<String>()) }
     var soundCloudLogin by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf<Account?>(null) }
+    var choosing by remember { mutableStateOf<Pair<Account, List<AccountChoice>>?>(null) }
+    var switching by remember { mutableStateOf(false) }  // ждём ответ площадки
     LaunchedEffect(Unit) { accounts = Core.accounts() }
 
     fun sync(account: Account) {
@@ -86,6 +90,40 @@ fun ConnectionsScreen() {
         now.filter { it.connected && it.lastSync == null }.forEach {
             message = "${it.title}: подключено (${it.account}), загружаю плейлисты…"
             sync(it)
+        }
+    }
+
+    fun loadChoices(account: Account) {
+        if (switching || account.source in syncing) return
+        switching = true
+        message = "Смотрю, какие аккаунты есть в этом входе…"
+        scope.launch {
+            message = try {
+                val choices = Core.accountChoices(account.source)
+                if (choices.size > 1) { choosing = account to choices; "" } else "В этом входе только один аккаунт"
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                "${account.title}: ${err.message}"
+            }
+            switching = false
+        }
+    }
+
+    fun switchTo(account: Account, choice: AccountChoice) {
+        choosing = null
+        if (choice.current || switching) return
+        switching = true
+        scope.launch {
+            try {
+                connected(Core.chooseAccount(account.source, choice.id))
+                LibraryStore.changed()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                message = "${account.title}: ${err.message}"
+            }
+            switching = false
         }
     }
 
@@ -153,6 +191,9 @@ fun ConnectionsScreen() {
                     if (account.connected) {
                         val busy = account.source in syncing
                         PillButton(if (busy) "Синхронизирую…" else "Синхронизировать", AppIcons.Playlist) { sync(account) }
+                        if (account.canSwitch) {
+                            PillButton(if (switching) "Подожди…" else "Сменить аккаунт", AppIcons.Edit, primary = false) { loadChoices(account) }
+                        }
                         PillButton("Отключить", AppIcons.Clear, primary = false) { confirmLogout = account }
                     } else {
                         if (account.source == "soundcloud") {
@@ -167,6 +208,24 @@ fun ConnectionsScreen() {
         }
         EngineCard()
         Spacer(Modifier.height(16.dp))
+    }
+
+    choosing?.let { (account, choices) ->
+        AlertDialog(
+            onDismissRequest = { choosing = null },
+            title = { Text("Чьи плейлисты показывать?") },
+            text = {
+                Column {
+                    choices.forEach { c ->
+                        Text(if (c.current) "✓ ${c.label}" else c.label, color = if (c.current) Palette.Ok else Palette.Text,
+                             fontSize = 15.sp, modifier = Modifier.fillMaxWidth().clickable { switchTo(account, c) }.padding(vertical = 12.dp))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { choosing = null }) { Text("Отмена", color = Palette.Text) } },
+            containerColor = Palette.Surface,
+        )
     }
 
     confirmLogout?.let { account ->
