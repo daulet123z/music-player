@@ -1,5 +1,8 @@
 package io.github.daulet123z.musicplayer.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -206,7 +209,8 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                     Text(listOfNotNull("${list.size} треков", playlist?.let { kindTitle(it) }).joinToString(" • "),
                          color = Palette.Text2, fontSize = 14.sp)
                     if (playlist?.synced != null) {
-                        Text(if (playlist.editable) "Плейлист аккаунта: добавленное здесь появится и в ${SOURCE_TITLES[playlist.synced]}."
+                        Text(if (playlist.editable && playlist.synced == "soundcloud") "Плейлист аккаунта: меняется в SoundCloud, сюда приходит сам."
+                             else if (playlist.editable) "Плейлист аккаунта: добавленное здесь появится и в ${SOURCE_TITLES[playlist.synced]}."
                              else "Чужой плейлист из ${SOURCE_TITLES[playlist.synced]}: менять его может только автор.",
                              color = Palette.Text3, fontSize = 12.sp)
                     }
@@ -379,7 +383,10 @@ fun TrackMenuSheet() {
         liked = Core.isLiked(track)
         // Свои — все; плейлисты аккаунта — только той же площадки, что и песня
         // (песню с YouTube Music в плейлист SoundCloud не положить) и не чужие.
-        playlists = Core.playlists().filter { it.own || (it.synced == track.source && it.editable) }
+        // Плейлисты SoundCloud не предлагаем: менять их он даёт только у себя.
+        playlists = Core.playlists().filter {
+            it.own || (it.synced == track.source && it.editable && track.source != "soundcloud")
+        }
     }
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     fun addTo(id: Int, name: String) = scope.launch {
@@ -391,6 +398,25 @@ fun TrackMenuSheet() {
             throw err
         } catch (err: Exception) {
             Toast.makeText(context, err.message ?: "Не получилось добавить", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Плейлисты SoundCloud плееру менять не даёт сам SoundCloud (капча) — открываем
+    // песню в его приложении (нет приложения — в браузере), там её и добавляют.
+    fun openInSoundCloud() {
+        TrackMenu.close()
+        scope.launch {
+            try {
+                val url = Core.trackUrl(track)
+                if (url.isNotEmpty()) context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
+            } catch (err: ActivityNotFoundException) {
+                toast("Нечем открыть ссылку SoundCloud")
+            } catch (err: Exception) {
+                toast("Не получилось открыть: ${err.message ?: "нет сети?"}")
+            }
         }
     }
 
@@ -408,6 +434,7 @@ fun TrackMenuSheet() {
             MenuItem(AppIcons.Next, "Играть следующей") { NowPlaying.playNext(track); toast("Будет следующей"); TrackMenu.close() }
             MenuItem(AppIcons.Queue, "Добавить в очередь") { NowPlaying.addToQueue(track); toast("Добавлено в очередь"); TrackMenu.close() }
             MenuItem(AppIcons.Playlist, "Добавить в плейлист") { choosing = true }
+            if (track.source == "soundcloud") MenuItem(AppIcons.Link, "Открыть в SoundCloud") { openInSoundCloud() }
             val key = Downloads.key(track)
             when {
                 key in Downloads.done -> MenuItem(AppIcons.Clear, "Удалить скачанное") {
@@ -430,6 +457,9 @@ fun TrackMenuSheet() {
             }
         } else {
             MenuItem(AppIcons.Add, "Новый плейлист…") { creating = true }
+            if (track.source == "soundcloud") MenuItem(
+                AppIcons.Link, "Открыть в SoundCloud", "Добавить в плейлист SoundCloud можно только там",
+            ) { openInSoundCloud() }
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(playlists, key = { it.id }) { p ->
                     MenuItem(AppIcons.Playlist, p.name, "${p.count} треков • ${kindTitle(p)}") { addTo(p.id, p.name); TrackMenu.close() }

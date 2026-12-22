@@ -81,6 +81,9 @@ object Core {
         Stream(o.getString("uri"), h.keys().asSequence().associateWith { h.getString(it) }, o.getBoolean("offline"))
     }
 
+    /** Страница трека на площадке ("" — нет) — открыть в её приложении. */
+    suspend fun trackUrl(track: Track): String = call { py.callAttr("track_url", track.toJson().toString()).toString() }
+
     /** Ссылка протухла — следующий resolve возьмёт свежую. */
     suspend fun forget(track: Track) = call { py.callAttr("forget", track.toJson().toString()); Unit }
 

@@ -169,3 +169,14 @@ def test_soundcloud_write_error_reason(monkeypatch, status, body, text):
     monkeypatch.setattr(source.api, "send", refuse)
     with pytest.raises(ValueError, match=text):
         source.add_to_account_playlist("77", [Track("soundcloud", "9", "X")])
+
+
+def test_soundcloud_track_url(monkeypatch):
+    source = SoundCloudSource()
+    track = Track("soundcloud", "9", "X")
+    url = "https://soundcloud.com/macan/benz"
+    monkeypatch.setattr(source.api, "get", lambda path, **kw: {"permalink_url": url})
+    assert source.track_url(track) == url
+    url = "javascript:alert(1)"  # открываем только страницы самого SoundCloud
+    with pytest.raises(ValueError):
+        source.track_url(track)

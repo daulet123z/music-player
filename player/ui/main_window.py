@@ -988,6 +988,10 @@ class MainWindow(QMainWindow):
             menu.addAction(icon("radio", 16), "Радио по треку", lambda: self.start_radio(tracks[0]))
         self._add_artist_actions(menu, tracks[0])
 
+        if len(tracks) == 1 and tracks[0].source == "soundcloud":
+            # Плейлисты SoundCloud плееру менять не даёт сам SoundCloud (капча).
+            menu.addAction("Открыть в SoundCloud", lambda: self.open_on_platform(tracks[0]))
+
         # Подменю строим каждый раз заново — список плейлистов мог измениться.
         submenu = menu.addMenu("Добавить в плейлист")
         # Плейлисты аккаунтов — только те, что можно менять (чужие нельзя), и
@@ -996,7 +1000,8 @@ class MainWindow(QMainWindow):
         for playlist_id, name, _count in self.library.playlists():
             synced = self.library.playlist_synced(playlist_id)
             if synced:
-                if not self.library.playlist_editable(playlist_id) or any(t.source != synced for t in tracks):
+                if (not self.library.playlist_editable(playlist_id) or synced == "soundcloud"
+                        or any(t.source != synced for t in tracks)):
                     continue
                 name = f"{name}  •  {self._source_title(synced)}"
             playlists.append((playlist_id, name))
@@ -1389,6 +1394,15 @@ class MainWindow(QMainWindow):
             self.pages.setCurrentIndex(PAGE_PLAYLIST)
         self._refresh_playlists()
         self.statusBar().showMessage(f"Создан плейлист «{name.strip()}»", 3000)
+
+    def open_on_platform(self, track: Track) -> None:
+        """Страница трека в браузере: там его можно добавить в плейлист площадки."""
+        def opened(url: str) -> None:
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+        run_in_background(lambda: self.sources[track.source].track_url(track), opened,
+                          lambda error: self.statusBar().showMessage(
+                              f"Не удалось открыть трек: {error.split(': ', 1)[-1]}", 8000))
 
     def add_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
         """В свой плейлист — сразу в базу. В плейлист аккаунта — сначала на

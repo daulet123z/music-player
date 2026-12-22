@@ -235,6 +235,12 @@ def delete_all_downloads() -> int:
     return len(tracks)
 
 
+def track_url(track_json: str) -> str:
+    """Страница трека на площадке ("" — нет): открыть в её приложении."""
+    track = track_from_json(track_json)
+    return _source(track.source).track_url(track)
+
+
 def forget(track_json: str) -> None:
     """Ссылка протухла (плеер получил 403) — следующий resolve возьмёт свежую."""
     track = track_from_json(track_json)

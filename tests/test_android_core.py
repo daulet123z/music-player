@@ -388,3 +388,10 @@ def test_choose_account(core):
     assert account["account"] == "Аккаунт 0" and account["can_switch"] and account["last_sync"] is None
     assert core._vault.load("fake") == {"token": "0"}
     assert json.loads(core.playlists()) == []  # плейлисты прежнего аккаунта убраны
+
+
+def test_track_url(core, monkeypatch):
+    song = json.dumps(core._track_dict(SONG))
+    assert core.track_url(song) == ""  # у площадки нет страниц
+    monkeypatch.setattr(core.fake, "track_url", lambda t: f"https://fake/{t.id}")
+    assert core.track_url(song) == "https://fake/v1"

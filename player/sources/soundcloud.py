@@ -257,6 +257,12 @@ class SoundCloudSource(Source):
         data = self.api.get(f"/tracks/{track.id}/related", limit=limit)
         return [t for t in map(to_track, data.get("collection") or []) if t and t.id != track.id][:limit]
 
+    def track_url(self, track: Track) -> str:
+        url = self.api.get(f"/tracks/{track.id}").get("permalink_url") or ""
+        if urlparse(url).scheme != "https" or urlparse(url).hostname != "soundcloud.com":
+            raise ValueError("SoundCloud не дал ссылку на этот трек")
+        return url
+
     def get_playlist(self, ref: str) -> RemotePlaylist:
         """ref — ссылка soundcloud.com/... (плейлист, альбом) или id плейлиста."""
         if ref == LIKES_ID:
