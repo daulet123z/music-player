@@ -408,8 +408,13 @@ fun TrackMenuSheet() {
         scope.launch {
             try {
                 val url = Core.trackUrl(track)
-                if (url.isNotEmpty()) context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                if (url.isEmpty()) return@launch
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try {  // сразу в приложение, без вопроса «чем открыть»
+                    context.startActivity(Intent(view).setPackage("com.soundcloud.android"))
+                } catch (_: ActivityNotFoundException) {
+                    context.startActivity(view)
+                }
             } catch (err: kotlinx.coroutines.CancellationException) {
                 throw err
             } catch (err: ActivityNotFoundException) {
