@@ -135,12 +135,22 @@ SCHEMA_V8 = """
 ALTER TABLE playlists ADD COLUMN editable INTEGER NOT NULL DEFAULT 1;
 """
 
+# Закреплённые плейлисты. Ключ — «площадка:id», а не номер строки: при смене
+# аккаунта его плейлисты удаляются из базы и потом создаются заново, а
+# закрепление должно остаться. У своих плейлистов ключ — «local:номер».
+SCHEMA_V9 = """
+CREATE TABLE playlist_pins (
+    key       TEXT PRIMARY KEY,
+    pinned_at REAL NOT NULL
+);
+"""
 MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
-              SCHEMA_V8]  # шаг N = MIGRATIONS[N - 1]
+              SCHEMA_V8, SCHEMA_V9]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
 
+_PIN_KEY = "COALESCE(p.remote_source || ':' || p.remote_id, 'local:' || p.id)"
 _TRACK_COLUMNS = "t.source, t.id, t.title, t.artist, t.album, t.duration, t.kind, t.thumbnail, t.artists"
 
 
@@ -387,15 +397,35 @@ class Library:
 
     def delete_playlist(self, playlist_id: int) -> None:
         with self._db:  # треки плейлиста удалятся сами — ON DELETE CASCADE
+            # Закрепление — тоже: номер удалённого плейлиста может достаться новому.
+            self._db.execute(f"DELETE FROM playlist_pins WHERE key = (SELECT {_PIN_KEY} FROM playlists p WHERE p.id = ?)",
+                             (playlist_id,))
             self._db.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
 
     def playlists(self) -> list[tuple[int, str, int]]:
-        """[(id, название, сколько треков)] в порядке создания."""
+        """[(id, название, сколько треков)]: сначала закреплённые (последний
+        закреплённый — первым), дальше в порядке создания."""
         return self._db.execute(
-            """SELECT p.id, p.name, COUNT(pt.position) FROM playlists p
-               LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
-               GROUP BY p.id ORDER BY p.created_at"""
+            f"""SELECT p.id, p.name, COUNT(pt.position) FROM playlists p
+                LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+                LEFT JOIN playlist_pins pin ON pin.key = {_PIN_KEY}
+                GROUP BY p.id ORDER BY pin.pinned_at IS NULL, pin.pinned_at DESC, p.created_at"""
         ).fetchall()
+
+    def pinned_playlists(self) -> set[int]:
+        """id закреплённых плейлистов."""
+        return {row[0] for row in self._db.execute(
+            f"SELECT p.id FROM playlists p JOIN playlist_pins pin ON pin.key = {_PIN_KEY}")}
+
+    def set_playlist_pinned(self, playlist_id: int, pinned: bool) -> None:
+        with self._db:
+            row = self._db.execute(f"SELECT {_PIN_KEY} FROM playlists p WHERE p.id = ?", (playlist_id,)).fetchone()
+            if row is None:
+                return
+            if pinned:
+                self._db.execute("INSERT OR REPLACE INTO playlist_pins VALUES (?, ?)", (row[0], time.time()))
+            else:
+                self._db.execute("DELETE FROM playlist_pins WHERE key = ?", row)
 
     def playlist_tracks(self, playlist_id: int) -> list[Track]:
         rows = self._db.execute(

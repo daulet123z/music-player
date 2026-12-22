@@ -250,3 +250,33 @@ def test_sync_remembers_editable():
     # Поменялось только право менять — это тоже изменение.
     assert lib.sync_playlists("ytmusic", [replace(foreign, editable=True)]).updated == 1
     assert lib.playlist_editable(pid)
+
+
+def test_pinned_playlists_go_first(lib):
+    a, b, c = (lib.create_playlist(n) for n in "abc")
+    lib.set_playlist_pinned(b, True)
+    lib.set_playlist_pinned(c, True)
+    assert [p[0] for p in lib.playlists()] == [c, b, a]  # последний закреплённый — первым
+    lib.set_playlist_pinned(c, False)
+    assert [p[0] for p in lib.playlists()] == [b, a, c]
+    assert lib.pinned_playlists() == {b}
+
+
+def test_pin_survives_account_switch(lib):
+    """Сменили аккаунт — его плейлисты удалились; вернулись — снова закреплён."""
+    from player.sources import RemotePlaylist
+    mine = RemotePlaylist("ytmusic", "PL1", "Моё", [])
+    lib.sync_playlists("ytmusic", [RemotePlaylist("ytmusic", "PL0", "Другое", []), mine])
+    lib.set_playlist_pinned(lib.find_remote_playlist("ytmusic", "PL1"), True)
+    lib.sync_playlists("ytmusic", [])
+    assert lib.playlists() == []
+    lib.sync_playlists("ytmusic", [RemotePlaylist("ytmusic", "PL0", "Другое", []), mine])
+    assert [p[1] for p in lib.playlists()] == ["Моё", "Другое"]
+
+
+def test_deleted_playlist_forgets_its_pin(lib):
+    pid = lib.create_playlist("Старый")
+    lib.set_playlist_pinned(pid, True)
+    lib.delete_playlist(pid)
+    lib.create_playlist("Новый")  # SQLite может выдать тот же номер
+    assert lib.pinned_playlists() == set()
