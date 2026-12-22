@@ -222,6 +222,11 @@ class MainWindow(QMainWindow):
         self._video_loaded: Track | None = None  # чей клип сейчас загружен в mpv вместе со звуком
         self._video_adding = -1                  # запуск, к которому сейчас подключаем картинку
         self.video_window: VideoWindow | None = None
+        self._queue_source = ""          # откуда список в очереди («Любимые песни», радио…)
+        self._queue_shown_row: int | None = None  # к какой песне очередь уже прокрутили
+        # Видна ли правая панель: на большом экране песни — своё (по умолчанию видна),
+        # на остальных страницах — своё. Скрыли в одном месте — в другом не меняется.
+        self._panel_visible = {"now": True, "other": True}
         self._now_origin = PAGE_SEARCH   # откуда открыли большой экран — туда и вернёмся
         # Автоплей: от какого трека уже подбирали похожие (чтобы не спрашивать
         # дважды) и надо ли сразу играть, когда они придут (очередь уже кончилась).
@@ -467,38 +472,38 @@ class MainWindow(QMainWindow):
     def _build_liked_page(self) -> QWidget:
         self.liked_header = CollectionHeader()
         self.liked_header.set_cover(liked_cover(COVER * 2))
-        self.liked_header.play_btn.clicked.connect(lambda: self.play_list(self.liked_list.tracks(), 0))
-        self.liked_header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.liked_list.tracks()))
+        self.liked_header.play_btn.clicked.connect(lambda: self.play_list(self.liked_list.tracks(), 0, "Понравившиеся"))
+        self.liked_header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.liked_list.tracks(), "Понравившиеся"))
         self._download_all_button(self.liked_header, lambda: self.liked_list.tracks())
 
         self.liked_list = self._new_track_list(
-            [("Играть", None, lambda: self.play_list(self.liked_list.tracks(), self.liked_list.currentRow()))]
+            [("Играть", None, lambda: self.play_list(self.liked_list.tracks(), self.liked_list.currentRow(), "Понравившиеся"))]
             + self._queue_actions(lambda: self.liked_list)
         )
         # Трек из лайков или плейлиста: очередь = весь этот список, начиная с него
         # (как в YouTube Music и Spotify).
         self.liked_list.itemActivated.connect(
-            lambda item: self.play_list(self.liked_list.tracks(), self.liked_list.row(item))
+            lambda item: self.play_list(self.liked_list.tracks(), self.liked_list.row(item), "Понравившиеся")
         )
         return self._page(self.liked_header, self.liked_list, margins=False)
 
     def _build_downloads_page(self) -> QWidget:
         header = self.downloads_header = CollectionHeader()
         header.set_cover(offline_cover(COVER * 2))
-        header.play_btn.clicked.connect(lambda: self.play_list(self.downloads_list.tracks(), 0))
-        header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.downloads_list.tracks()))
+        header.play_btn.clicked.connect(lambda: self.play_list(self.downloads_list.tracks(), 0, "Скачанное"))
+        header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.downloads_list.tracks(), "Скачанное"))
         header.add_button("Открыть папку", "Показать скачанные файлы в проводнике").clicked.connect(
             self.open_downloads_folder)
         self.remove_all_downloads_btn = header.add_button("Удалить всё", "Удалить все скачанные файлы")
         self.remove_all_downloads_btn.clicked.connect(self.remove_all_downloads)
 
         self.downloads_list = self._new_track_list(
-            [("Играть", None, lambda: self.play_list(self.downloads_list.tracks(), self.downloads_list.currentRow()))]
+            [("Играть", None, lambda: self.play_list(self.downloads_list.tracks(), self.downloads_list.currentRow(), "Скачанное"))]
             + self._queue_actions(lambda: self.downloads_list)
             + [("Удалить скачанное", "Delete", lambda: self.remove_downloads(self.downloads_list.selected_tracks()))]
         )
         self.downloads_list.itemActivated.connect(
-            lambda item: self.play_list(self.downloads_list.tracks(), self.downloads_list.row(item))
+            lambda item: self.play_list(self.downloads_list.tracks(), self.downloads_list.row(item), "Скачанное")
         )
         return self._page(header, self.downloads_list, margins=False)
 
@@ -516,8 +521,8 @@ class MainWindow(QMainWindow):
 
     def _build_playlist_page(self) -> QWidget:
         header = self.playlist_header = CollectionHeader()
-        header.play_btn.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0))
-        header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.playlist_tracks.tracks()))
+        header.play_btn.clicked.connect(lambda: self.play_list(self.playlist_tracks.tracks(), 0, self._playlist_name()))
+        header.shuffle_btn.clicked.connect(lambda: self.play_shuffled(self.playlist_tracks.tracks(), self._playlist_name()))
         self._download_all_button(header, lambda: self.playlist_tracks.tracks())
         # Редкие действия — значками и в меню «⋯»: иначе на узком окне
         # подписи кнопок обрезаются («Перемеш», «Обнови»).
@@ -532,12 +537,12 @@ class MainWindow(QMainWindow):
 
         self.playlist_tracks = self._new_track_list(
             [("Играть", None,
-              lambda: self.play_list(self.playlist_tracks.tracks(), self.playlist_tracks.currentRow()))]
+              lambda: self.play_list(self.playlist_tracks.tracks(), self.playlist_tracks.currentRow(), self._playlist_name()))]
             + self._queue_actions(lambda: self.playlist_tracks)
             + [("Удалить из плейлиста", "Delete", self.remove_from_playlist)]
         )
         self.playlist_tracks.itemActivated.connect(
-            lambda item: self.play_list(self.playlist_tracks.tracks(), self.playlist_tracks.row(item))
+            lambda item: self.play_list(self.playlist_tracks.tracks(), self.playlist_tracks.row(item), self._playlist_name())
         )
         return self._page(header, self.playlist_tracks, margins=False)
 
@@ -569,11 +574,11 @@ class MainWindow(QMainWindow):
         self.artist_sections_widget = sections
 
         self.artist_tracks = self._new_track_list(
-            [("Играть", None, lambda: self.play_list(self.artist_tracks.tracks(), self.artist_tracks.currentRow()))]
+            [("Играть", None, lambda: self.play_list(self.artist_tracks.tracks(), self.artist_tracks.currentRow(), self._browse_name()))]
             + self._queue_actions(lambda: self.artist_tracks)
         )
         self.artist_tracks.itemActivated.connect(
-            lambda item: self.play_list(self.artist_tracks.tracks(), self.artist_tracks.row(item))
+            lambda item: self.play_list(self.artist_tracks.tracks(), self.artist_tracks.row(item), self._browse_name())
         )
         self.artist_items = ItemGrid(self.images)
         self.artist_items.opened.connect(self.open_browse_item)
@@ -606,7 +611,7 @@ class MainWindow(QMainWindow):
         """Правая панель с двумя вкладками, как «Далее / Текст» на сайте."""
         # Вкладки — обычные кнопки-переключатели: QTabWidget тяжело
         # перекрасить под сайт, а тут хватает двух кнопок и стопки виджетов.
-        self.queue_label = QPushButton("Очередь", objectName="PanelTab", checkable=True)
+        self.queue_label = QPushButton("Далее", objectName="PanelTab", checkable=True)
         self.lyrics_tab = QPushButton("Текст", objectName="PanelTab", checkable=True)
         for i, tab in enumerate((self.queue_label, self.lyrics_tab)):
             tab.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -636,6 +641,23 @@ class MainWindow(QMainWindow):
         self.lyrics_shift_bar = self._build_lyrics_shift_bar()
         self.lyrics_view.content_changed.connect(self._update_lyrics_shift_bar)
 
+        # Над списком, как на сайте: откуда он и «Сохранить» — сделать из него плейлист.
+        self.queue_source_label = ElidedLabel("", objectName="QueueSource")
+        self.save_queue_btn = QPushButton("Сохранить", objectName="PrimaryButton")
+        self.save_queue_btn.setToolTip("Сохранить эти песни в новый плейлист")
+        self.save_queue_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_queue_btn.clicked.connect(lambda: self.create_playlist([e.track for e in self.queue.entries]))
+        self.queue_source_caption = QLabel("Источник:", objectName="QueueSourceCaption")
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(self.queue_source_caption)
+        names.addWidget(self.queue_source_label)
+        self.queue_source_bar = QWidget()
+        source_row = QHBoxLayout(self.queue_source_bar)
+        source_row.setContentsMargins(8, 6, 12, 4)
+        source_row.addLayout(names, stretch=1)
+        source_row.addWidget(self.save_queue_btn)
+
         self.panel_stack = QStackedWidget()
         self.panel_stack.addWidget(self.queue_list)   # 0
         self.panel_stack.addWidget(self.lyrics_view)  # 1
@@ -651,6 +673,7 @@ class MainWindow(QMainWindow):
         header.addStretch()
         header.addWidget(self.clear_queue_btn)
         layout.addLayout(header)
+        layout.addWidget(self.queue_source_bar)
         layout.addWidget(self.panel_stack, stretch=1)
         layout.addWidget(self.autoplay_btn)
         layout.addWidget(self.lyrics_shift_bar)
@@ -712,6 +735,7 @@ class MainWindow(QMainWindow):
         self.lyrics_tab.setChecked(index == 1)
         self.clear_queue_btn.setVisible(index == 0)
         self.autoplay_btn.setVisible(index == 0)
+        self.queue_source_bar.setVisible(index == 0 and len(self.queue) > 0)
         if index == 1:
             self._ensure_lyrics()
         self._update_lyrics_shift_bar()
@@ -724,8 +748,28 @@ class MainWindow(QMainWindow):
         if self._lyrics_visible():
             self._show_panel_tab(0)
         else:
-            self.queue_panel.show()
+            self._set_panel_visible(True)
             self._show_panel_tab(1)
+
+    def _panel_place(self) -> str:
+        return "now" if self.pages.currentIndex() == PAGE_NOW else "other"
+
+    def _set_panel_visible(self, on: bool) -> None:
+        """Показать или скрыть правую панель и запомнить это для текущего места."""
+        self._panel_visible[self._panel_place()] = on
+        self.queue_panel.setHidden(not on)
+        if on:
+            self._ensure_lyrics()
+            self._scroll_queue_to_current()
+
+    def _scroll_queue_to_current(self) -> None:
+        """Играющая песня — посередине списка. После раскладки: пока панель
+        только появляется, её высота ещё не известна."""
+        def scroll() -> None:
+            item = self.queue_list.item(self.queue.current_row) if self.queue.current_row is not None else None
+            if item is not None and not self._closing:
+                self.queue_list.scrollToItem(item, QListWidget.ScrollHint.PositionAtCenter)
+        QTimer.singleShot(0, scroll)
 
     # --- Панель плеера ------------------------------------------------------------
 
@@ -1004,6 +1048,11 @@ class MainWindow(QMainWindow):
         opened = page == PAGE_NOW
         self.now_btn.setIcon(icon("down" if opened else "up", 22))
         self.now_btn.setToolTip("Свернуть песню (Esc)" if opened else "Открыть песню")
+        # На большом экране рядом с песней — список «Далее», даже если на
+        # других страницах панель скрыта.
+        if opened and self.queue_panel.isHidden():
+            self._show_panel_tab(0)
+        self._set_panel_visible(self._panel_visible[self._panel_place()])
         self._sync_page_video()
 
     def _sync_page_video(self) -> None:
@@ -1050,12 +1099,12 @@ class MainWindow(QMainWindow):
     def toggle_queue_panel(self) -> None:
         """Кнопка очереди / Ctrl+Q: показать очередь; если она уже видна — скрыть панель."""
         if self.queue_panel.isHidden():
-            self.queue_panel.show()
+            self._set_panel_visible(True)
             self._show_panel_tab(0)
         elif self.panel_stack.currentIndex() != 0:
             self._show_panel_tab(0)  # открыт текст — переключаемся на очередь
         else:
-            self.queue_panel.hide()
+            self._set_panel_visible(False)
 
     def _add_shortcuts(self) -> None:
         # Громкость и переключение треков — с Ctrl: голые ↑/↓ нужны спискам
@@ -1952,7 +2001,8 @@ class MainWindow(QMainWindow):
         if not tracks and state and state.artist:
             tracks = next((s.tracks for s in state.artist.sections if s.tracks), [])
         if tracks:
-            self.play_shuffled(tracks) if shuffle else self.play_list(tracks, 0)
+            name = self._browse_name()
+            self.play_shuffled(tracks, name) if shuffle else self.play_list(tracks, 0, name)
 
     def _save_browse_album(self) -> None:
         state = self._browse_stack[-1] if self._browse_stack else None
@@ -2140,18 +2190,27 @@ class MainWindow(QMainWindow):
         new = self.queue.insert_next(tracks)
         self.play_track(self.queue.jump(self.queue.entries.index(new[0])))
 
-    def play_list(self, tracks: list[Track], start_row: int) -> None:
-        """Заменить очередь списком (лайки, плейлист) и играть с start_row."""
+    def play_list(self, tracks: list[Track], start_row: int, source: str = "") -> None:
+        """Заменить очередь списком (лайки, плейлист) и играть с start_row.
+        source — откуда список, для строки «Источник» над очередью."""
         if tracks and 0 <= start_row < len(tracks):
             self._radio = False
+            self._queue_source = source
             self.play_track(self.queue.replace(tracks, start_row))
 
-    def play_shuffled(self, tracks: list[Track]) -> None:
+    def _playlist_name(self) -> str:
+        return next((n for pid, n, _ in self.library.playlists() if pid == self._playlist_id), "")
+
+    def _browse_name(self) -> str:
+        """Исполнитель или альбом, открытый на его странице."""
+        return self._browse_stack[-1].title if self._browse_stack else ""
+
+    def play_shuffled(self, tracks: list[Track], source: str = "") -> None:
         """Кнопка «Перемешать» у плейлиста: включить shuffle и начать со случайного."""
         if not tracks:
             return
         self.shuffle_btn.setChecked(True)  # -> set_shuffle(True); если уже включён — ничего
-        self.play_list(tracks, random.randrange(len(tracks)))
+        self.play_list(tracks, random.randrange(len(tracks)), source)
 
     def queue_insert_next(self, tracks: list[Track]) -> None:
         if tracks:
@@ -2191,6 +2250,7 @@ class MainWindow(QMainWindow):
 
     def queue_clear(self) -> None:
         self.queue.clear()  # текущий трек доиграет, но дальше ничего не будет
+        self._queue_source = ""
         self._radio = False
         self._refresh_queue()
 
@@ -2205,12 +2265,19 @@ class MainWindow(QMainWindow):
     def _refresh_queue(self) -> None:
         """Перерисовать очередь и сохранить её (чтобы пережила даже падение)."""
         selected = self.queue_list.currentRow()
+        scroll = self.queue_list.verticalScrollBar().value()
         self.queue_list.set_tracks([e.track for e in self.queue.entries], self.queue.current_row, markers=True)
         if self.queue_list.count():
             self.queue_list.setCurrentRow(min(max(selected, 0), self.queue_list.count() - 1))
             self.queue_list.clearSelection()
+            self.queue_list.verticalScrollBar().setValue(scroll)  # setCurrentRow прокрутил к выделенной
+        if self.queue.current_row != self._queue_shown_row:  # заиграла другая — показать её
+            self._queue_shown_row = self.queue.current_row
+            self._scroll_queue_to_current()
 
-        self.queue_label.setText(f"Очередь • {len(self.queue)}" if len(self.queue) else "Очередь")
+        self.queue_label.setText(f"Далее • {len(self.queue)}" if len(self.queue) else "Далее")
+        self.queue_source_label.setText(self._queue_source or "Очередь")
+        self.queue_source_bar.setVisible(self.panel_stack.currentIndex() == 0 and len(self.queue) > 0)
         self.shuffle_btn.blockSignals(True)
         self.shuffle_btn.setChecked(self.queue.shuffle)
         self.shuffle_btn.blockSignals(False)
@@ -2335,9 +2402,10 @@ class MainWindow(QMainWindow):
             if playing:
                 # Этот трек уже играет — не перезапускаем его, только меняем всё, что после.
                 self.queue.replace(tracks, 0)
+                self._queue_source = title
                 self._refresh_queue()
             else:
-                self.play_list(tracks, 0)
+                self.play_list(tracks, 0, title)
             self._radio = True  # play_list сбросил — радио включаем после него
             self._autoplay_seed = None
             self.statusBar().showMessage(f"{title}: {len(tracks)} треков, дальше — без конца.", 6000)
@@ -2437,6 +2505,7 @@ class MainWindow(QMainWindow):
             "current_row": self.queue.current_row,
             "shuffle": self.queue.shuffle,
             "repeat": self.queue.repeat.value,
+            "source": self._queue_source,
         })
 
     def _save_state(self) -> None:
@@ -2450,7 +2519,8 @@ class MainWindow(QMainWindow):
             position = self.engine.position or 0.0
         self.library.set_setting("position", round(position, 2))
         self.library.set_setting("volume", self.volume_slider.value())
-        self.library.set_setting("queue_visible", self.queue_panel.isVisible())
+        self.library.set_setting("queue_visible", self._panel_visible["other"])
+        self.library.set_setting("queue_visible_now", self._panel_visible["now"])
         self.library.set_setting("panel_tab", self.panel_stack.currentIndex())
 
     def _restore_state(self) -> None:
@@ -2464,11 +2534,14 @@ class MainWindow(QMainWindow):
                                   crossfade=int(self.library.get_setting("crossfade", 0) or 0))
         self.engine.set_normalize(self.sound.normalize)
         # setHidden, а не setVisible(True): до показа окна «видимых» виджетов нет.
-        self.queue_panel.setHidden(not self.library.get_setting("queue_visible", True))
+        self._panel_visible = {"now": bool(self.library.get_setting("queue_visible_now", True)),
+                               "other": bool(self.library.get_setting("queue_visible", True))}
+        self.queue_panel.setHidden(not self._panel_visible["other"])
         self.autoplay_btn.blockSignals(True)  # восстановление — не повод сразу подбирать
         self.autoplay_btn.setChecked(self.library.get_setting("autoplay", True))
         self.autoplay_btn.blockSignals(False)
         state = self.library.get_setting("queue_state", {})
+        self._queue_source = state.get("source", "")
         self.queue.restore(
             self.library.load_queue(),
             current_row=state.get("current_row"),

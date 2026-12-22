@@ -117,6 +117,9 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #PanelTab:hover {{ color: {TEXT}; }}
 #PanelTab:checked {{ color: {TEXT}; border-bottom-color: {TEXT}; }}
 
+#QueueSourceCaption {{ color: {TEXT_2}; font-size: 12px; }}
+#QueueSource {{ color: {TEXT}; font-size: 14px; font-weight: 600; }}
+
 /* --- Большой экран песни --------------------------------------------- */
 #VideoSwitch {{ background: {SURFACE}; border-radius: 18px; }}
 #VideoSwitch QToolButton {{ color: {TEXT_2}; border: none; border-radius: 15px; padding: 6px 16px; font-size: 13px; }}
