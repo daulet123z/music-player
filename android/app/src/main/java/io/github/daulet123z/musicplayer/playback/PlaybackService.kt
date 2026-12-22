@@ -65,6 +65,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         player.addListener(Recovery(player))
         player.addListener(Autoplay(player))
+        player.addListener(NextLink(player))
         effects = SoundEffects(player, scope).also(player::addListener)
         widget = WidgetUpdater(this, player, scope).also(player::addListener)
         player.addListener(ResumeSaver(this))
@@ -221,6 +222,32 @@ class PlaybackService : MediaSessionService() {
                     player.seekToNextMediaItem()
                     player.play()
                 }
+            }
+        }
+    }
+
+    /**
+     * Ссылку на следующую песню берём, как только заиграла текущая: сам ExoPlayer
+     * делает это лишь ближе к концу песни, и «Дальше» в её начале ждало бы ссылку
+     * с YouTube секунд пять. Ядро хранит ссылку у себя, а если она ещё грузится —
+     * «Дальше» дождётся остатка, а не начнёт заново. Не получилось — не беда:
+     * плеер возьмёт ссылку сам, когда дойдёт до песни.
+     */
+    private inner class NextLink(private val player: ExoPlayer) : Player.Listener {
+        private var asked: String? = null  // для какой песни уже спросили
+
+        override fun onEvents(p: Player, events: Player.Events) {
+            if (!events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                                    Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                                    Player.EVENT_REPEAT_MODE_CHANGED)) return
+            // Только когда текущая уже играет: её запуск важнее, и быстрое пролистывание не копит запросы.
+            if (!player.isPlaying || !player.hasNextMediaItem()) return
+            val next = player.getMediaItemAt(player.nextMediaItemIndex)  // с учётом «вперемешку»
+            if (next.mediaId == asked) return
+            asked = next.mediaId
+            scope.launch {
+                runCatching { Core.resolve(MediaItems.track(next)) }
+                    .onFailure { if (asked == next.mediaId) asked = null }  // спросим при следующем событии
             }
         }
     }
