@@ -19,7 +19,8 @@ android {
         versionName = "0.12.${commitCount()}"
         // Только 64-битный ARM: это все современные телефоны, в том числе S24.
         // Каждая лишняя архитектура — ещё десятки МБ Python в APK.
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // Для проверки в эмуляторе на ПК: -Pmusicplayer.abi=x86_64
+        ndk { abiFilters += providers.gradleProperty("musicplayer.abi").getOrElse("arm64-v8a") }
     }
 
     // Свой ключ подписи — копия ключа, которым приложение подписано с самого
@@ -38,6 +39,9 @@ android {
     }
     buildTypes {
         debug { if (appKey.isFile) signingConfig = signingConfigs.getByName("app") }
+        // Эту сборку и раздаём: тот же ключ (ставится поверх debug без потери данных),
+        // но без отладки — через adb к данным приложения не подобраться.
+        release { if (appKey.isFile) signingConfig = signingConfigs.getByName("app") }
     }
 
     buildFeatures {
@@ -67,6 +71,8 @@ dependencies {
     implementation("androidx.media3:media3-session:1.11.1")
     // Сканер QR от Google: своё окно камеры, разрешение на камеру приложению не нужно
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Сканер тянет старый Fragment, с которым запросы разрешений работают с ошибками.
+    constraints { implementation("androidx.fragment:fragment:1.8.9") }
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
     // Синхронизация плейлистов раз в 3 часа, даже когда приложение закрыто
     implementation("androidx.work:work-runtime-ktx:2.12.0")

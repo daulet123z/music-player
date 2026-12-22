@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,25 +45,18 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Подключения площадок.
- *  - «Войти» — вход на сайте площадки прямо в приложении (WebLogin), ПК не нужен.
- *    У телефона так свой вход: у SoundCloud токен обновления одноразовый,
- *    делить его с ПК нельзя.
- *  - «QR с ПК» — запасной путь: ПК → Подключения → «QR для телефона».
- * После входа плейлисты аккаунта загружаются сразу.
+ * Подключённые аккаунты и действия с ними — общее для «Подключений» и экрана
+ * первого запуска. Работает в LibraryStore.scope: плейлисты догрузятся, даже
+ * если экран уже закрыли.
  */
-@Composable
-fun ConnectionsScreen() {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
-    var message by remember { mutableStateOf("") }
-    var syncing by remember { mutableStateOf(setOf<String>()) }
-    var webLogin by remember { mutableStateOf<LoginSite?>(null) }
-    var confirmLogout by remember { mutableStateOf<Account?>(null) }
-    var choosing by remember { mutableStateOf<Pair<Account, List<AccountChoice>>?>(null) }
-    var switching by remember { mutableStateOf(false) }  // ждём ответ площадки
-    LaunchedEffect(Unit) { accounts = Core.accounts() }
+class AccountsState {
+    private val scope = LibraryStore.scope
+    var accounts by mutableStateOf<List<Account>>(emptyList())
+    var message by mutableStateOf("")
+    var syncing by mutableStateOf(setOf<String>())
+        private set
+
+    suspend fun load() { accounts = Core.accounts() }
 
     fun sync(account: Account) {
         if (account.source in syncing) return
@@ -80,6 +74,7 @@ fun ConnectionsScreen() {
             }
             syncing = syncing - account.source
             accounts = Core.accounts()
+            LibraryStore.changed()
         }
     }
 
@@ -92,41 +87,7 @@ fun ConnectionsScreen() {
         }
     }
 
-    fun loadChoices(account: Account) {
-        if (switching || account.source in syncing) return
-        switching = true
-        message = "Смотрю, какие аккаунты есть в этом входе…"
-        scope.launch {
-            message = try {
-                val choices = Core.accountChoices(account.source)
-                if (choices.size > 1) { choosing = account to choices; "" } else "В этом входе только один аккаунт"
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                "${account.title}: ${err.message}"
-            }
-            switching = false
-        }
-    }
-
-    fun switchTo(account: Account, choice: AccountChoice) {
-        choosing = null
-        if (choice.current || switching) return
-        switching = true
-        scope.launch {
-            try {
-                connected(Core.chooseAccount(account.source, choice.id))
-                LibraryStore.changed()
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                message = "${account.title}: ${err.message}"
-            }
-            switching = false
-        }
-    }
-
-    fun scanQr() {
+    fun scanQr(context: Context) {
         val scanner = GmsBarcodeScanning.getClient(
             context,
             GmsBarcodeScannerOptions.Builder()
@@ -156,11 +117,65 @@ fun ConnectionsScreen() {
                           else "Сканер не запустился: ${err.message}"
             }
     }
+}
+
+/**
+ * Подключения площадок.
+ *  - «Войти» — вход на сайте площадки прямо в приложении (WebLogin), ПК не нужен.
+ *    У телефона так свой вход: у SoundCloud токен обновления одноразовый,
+ *    делить его с ПК нельзя.
+ *  - «QR с ПК» — запасной путь: ПК → Подключения → «QR для телефона».
+ * После входа плейлисты аккаунта загружаются сразу.
+ */
+@Composable
+fun ConnectionsScreen() {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val state = remember { AccountsState() }
+    var webLogin by remember { mutableStateOf<LoginSite?>(null) }
+    var confirmLogout by remember { mutableStateOf<Account?>(null) }
+    var choosing by remember { mutableStateOf<Pair<Account, List<AccountChoice>>?>(null) }
+    var switching by remember { mutableStateOf(false) }  // ждём ответ площадки
+    LaunchedEffect(Unit) { state.load() }
+
+    fun loadChoices(account: Account) {
+        if (switching || account.source in state.syncing) return
+        switching = true
+        state.message = "Смотрю, какие аккаунты есть в этом входе…"
+        scope.launch {
+            state.message = try {
+                val choices = Core.accountChoices(account.source)
+                if (choices.size > 1) { choosing = account to choices; "" } else "В этом входе только один аккаунт"
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                "${account.title}: ${err.message}"
+            }
+            switching = false
+        }
+    }
+
+    fun switchTo(account: Account, choice: AccountChoice) {
+        choosing = null
+        if (choice.current || switching) return
+        switching = true
+        scope.launch {
+            try {
+                state.connected(Core.chooseAccount(account.source, choice.id))
+                LibraryStore.changed()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                state.message = "${account.title}: ${err.message}"
+            }
+            switching = false
+        }
+    }
 
     webLogin?.let { site ->
         WebLogin(
             site,
-            onDone = { webLogin = null; connected(it) },
+            onDone = { webLogin = null; state.connected(it) },
             onCancel = { webLogin = null },
         )
         return
@@ -170,11 +185,11 @@ fun ConnectionsScreen() {
         ScreenTitle("Подключения")
         Text("Подключи аккаунты — их плейлисты появятся в библиотеке сами.",
              color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
-        if (message.isNotEmpty()) {
-            Text(message, color = Palette.Text, fontSize = 14.sp, modifier = Modifier.padding(16.dp, 10.dp, 16.dp, 0.dp))
+        if (state.message.isNotEmpty()) {
+            Text(state.message, color = Palette.Text, fontSize = 14.sp, modifier = Modifier.padding(16.dp, 10.dp, 16.dp, 0.dp))
         }
         Spacer(Modifier.height(8.dp))
-        accounts.forEach { account ->
+        state.accounts.forEach { account ->
             Card {
                 Text(account.title, color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
@@ -189,15 +204,15 @@ fun ConnectionsScreen() {
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (account.connected) {
-                        val busy = account.source in syncing
-                        PillButton(if (busy) "Синхронизирую…" else "Синхронизировать", AppIcons.Playlist) { sync(account) }
+                        val busy = account.source in state.syncing
+                        PillButton(if (busy) "Синхронизирую…" else "Синхронизировать", AppIcons.Playlist) { state.sync(account) }
                         if (account.canSwitch) {
                             PillButton(if (switching) "Подожди…" else "Сменить аккаунт", AppIcons.Edit, primary = false) { loadChoices(account) }
                         }
                         PillButton("Отключить", AppIcons.Clear, primary = false) { confirmLogout = account }
                     } else {
-                        LOGIN_SITES[account.source]?.let { site -> PillButton("Войти", AppIcons.Link) { message = ""; webLogin = site } }
-                        PillButton("QR с ПК", AppIcons.Search, primary = false) { scanQr() }
+                        LOGIN_SITES[account.source]?.let { site -> PillButton("Войти", AppIcons.Link) { state.message = ""; webLogin = site } }
+                        PillButton("QR с ПК", AppIcons.Search, primary = false) { state.scanQr(context) }
                     }
                 }
             }
@@ -233,7 +248,7 @@ fun ConnectionsScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogout = null
-                    scope.launch { accounts = Core.logout(account.source); message = "${account.title}: отключено" }
+                    scope.launch { state.accounts = Core.logout(account.source); state.message = "${account.title}: отключено" }
                 }) { Text("Отключить", color = Palette.Like) }
             },
             dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Отмена", color = Palette.Text) } },
@@ -286,7 +301,7 @@ private fun EngineCard() {
 }
 
 @Composable
-private fun Card(content: @Composable () -> Unit) {
+fun Card(content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(12.dp)).background(Palette.Card)

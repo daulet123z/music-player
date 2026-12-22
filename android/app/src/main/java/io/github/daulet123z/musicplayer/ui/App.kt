@@ -45,6 +45,8 @@ object ArtistLink {
 
 private data class Tab(val title: String, val icon: ImageVector)
 
+const val LIBRARY_TAB = 1
+
 private val TABS = listOf(
     Tab("Поиск", AppIcons.Search),
     Tab("Библиотека", AppIcons.Library),
@@ -54,8 +56,8 @@ private val TABS = listOf(
 
 /** Каркас приложения: экран вкладки, мини-плеер, нижняя навигация; поверх — полноэкранный плеер. */
 @Composable
-fun App() {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+fun App(startTab: Int = 0) {
+    var tab by rememberSaveable { mutableIntStateOf(startTab) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     val search = remember { SearchState() }
     val context = androidx.compose.ui.platform.LocalContext.current

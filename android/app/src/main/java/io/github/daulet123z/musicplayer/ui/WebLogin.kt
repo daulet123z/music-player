@@ -55,6 +55,8 @@ class LoginSite(
     val read: (page: Uri) -> String?,
     /** Свой текст ошибки, если у ядра он про копирование cookie на ПК. */
     val failure: String? = null,
+    /** Сайты, где пользователю делать нечего: страница ещё сама переходит ко входу. */
+    val passing: Set<String> = emptySet(),
 )
 
 val LOGIN_SITES = listOf(
@@ -70,6 +72,7 @@ val LOGIN_SITES = listOf(
         source = "soundcloud", title = "Вход в SoundCloud",
         startUrl = "https://soundcloud.com/signin",
         read = { soundCloudTokens() },
+        passing = setOf("soundcloud.com", "m.soundcloud.com"),  // несколько секунд — почти пустая страница
     ),
 ).associateBy { it.source }
 
@@ -115,7 +118,7 @@ fun WebLogin(site: LoginSite, onDone: (List<Account>) -> Unit, onCancel: () -> U
             Column(Modifier.weight(1f)) {
                 // Адрес виден всегда: перед вводом пароля можно убедиться, чья это страница.
                 Text(if (host.isEmpty()) site.title else "${site.title} · $host", color = Palette.Text, fontSize = 15.sp)
-                Text(status.ifEmpty { "Пароль вводится на сайте — приложение его не видит" },
+                Text(status.ifEmpty { if (host.isEmpty() || host in site.passing) "Открываю страницу, подожди немного…" else "Пароль вводится на сайте — приложение его не видит" },
                      color = if (status.isEmpty()) Palette.Text2 else Palette.Text, fontSize = 12.sp)
             }
             if (busy) CircularProgressIndicator(color = Palette.Text2, strokeWidth = 2.dp, modifier = Modifier.padding(12.dp))
