@@ -158,7 +158,7 @@ fun ReportDialog(onClose: () -> Unit) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     photos.forEach { path -> PhotoThumb(path) { File(path).delete(); photos = ArrayList(photos - path) } }
-                    if (photos.size < ReportPhotos.MAX) PillButton("Фото", AppIcons.Add, primary = false) {
+                    if (photos.size < ReportPhotos.MAX) PillButton("Фото", AppIcons.Add, primary = false, back = Palette.Border) {
                         if (!busy) pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 }

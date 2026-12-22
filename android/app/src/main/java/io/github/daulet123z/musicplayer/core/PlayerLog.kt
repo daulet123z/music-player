@@ -17,6 +17,9 @@ import kotlin.math.max
  */
 object PlayerLog {
     private const val LINES = 200
+    // Ошибки и предупреждения — любые, обычные сообщения — только свои (print из Python):
+    // иначе всё забивает система строками про клавиатуру и окна.
+    private val WHAT = arrayOf("python.stdout:I", "python.stderr:I", "*:W")
 
     // Ключей в журнале быть не должно, но на всякий случай вырезаем всё, что на них похоже,
     // а ещё ссылки (в адресах YouTube бывает IP-адрес человека), почту и сами IP.
@@ -32,7 +35,7 @@ object PlayerLog {
 
     suspend fun read(): String = withContext(Dispatchers.IO) {
         runCatching {
-            val process = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "$LINES").redirectErrorStream(true).start()
+            val process = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "$LINES", *WHAT).redirectErrorStream(true).start()
             redact(process.inputStream.bufferedReader().use { it.readText() }).takeLast(40_000).trim()
         }.getOrDefault("")
     }

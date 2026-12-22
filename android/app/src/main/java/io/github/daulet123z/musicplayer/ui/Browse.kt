@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,8 +88,8 @@ private fun BackRow(onBack: () -> Unit) {
 
 /** Белая «таблетка», как кнопки на ПК: «Слушать», «Радио». */
 @Composable
-fun PillButton(text: String, icon: ImageVector, primary: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.clip(RoundedCornerShape(20.dp)).background(if (primary) Palette.Text else Palette.Surface)
+fun PillButton(text: String, icon: ImageVector, primary: Boolean = true, back: Color = Palette.Surface, onClick: () -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(20.dp)).background(if (primary) Palette.Text else back)
             .clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = if (primary) Palette.Bg else Palette.Text, modifier = Modifier.size(20.dp))
