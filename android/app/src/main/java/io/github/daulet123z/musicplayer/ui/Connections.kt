@@ -194,7 +194,8 @@ fun ConnectionsScreen() {
                 Text(account.title, color = Palette.Text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 if (account.connected) {
-                    Text("Подключено: ${account.account}", color = Palette.Ok, fontSize = 14.sp)
+                    if (account.dead) Text("Нужно войти заново: ${account.account}", color = Palette.Like, fontSize = 14.sp)
+                    else Text("Подключено: ${account.account}", color = Palette.Ok, fontSize = 14.sp)
                     account.lastSync?.let { Text("Обновлено: ${formatDate(it)}", color = Palette.Text2, fontSize = 12.sp) }
                     if (account.warning.isNotEmpty()) Text(account.warning, color = Palette.Like, fontSize = 12.sp)
                 } else {
@@ -205,8 +206,10 @@ fun ConnectionsScreen() {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (account.connected) {
                         val busy = account.source in state.syncing
-                        PillButton(if (busy) "Синхронизирую…" else "Синхронизировать", AppIcons.Playlist) { state.sync(account) }
-                        if (account.canSwitch) {
+                        val site = LOGIN_SITES[account.source]
+                        if (account.dead && site != null) PillButton("Войти заново", AppIcons.Link) { state.message = ""; webLogin = site }
+                        else PillButton(if (busy) "Синхронизирую…" else "Синхронизировать", AppIcons.Playlist) { state.sync(account) }
+                        if (account.canSwitch && !account.dead) {
                             PillButton(if (switching) "Подожди…" else "Сменить аккаунт", AppIcons.Edit, primary = false) { loadChoices(account) }
                         }
                         PillButton("Отключить", AppIcons.Clear, primary = false) { confirmLogout = account }

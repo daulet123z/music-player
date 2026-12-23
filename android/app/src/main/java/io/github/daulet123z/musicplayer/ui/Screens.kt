@@ -64,7 +64,7 @@ class SearchState {
     var pages by mutableStateOf<List<Page>>(emptyList())
 }
 
-private val SOURCES = listOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud")
+val SOURCES = listOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud")
 
 @Composable
 fun SearchScreen(state: SearchState) {

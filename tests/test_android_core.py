@@ -593,3 +593,27 @@ def test_report_news_until_seen(core, support):
     assert json.loads(core.check_reports(True))[0]["news"] == []   # назад — молча
     support.tickets = [{"id": 1, "status": "done", "answers": [{"text": "Смотрю"}, {"text": "Готово"}]}]
     assert json.loads(core.check_reports(True))[0]["news"] == ["✅ Решено. Спасибо, что написал!", "💬 Готово"]
+
+
+def test_home(core):
+    from player.sources import BrowseItem, HomePage, HomeRow
+    source = core._sources["fake"]
+    asked = []
+
+    def get_home(chip=""):
+        asked.append(chip)
+        return HomePage("fake", [HomeRow("Ряд", [BrowseItem("track", "v1", "Май", "MACAN", "", SONG)])],
+                        [("Сон", "p")], bool(source.account))
+    source.get_home = get_home
+    assert core.home_saved("fake") == "null"
+    page = json.loads(core.home("fake"))
+    assert core.track_from_json(page["rows"][0]["items"][0]["track"]) == SONG
+    assert page["chips"] == [["Сон", "p"]] and not page["connected"]
+    core.home("fake", "p")                                    # кнопка настроения общую главную не подменяет
+    saved = json.loads(core.home_saved("fake"))
+    assert saved["fresh"] and saved["rows"] == page["rows"] and asked == ["", "p"]
+    core.login("fake", "секрет")
+    assert core.home_saved("fake") == "null"                  # вошли — прежняя главная забыта
+    assert json.loads(core.home("fake"))["personal"]
+    core.logout("fake")
+    assert core.home_saved("fake") == "null"

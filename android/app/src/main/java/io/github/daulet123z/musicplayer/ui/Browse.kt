@@ -2,6 +2,7 @@ package io.github.daulet123z.musicplayer.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,11 +55,18 @@ sealed interface Page {
 fun pageFor(source: String, item: BrowseItem): Page =
     if (item.kind == "artist") Page.Artist(source, item.id, item.title) else Page.Collection(source, item)
 
-/** Карточка альбома/плейлиста/исполнителя (у исполнителя — круглая обложка). */
+/** Карточка альбома/плейлиста/исполнителя (у исполнителя — круглая обложка) или песни — со значком «играть». */
 @Composable
 fun BrowseCard(item: BrowseItem, onClick: () -> Unit) {
-    Column(Modifier.width(132.dp).clickable(onClick = onClick)) {
-        Cover(item.thumbnail, 132.dp, corner = if (item.kind == "artist") 66.dp else 6.dp)
+    // Долгое нажатие на песню — её меню, как в списках.
+    Column(Modifier.width(132.dp).combinedClickable(onLongClick = item.track?.let { { TrackMenu.open(it) } }, onClick = onClick)) {
+        Box {
+            Cover(item.thumbnail, 132.dp, corner = if (item.kind == "artist") 66.dp else 6.dp)
+            if (item.track != null) Box(
+                Modifier.align(Alignment.BottomEnd).padding(6.dp).size(28.dp).clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.65f)), contentAlignment = Alignment.Center,
+            ) { Icon(AppIcons.Play, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
+        }
         Spacer(Modifier.height(6.dp))
         Text(item.title, color = Palette.Text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(item.subtitle.ifEmpty { KIND_TITLES[item.kind] ?: "" }, color = Palette.Text2, fontSize = 12.sp,
@@ -72,7 +79,8 @@ private val KIND_TITLES = mapOf("artist" to "Исполнитель", "album" to
 @Composable
 fun CardRow(items: List<BrowseItem>, onOpen: (BrowseItem) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(items, key = { it.kind + it.id }) { BrowseCard(it) { onOpen(it) } }
+        // Номер в ключе: одна и та же карточка бывает в ряду дважды, а одинаковые ключи роняют список.
+        itemsIndexed(items, key = { i, it -> "$i:${it.kind}${it.id}" }) { _, it -> BrowseCard(it) { onOpen(it) } }
     }
 }
 

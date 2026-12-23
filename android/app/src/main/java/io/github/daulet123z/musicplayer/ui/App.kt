@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.sp
 import io.github.daulet123z.musicplayer.core.Core
 
 /** Текст, которым поделились с приложением (MainActivity кладёт, App открывает). */
@@ -45,9 +46,14 @@ object ArtistLink {
 
 private data class Tab(val title: String, val icon: ImageVector)
 
-const val LIBRARY_TAB = 1
+private const val HOME_TAB = 0
+private const val SEARCH_TAB = 1
+const val LIBRARY_TAB = 2
+private const val DOWNLOADS_TAB = 3
+private const val CONNECTIONS_TAB = 4
 
 private val TABS = listOf(
+    Tab("Главная", AppIcons.Home),
     Tab("Поиск", AppIcons.Search),
     Tab("Библиотека", AppIcons.Library),
     Tab("Скачанное", AppIcons.Download),
@@ -56,10 +62,11 @@ private val TABS = listOf(
 
 /** Каркас приложения: экран вкладки, мини-плеер, нижняя навигация; поверх — полноэкранный плеер. */
 @Composable
-fun App(startTab: Int = 0) {
+fun App(startTab: Int = HOME_TAB) {
     var tab by rememberSaveable { mutableIntStateOf(startTab) }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     val search = remember { SearchState() }
+    val home = remember { HomeState() }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
         NowPlaying.loadSettings()
@@ -84,9 +91,9 @@ fun App(startTab: Int = 0) {
             val link = Core.openLink(text)
             when (link.kind) {
                 "track" -> { NowPlaying.play(listOfNotNull(link.track), 0); fullPlayer = true }
-                "artist" -> { tab = 0; fullPlayer = false; search.pages = search.pages + Page.Artist(link.source, link.id, link.title) }
+                "artist" -> { tab = SEARCH_TAB; fullPlayer = false; search.pages = search.pages + Page.Artist(link.source, link.id, link.title) }
                 else -> {
-                    tab = 0
+                    tab = SEARCH_TAB
                     fullPlayer = false
                     val item = io.github.daulet123z.musicplayer.core.BrowseItem("playlist", link.id, link.title, "", "")
                     search.pages = search.pages + Page.Collection(link.source, item)
@@ -101,7 +108,7 @@ fun App(startTab: Int = 0) {
     }
     LaunchedEffect(ArtistLink.page) {
         val page = ArtistLink.page ?: return@LaunchedEffect
-        tab = 0
+        tab = SEARCH_TAB
         fullPlayer = false
         if (search.pages.lastOrNull() != page) search.pages = search.pages + page
         ArtistLink.done()
@@ -118,9 +125,10 @@ fun App(startTab: Int = 0) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).windowInsetsPadding(WindowInsets.statusBars)) {
                 when (tab) {
-                    0 -> SearchScreen(search)
-                    1 -> LibraryScreen()
-                    2 -> DownloadsScreen()
+                    HOME_TAB -> HomeScreen(home, onLogin = { tab = CONNECTIONS_TAB })
+                    SEARCH_TAB -> SearchScreen(search)
+                    LIBRARY_TAB -> LibraryScreen()
+                    DOWNLOADS_TAB -> DownloadsScreen()
                     else -> ConnectionsScreen()
                 }
             }
@@ -132,7 +140,7 @@ fun App(startTab: Int = 0) {
                         selected = tab == i,
                         onClick = { tab = i },
                         icon = { Icon(t.icon, null) },
-                        label = { Text(t.title, maxLines = 1) },
+                        label = { Text(t.title, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Palette.Text, selectedTextColor = Palette.Text,
                             unselectedIconColor = Palette.Text2, unselectedTextColor = Palette.Text2,

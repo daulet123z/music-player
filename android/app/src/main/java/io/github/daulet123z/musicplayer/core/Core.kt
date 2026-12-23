@@ -44,6 +44,15 @@ object Core {
     suspend fun searchCollections(source: String, query: String): List<BrowseItem> =
         call { JSONArray(py.callAttr("search_collections", source, query).toString()).objects { BrowseItem.from(it as JSONObject) } }
 
+    /** Прошлая главная — сразу, без сети; null — ещё не загружали. */
+    suspend fun homeSaved(source: String): HomePage? = call {
+        py.callAttr("home_saved", source).toString().takeIf { it != "null" }?.let { HomePage.from(JSONObject(it)) }
+    }
+
+    /** Главная из сети. chip — параметр кнопки настроения. */
+    suspend fun home(source: String, chip: String = ""): HomePage =
+        call { HomePage.from(JSONObject(py.callAttr("home", source, chip).toString())) }
+
     suspend fun playlist(source: String, ref: String): RemotePlaylist = call {
         val o = JSONObject(py.callAttr("get_playlist", source, ref).toString())
         RemotePlaylist(o.getString("source"), o.getString("id"), o.getString("title"),
@@ -289,7 +298,7 @@ object Core {
         a as JSONObject
         Account(a.getString("source"), a.getString("title"), a.getString("account"), a.optString("warning"),
                 a.optBoolean("syncing"), if (a.isNull("last_sync")) null else a.getDouble("last_sync"),
-                a.optBoolean("can_switch"))
+                a.optBoolean("can_switch"), a.optBoolean("dead"))
     }
 
     private suspend fun <T> call(block: () -> T): T = withContext(Dispatchers.IO) {

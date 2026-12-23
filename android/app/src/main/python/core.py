@@ -24,15 +24,17 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
+from player.home import FRESH, HomeCache, page_dict
 from player.library import Library
 from player.lyrics import find_lyrics
 from player.sources import ArtistPage, BrowseItem, RemotePlaylist, Source, Track
-from player.support import Support
+from player.support import JsonStore, Support
 from player.vault import Cipher, Vault
 
 _sources: dict[str, Source] = {}
 _vault: Vault | None = None
 _library: Library | None = None
+_home: HomeCache | None = None      # прошлая «Главная» каждой площадки, см. player/home.py
 _downloads_dir: Path | None = None  # скачанное — во внутренней папке приложения
 _engine_dir: Path | None = None     # свежий yt-dlp, скачанный кнопкой «Обновить движок»
 # SQLite в Python работает только из потока, где база открыта, а Kotlin зовёт
@@ -52,7 +54,7 @@ def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = Non
     sources — только для тестов (подменные площадки); в приложении None.
     Повторный вызов (Activity пересоздали) ничего не делает.
     """
-    global _vault, _library, _downloads_dir, _engine_dir
+    global _vault, _library, _home, _downloads_dir, _engine_dir
     if _library is not None:
         return _accounts_json()
     data = Path(data_dir)
@@ -63,6 +65,8 @@ def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = Non
     os.environ.setdefault("HOME", str(data))
     os.environ.setdefault("XDG_CACHE_HOME", str(data / "cache"))
 
+    home_store = JsonStore(data / "home.json")
+    _home = HomeCache(home_store.get, home_store.set)
     _library = _db(lambda: Library(data / "library.db"))
     _vault = Vault(data / "accounts", cipher)
     if sources is None:
@@ -131,6 +135,25 @@ def search(source: str, query: str) -> str:
 
 def search_collections(source: str, query: str) -> str:
     return _dumps([_item_dict(i) for i in _source(source).search_collections(query)])
+
+
+def _home_dict(page, fresh: bool) -> dict:
+    return {**page_dict(page), "connected": bool(_source(page.source).account), "fresh": fresh}
+
+
+def home_saved(source: str) -> str:
+    """Главная, загруженная в прошлый раз (сеть не нужна), или null."""
+    saved = _home.load(source)
+    return _dumps(_home_dict(saved[0], saved[1] < FRESH) if saved else None)
+
+
+def home(source: str, chip: str = "") -> str:
+    """Главная площадки из сети; chip — параметр кнопки настроения из её же ответа."""
+    login_no = _login_changes.get(source, 0)
+    page = _source(source).get_home(chip)
+    if not chip and login_no == _login_changes.get(source, 0):  # вход не сменили, пока грузилась
+        _home.save(page)
+    return _dumps(_home_dict(page, True))
 
 
 def get_playlist(source: str, ref: str) -> str:
@@ -597,6 +620,7 @@ def _accounts_json() -> str:
         "warning": s.account_warning() if s.account else "",
         "syncing": name in _syncing, "last_sync": last_sync(name),
         "can_switch": bool(s.account) and s.supports_account_choice,
+        "dead": s.login_dead,
     } for name, s in _sources.items()])
 
 
@@ -634,6 +658,7 @@ def choose_account(source: str, choice_id: str) -> str:
         _syncing.add(source)
     try:
         _vault.save(source, src.choose_account(choice_id))
+        _login_changed(source)
         _db(lambda: (_library.remove_synced_playlists(source),
                      _library.set_setting(f"last_sync_{source}", None)))
     finally:
@@ -643,6 +668,7 @@ def choose_account(source: str, choice_id: str) -> str:
 
 def _login_changed(source: str) -> None:
     _login_changes[source] = _login_changes.get(source, 0) + 1
+    _home.drop(source)  # главная была для прежнего входа
 
 
 def logout(source: str) -> str:

@@ -59,10 +59,36 @@ data class Track(
 data class Stream(val uri: String, val headers: Map<String, String>, val offline: Boolean)
 
 /** Карточка: альбом, плейлист или исполнитель. */
-data class BrowseItem(val kind: String, val id: String, val title: String, val subtitle: String, val thumbnail: String) {
+data class BrowseItem(val kind: String, val id: String, val title: String, val subtitle: String, val thumbnail: String,
+                      /** Только у kind == "track" (на главной): сама песня. */
+                      val track: Track? = null) {
     companion object {
         fun from(o: JSONObject) = BrowseItem(o.getString("kind"), o.getString("id"), o.getString("title"),
-                                             o.optString("subtitle"), o.optString("thumbnail"))
+                                             o.optString("subtitle"), o.optString("thumbnail"),
+                                             o.optJSONObject("track")?.let { Track.from(it) })
+    }
+}
+
+/** Ряд главной страницы: «Послушать ещё раз» и карточки. */
+data class HomeRow(val title: String, val items: List<BrowseItem>)
+
+/**
+ * Главная площадки. chips — кнопки настроений: (название, параметр для загрузки).
+ * personal — для вошедшего; connected — вход сохранён (не personal — значит, больше не действует).
+ * fresh — сохранённая, но ещё свежая: перезагружать рано.
+ */
+data class HomePage(val source: String, val rows: List<HomeRow>, val chips: List<Pair<String, String>>,
+                    val personal: Boolean, val connected: Boolean, val fresh: Boolean) {
+    companion object {
+        fun from(o: JSONObject) = HomePage(
+            o.getString("source"),
+            o.getJSONArray("rows").objects { r ->
+                r as JSONObject
+                HomeRow(r.getString("title"), r.getJSONArray("items").objects { BrowseItem.from(it as JSONObject) })
+            },
+            o.optJSONArray("chips").objects { c -> (c as JSONArray).let { it.getString(0) to it.getString(1) } },
+            o.optBoolean("personal"), o.optBoolean("connected"), o.optBoolean("fresh"),
+        )
     }
 }
 
@@ -108,6 +134,8 @@ data class Account(
     val warning: String, val syncing: Boolean, val lastSync: Double?,
     /** С этим входом может быть доступно несколько аккаунтов. */
     val canSwitch: Boolean = false,
+    /** Вход сохранён, но площадка его больше не принимает. */
+    val dead: Boolean = false,
 ) {
     val connected get() = account.isNotEmpty()
 }
