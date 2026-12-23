@@ -1,0 +1,234 @@
+"""Вход на сайте площадки в отдельном окне браузера (ПК).
+
+Открываем установленный Chrome или Edge с пустым временным профилем, в режиме
+инкогнито, на странице входа площадки. Человек входит сам — пароль плеер не
+видит. Когда вход выполнен, забираем из этого окна cookie (то же, что иначе
+копируют руками из DevTools), закрываем окно и стираем профиль. Обычный браузер
+с его закладками и аккаунтами не трогаем: у окна свой, пустой профиль.
+
+С окном говорим по DevTools Protocol: порт слушает только этот компьютер и
+живёт, пока окно открыто. На страницах ничего не нажимаем и не запускаем —
+только спрашиваем адрес открытой страницы и cookie своей площадки.
+
+Почему не браузер внутри плеера: Google такие окна ко входу не пускает, а ещё
+это +150 МБ к программе.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+from urllib.parse import quote, urlparse
+
+import requests
+
+PROFILE_PREFIX = "musicplayer-login-"
+
+
+class BrowserLoginError(Exception):
+    """Текст — для человека."""
+
+
+class Cancelled(BrowserLoginError):
+    """Окно закрыли или нажали «Отмена»: это не ошибка."""
+
+
+@dataclass(frozen=True)
+class LoginSite:
+    start_url: str
+    hosts: tuple[str, ...]            # на страницах каких сайтов вход уже может быть готов
+    cookie_urls: tuple[str, ...]      # чьи cookie смотреть
+    read: Callable[[dict[str, str]], str | None]  # cookie -> текст для Source.login; None — ещё не вошли
+
+
+def _youtube(cookies: dict[str, str]) -> str | None:
+    if cookies.get("__Secure-3PAPISID") and cookies.get("__Secure-3PSID"):
+        return "; ".join(f"{name}={value}" for name, value in cookies.items())
+    return None
+
+
+def _soundcloud(cookies: dict[str, str]) -> str | None:
+    access, refresh = cookies.get("oauth_token"), cookies.get("oauth_refresh_token")
+    return f"oauth_token={access}; oauth_refresh_token={refresh}" if access and refresh else None
+
+
+SITES = {
+    # Тот же адрес, что у кнопки «Войти» на music.youtube.com: Google → YouTube → YouTube Music.
+    "ytmusic": LoginSite(
+        "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&continue=" + quote(
+            "https://www.youtube.com/signin?action_handle_signin=true&next="
+            + quote("https://music.youtube.com/", safe=""), safe=""),
+        ("music.youtube.com",), ("https://music.youtube.com",), _youtube),
+    "soundcloud": LoginSite(
+        "https://soundcloud.com/signin", ("soundcloud.com", "m.soundcloud.com"),
+        ("https://soundcloud.com", "https://secure.soundcloud.com", "https://api-auth.soundcloud.com"), _soundcloud),
+}
+
+
+# --- Какой браузер открыть ---------------------------------------------------------
+
+def _installed(exe: str) -> str | None:
+    import winreg
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            path = winreg.QueryValue(root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}").strip('"')
+        except OSError:
+            continue
+        if path and Path(path).is_file():
+            return path
+    return None
+
+
+def _default_is_edge() -> bool:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations"
+                                                      r"\UrlAssociations\https\UserChoice") as key:
+            return winreg.QueryValueEx(key, "ProgId")[0].startswith("MSEdge")
+    except OSError:
+        return False
+
+
+def find_browser() -> str | None:
+    """Путь к Chrome или Edge (первым — тот, что выбран основным). Firefox этот протокол не поддерживает."""
+    if os.name != "nt":
+        return None
+    order = ["chrome.exe", "msedge.exe"]
+    if _default_is_edge():
+        order.reverse()
+    return next((path for exe in order if (path := _installed(exe))), None)
+
+
+# --- Окно --------------------------------------------------------------------------
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class BrowserLogin:
+    """Одно окно входа. run() ждёт человека, поэтому — только из фона; cancel() — из любого потока."""
+
+    def __init__(self, site: LoginSite, browser: str, poll: float = 1.0) -> None:
+        self._site, self._browser, self._poll = site, browser, poll
+        self._cancel = threading.Event()
+        self._http = requests.Session()
+        self._http.trust_env = False   # к своему же компьютеру — мимо системного прокси
+        self._base = ""
+        self._process: subprocess.Popen | None = None
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self, status: Callable[[str], None] = lambda text: None) -> str:
+        """Открыть окно и дождаться входа. Ответ — текст для Source.login; окно к этому времени закрыто."""
+        _remove_old_profiles()
+        profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX)
+        try:
+            self._open(profile)
+            return self._wait(status)
+        finally:
+            self._close()
+            _remove(profile)
+
+    def _open(self, profile: str) -> None:
+        # Порт — настоящий номер, а не 0: с нулём Chrome помечает окно «управляется программой».
+        port = _free_port()
+        self._base = f"http://127.0.0.1:{port}"
+        private = "--inprivate" if "msedge" in Path(self._browser).name.lower() else "--incognito"
+        try:
+            self._process = subprocess.Popen([
+                self._browser, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+                "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check",
+                private, "--new-window", "--window-size=1000,800", self._site.start_url])
+        except OSError as err:
+            raise BrowserLoginError("Не получилось открыть браузер") from err
+
+    def _wait(self, status: Callable[[str], None]) -> str:
+        opened, silent, said = False, time.monotonic(), ""
+        while not self._cancel.wait(self._poll):
+            pages = self._pages()
+            if not pages:
+                # Окна нет: ещё открывается, или его уже закрыли.
+                if opened and (self._process.poll() is not None or time.monotonic() - silent > 3):
+                    raise Cancelled("Окно входа закрыто")
+                if not opened and time.monotonic() - silent > 40:
+                    raise BrowserLoginError("Браузер не открылся. Попробуй ещё раз или вставь данные вручную")
+                continue
+            opened, silent = True, time.monotonic()
+            text = "Войди в аккаунт в открывшемся окне — оно закроется само"
+            for page in pages:
+                url = urlparse(page.get("url") or "")
+                if url.hostname == "accounts.google.com" and "/rejected" in url.path:
+                    text = "Google не разрешил вход в этом окне. Нажми «Отмена» и вставь данные вручную"
+                if url.scheme == "https" and url.hostname in self._site.hosts:
+                    login = self._site.read(self._cookies(page))
+                    if login:
+                        return login
+            if text != said:
+                said = text
+                status(text)
+        raise Cancelled("Вход отменён")
+
+    def _pages(self) -> list[dict]:
+        try:
+            targets = self._http.get(self._base + "/json/list", timeout=3).json()
+        except (requests.RequestException, ValueError):
+            return []
+        return [t for t in targets if t.get("type") == "page"]
+
+    def _cookies(self, page: dict) -> dict[str, str]:
+        """Cookie площадки. Спрашиваем у самой страницы: у инкогнито они свои."""
+        try:
+            answer = _command(page["webSocketDebuggerUrl"], "Network.getCookies", {"urls": list(self._site.cookie_urls)})
+        except Exception as err:  # страница как раз перезагружается — спросим через секунду
+            print(f"Вход через браузер: cookie пока не прочитать ({type(err).__name__})")
+            return {}
+        return {c["name"]: c["value"] for c in answer.get("cookies") or []}
+
+    def _close(self) -> None:
+        process = self._process
+        if process is None:
+            return
+        try:
+            info = self._http.get(self._base + "/json/version", timeout=2).json()
+            _command(info["webSocketDebuggerUrl"], "Browser.close", {})
+        except Exception:  # уже закрыт или закрылся, не успев ответить
+            pass
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            process.terminate()  # это наш процесс с временным профилем, не браузер пользователя
+
+
+def _command(url: str, method: str, params: dict) -> dict:
+    from websockets.sync.client import connect
+    with connect(url, proxy=None, open_timeout=5, close_timeout=1, max_size=None) as ws:
+        ws.send(json.dumps({"id": 1, "method": method, "params": params}))
+        while True:
+            answer = json.loads(ws.recv(timeout=5))
+            if answer.get("id") == 1:
+                return answer.get("result") or {}
+
+
+def _remove(profile: str | Path) -> None:
+    for _ in range(20):  # закрываясь, браузер ещё пару секунд держит файлы
+        shutil.rmtree(profile, ignore_errors=True)
+        if not Path(profile).exists():
+            return
+        time.sleep(0.25)
+
+
+def _remove_old_profiles() -> None:
+    """Профили, оставшиеся, если плеер закрылся посреди входа (открытое окно свои файлы удалить не даст)."""
+    for old in Path(tempfile.gettempdir()).glob(PROFILE_PREFIX + "*"):
+        shutil.rmtree(old, ignore_errors=True)

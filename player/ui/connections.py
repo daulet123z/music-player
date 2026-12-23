@@ -1,11 +1,9 @@
 """Страница «Подключения»: какие площадки подключены, вход и выход.
 
-Вход — данными из браузера, а не логином/паролем в окне плеера:
-- Google не пускает вход через встроенные в программы браузеры («небезопасный
-  браузер»), а свой OAuth-клиент для YouTube Music требует регистрации
-  приложения в Google Cloud — для личного плеера это перебор;
-- пароль плеер вообще не видит: в браузере ты уже вошёл, мы берём оттуда
-  только cookie (как это делают ytmusicapi и yt-dlp).
+Вход — на сайте площадки, в отдельном окне браузера (player/browser_login.py),
+а не логином и паролем в окне плеера: пароль плеер вообще не видит, он берёт
+оттуда только cookie (как это делают ytmusicapi и yt-dlp). Запасной путь, если
+нет Chrome и Edge или площадка не пустила, — скопировать их руками из DevTools.
 """
 from __future__ import annotations
 
@@ -13,11 +11,11 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
                                QScrollArea, QVBoxLayout, QWidget)
 
+from ..browser_login import SITES, BrowserLogin, find_browser
 from ..login_transfer import make_payload
-
 from ..sources import Source
 from ..sources.soundcloud import LoginError, parse_credentials
 from .tasks import run_in_background
@@ -192,45 +190,134 @@ LOGIN_HELP = {
 
 
 class LoginDialog(QDialog):
-    """Вставить заголовки запроса из браузера и проверить вход.
+    """Вход на площадку: в окне браузера или — запасной путь — данными, вставленными вручную.
     После accept() в .secret — то, что надо сохранить в хранилище."""
+    _window_status = Signal(str)   # из потока, который ждёт окно браузера
 
     def __init__(self, source: Source, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.source = source
         self.secret: dict | None = None
-        self._busy = False
+        self._busy = False                         # идёт проверка входа
+        self._window: BrowserLogin | None = None   # открыто окно браузера
+        self._site = SITES.get(source.name)
+        self._browser = find_browser() if self._site else None
         self.setWindowTitle(f"Вход в {source.title}")
-        self.resize(620, 560)
 
+        # Вход в окне браузера.
+        self.easy = QWidget()
+        about = QLabel(f"Откроется окно браузера со страницей входа в {source.title}. Войди в аккаунт как обычно — "
+                       "окно закроется само, а плейлисты загрузятся.")
+        note = QLabel("Пароль вводится на сайте, плеер его не видит. Данные входа шифруются и хранятся только на этом "
+                      "компьютере.", objectName="ConnectionAbout")
+        self.browser_btn = QPushButton("Войти через браузер", objectName="PrimaryButton")
+        self.browser_btn.clicked.connect(self._open_browser)
+        self.status = QLabel(wordWrap=True)
+        self.status.hide()
+        self._window_status.connect(self._show_status)
+        easy = QVBoxLayout(self.easy)
+        easy.setContentsMargins(0, 0, 0, 0)
+        easy.setSpacing(12)
+        for label in (about, note):
+            label.setWordWrap(True)
+            easy.addWidget(label)
+        easy.addWidget(self.browser_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        easy.addWidget(self.status)
+
+        # Вручную: из DevTools любого браузера.
+        self.manual = QWidget()
         help_html, placeholder = LOGIN_HELP.get(source.name, ("", ""))
         steps = QLabel(help_html + PRIVACY_NOTE)
         steps.setWordWrap(True)
         steps.setTextFormat(Qt.TextFormat.RichText)
         self.edit = QPlainTextEdit()
         self.edit.setPlaceholderText(placeholder)
+        manual = QVBoxLayout(self.manual)
+        manual.setContentsMargins(0, 0, 0, 0)
+        manual.addWidget(steps)
+        manual.addWidget(self.edit, stretch=1)
+
         self.error = QLabel(objectName="ErrorText")
         self.error.setWordWrap(True)
         self.error.hide()
-
+        self.manual_btn = QPushButton("Вставить данные вручную", objectName="PillButton")
+        self.manual_btn.clicked.connect(self._show_manual)
         self.login_btn = QPushButton("Войти", objectName="PrimaryButton")
-        self.login_btn.setDefault(True)
-        self.login_btn.clicked.connect(self._login)
+        self.login_btn.clicked.connect(lambda: self._login(self.edit.toPlainText()))
         self.cancel_btn = QPushButton("Отмена", objectName="PillButton")
         self.cancel_btn.clicked.connect(self.reject)
         buttons = QHBoxLayout()
+        buttons.addWidget(self.manual_btn)
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.login_btn)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(steps)
-        layout.addWidget(self.edit, stretch=1)
+        layout.addWidget(self.easy)
+        layout.addWidget(self.manual, stretch=1)
         layout.addWidget(self.error)
+        layout.addStretch(0)
         layout.addLayout(buttons)
+        if self._browser:
+            self.manual.hide()
+            self.login_btn.hide()
+            self.browser_btn.setDefault(True)
+            self.resize(520, 250)
+        else:
+            self._show_manual()
+        # Плеер закрывают посреди входа — окно браузера закрыть, иначе он будет его ждать.
+        QApplication.instance().aboutToQuit.connect(self._close_window)
 
-    def _login(self) -> None:
-        text = self.edit.toPlainText()
+    def _show_manual(self) -> None:
+        self._close_window()
+        self.easy.hide()
+        self.manual_btn.hide()
+        self.manual.show()
+        self.login_btn.show()
+        self.login_btn.setDefault(True)
+        self.resize(620, 560)
+
+    # --- Окно браузера ---
+
+    def _open_browser(self) -> None:
+        self.error.hide()
+        self._window = window = BrowserLogin(self._site, self._browser)
+        self.browser_btn.setEnabled(False)
+        self._show_status("Открываю браузер…")
+
+        def done(text: str) -> None:
+            if window is self._window:
+                self._window = None
+                self._show_status("Вход выполнен, проверяю…")
+                self.raise_()
+                self.activateWindow()
+                self._login(text)
+
+        def failed(error: str) -> None:
+            if window is self._window:
+                self._window = None
+                self.browser_btn.setEnabled(True)
+                self.status.hide()
+                self._show_error("Окно входа закрыто — вход не выполнен." if error.startswith("Cancelled")
+                                 else error.split(": ", 1)[-1])
+        run_in_background(lambda: window.run(self._window_status.emit), done, failed)
+
+    def _close_window(self) -> None:
+        window, self._window = self._window, None  # его ответ больше не ждём
+        if window is not None:
+            window.cancel()
+
+    def _show_status(self, text: str) -> None:
+        self.status.setText(text)
+        self.status.show()
+
+    def _show_error(self, text: str) -> None:
+        self.error.setText(text)
+        self.error.show()
+
+    # --- Проверка ---
+
+    def _login(self, text: str) -> None:
         self._set_busy(True)
         self.error.hide()
         run_in_background(lambda: self.source.login(text), self._on_ok, self._on_failed)
@@ -242,14 +329,19 @@ class LoginDialog(QDialog):
 
     def _on_failed(self, error: str) -> None:
         self._set_busy(False)
+        if self.manual.isHidden():
+            # Текст ошибки у площадки — про то, что скопировано вручную; здесь не копировали.
+            print(f"Вход через браузер, {self.source.name}: {error}")
+            self.status.hide()
+            self._show_error(f"{self.source.title} не подтвердил вход. Проверь интернет и войди ещё раз.")
+            return
         # run_in_background присылает «ИмяОшибки: текст» — имя людям ни к чему.
-        self.error.setText(error.split(": ", 1)[-1] if error.startswith(("LoginError", "Exception")) else error)
-        self.error.show()
+        self._show_error(error.split(": ", 1)[-1] if error.startswith(("LoginError", "Exception")) else error)
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.login_btn.setEnabled(not busy)
-        self.cancel_btn.setEnabled(not busy)
+        for btn in (self.login_btn, self.cancel_btn, self.manual_btn, self.browser_btn):
+            btn.setEnabled(not busy)
         self.edit.setReadOnly(busy)
         self.login_btn.setText("Проверяю…" if busy else "Войти")
 
@@ -257,6 +349,7 @@ class LoginDialog(QDialog):
         # Пока идёт проверка, не закрываемся: иначе вход завершится «в пустоту» —
         # источник войдёт, а данные не сохранятся.
         if not self._busy:
+            self._close_window()
             super().reject()
 
 
