@@ -43,12 +43,29 @@ class Track:
 
 @dataclass(frozen=True)
 class BrowseItem:
-    """Карточка на странице исполнителя: альбом, плейлист или другой исполнитель."""
-    kind: str        # "album", "playlist" или "artist"
+    """Карточка: альбом, плейлист, исполнитель, а на главной — ещё и песня."""
+    kind: str        # "album", "playlist", "artist" или "track" (тогда сама песня — в поле track)
     id: str          # для album/playlist — то, что понимает Source.get_playlist; для artist — Source.get_artist
     title: str
     subtitle: str = ""
     thumbnail: str = ""
+    track: Track | None = None
+
+
+@dataclass(frozen=True)
+class HomeRow:
+    """Ряд главной страницы: «Послушать ещё раз» и карточки."""
+    title: str
+    items: list[BrowseItem] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class HomePage:
+    """Главная страница площадки — та же, что на её сайте."""
+    source: str
+    rows: list[HomeRow] = field(default_factory=list)
+    chips: list[tuple[str, str]] = field(default_factory=list)  # («Тренировка», параметр для get_home)
+    personal: bool = False   # для вошедшего аккаунта; False — общая, как у гостя
 
 
 @dataclass(frozen=True)
@@ -196,6 +213,12 @@ class Source(ABC):
         Может ходить в сеть — только из фона."""
         return None
 
+    # --- Главная ---------------------------------------------------------------------
+
+    def get_home(self, chip: str = "") -> HomePage:
+        """Главная площадки. chip — параметр одной из кнопок HomePage.chips. Сеть — только из фона."""
+        raise NotImplementedError(f"У источника {self.name} нет главной страницы")
+
     # --- Исполнители ---------------------------------------------------------------
 
     supports_artists = False
@@ -238,6 +261,12 @@ class Source(ABC):
     def account_warning(self) -> str:
         """Что-то не так со входом (скоро истечёт, устарел) — строка для карточки."""
         return ""
+
+    @property
+    def login_dead(self) -> bool:
+        """Вход сохранён, но площадка его больше не принимает — надо войти заново.
+        Узнаём по ответам на запросы: сразу после запуска ещё неизвестно (False)."""
+        return False
 
     def logout(self) -> None:
         """Забыть вход (сам secret удаляет окно)."""

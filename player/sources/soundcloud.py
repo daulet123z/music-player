@@ -20,13 +20,14 @@ import json
 import re
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from .base import ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track
+from .base import ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track
 
 API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -127,6 +128,39 @@ def followers(n: int | None) -> str:
     else:
         short = str(n)
     return short.replace(".0", "").replace(".", ",") + " подписчиков"
+
+
+# Ряды главной SoundCloud приходят по-английски. Незнакомый оставляем как есть.
+HOME_TITLES = {
+    "More of what you like": "Ещё в твоём вкусе", "Recently Played": "Недавно играло",
+    "Albums for you": "Альбомы для тебя", "Made for you": "Собрано для тебя",
+    "Discover with Stations": "Новое по станциям", "Curated by SoundCloud": "Подборки SoundCloud",
+    "Play it back": "Послушать ещё раз", "Trending by genre": "В тренде по жанрам",
+    "Artists to watch out for": "На кого обратить внимание",
+}
+SYSTEM_PLAYLIST = "soundcloud:system-playlists:"  # подборки, собранные самим SoundCloud: своё место в API
+
+
+def home_title(title: str) -> str:
+    if title.startswith("Mixed for "):
+        return "Миксы для " + title.removeprefix("Mixed for ")
+    return HOME_TITLES.get(title, title)
+
+
+def home_item(data: dict) -> BrowseItem | None:
+    kind = data.get("kind")
+    if kind == "user" and data.get("id"):
+        return BrowseItem("artist", str(data["id"]), data.get("username") or "?",
+                          followers(data.get("followers_count")) or "Автор", artwork(data.get("avatar_url") or ""))
+    if kind == "system-playlist" and str(data.get("urn") or "").startswith(SYSTEM_PLAYLIST):
+        return BrowseItem("playlist", data["urn"], data.get("short_title") or data.get("title") or "?",
+                          data.get("short_description") or data.get("description") or "",
+                          artwork(data.get("artwork_url") or data.get("calculated_artwork_url") or ""))
+    if kind == "playlist":
+        item = to_item(data)
+        owner = (data.get("user") or {}).get("username") or ""
+        return replace(item, subtitle=owner or item.subtitle) if item else None
+    return None
 
 
 def to_item(data: dict) -> BrowseItem | None:
@@ -267,6 +301,11 @@ class SoundCloudSource(Source):
         """ref — ссылка soundcloud.com/... (плейлист, альбом) или id плейлиста."""
         if ref == LIKES_ID:
             return self._likes()
+        if ref.startswith(SYSTEM_PLAYLIST):
+            data = self.api.get(f"/system-playlists/{ref}")
+            tracks, skipped = self._full_tracks(data.get("tracks") or [])
+            return RemotePlaylist(self.name, ref, data.get("short_title") or data.get("title") or "Плейлист",
+                                  tracks, skipped, editable=False)
         if ref.isdigit():
             data = self.api.get(f"/playlists/{ref}", representation="full")
         else:
@@ -330,6 +369,15 @@ class SoundCloudSource(Source):
                           about=followers(user.get("followers_count")),
                           kind="Исполнитель" if user.get("verified") else "Автор",
                           sections=sections)
+
+    def get_home(self, chip: str = "") -> HomePage:
+        personal = bool(self._account and self._access_token())
+        rows = []
+        for row in self.api.get("/mixed-selections", limit=20).get("collection") or []:
+            items = [i for i in map(home_item, (row.get("items") or {}).get("collection") or []) if i]
+            if items:
+                rows.append(HomeRow(home_title(row.get("title") or ""), items))
+        return HomePage(self.name, rows, personal=personal)
 
     def search_collections(self, query: str) -> list[BrowseItem]:
         """Авторы (до 4) и альбомы (до 8)."""
@@ -431,7 +479,7 @@ class SoundCloudSource(Source):
 
     def account_warning(self) -> str:
         if self._session_dead:
-            return "Вход устарел — нажми «Отключить» и подключись заново"
+            return "Вход устарел — войди заново"
         if self._account and not self._refresh:
             exp = token_claims(self._access).get("exp")
             if exp:
@@ -481,6 +529,12 @@ class SoundCloudSource(Source):
         with self._lock:
             self._account = secret.get("account") or "аккаунт"
             self._user_id = int(secret.get("user_id") or 0)  # нет — узнаем при первом запросе
+
+    @property
+    def login_dead(self) -> bool:
+        # Обновить токен уже нельзя, но пока старый не истёк — всё ещё работает.
+        return bool(self._account) and self._session_dead and \
+            token_claims(self._access).get("exp", 0) <= time.time()
 
     def logout(self) -> None:
         with self._auth_lock:

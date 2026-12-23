@@ -23,7 +23,8 @@ from ytmusicapi import YTMusic
 from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
-from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, Link, RemotePlaylist, Source, Stream, Track
+from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, \
+    Source, Stream, Track
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
 # Видео не выше 720p (экономим трафик: окно клипа обычно небольшое). H.264
@@ -101,6 +102,7 @@ def parse_length(text: str) -> float | None:
     return float(seconds)
 
 
+HOME_ROWS = 12   # рядов на главной: дальше их всё равно не листают
 LIKED_ID = "LM"  # «Понравившаяся музыка» аккаунта — тоже плейлист, со своим id
 # Служебные «плейлисты» библиотеки, которые нечем играть: эпизоды подкастов «на потом».
 SKIP_LIBRARY_IDS = {"SE"}
@@ -225,6 +227,36 @@ def reset_numeric_locale() -> None:
     locale.setlocale(locale.LC_NUMERIC, "C")
 
 
+def _logged_in(response: dict) -> bool | None:
+    """Считает ли YouTube запрос сделанным со входом. С умершими cookie он не
+    отвечает ошибкой, а молча отдаёт страницу гостя: библиотека «пустая»,
+    главная — общая. None — в этом ответе не сказано."""
+    if not isinstance(response, dict):
+        return None
+    for group in (response.get("responseContext") or {}).get("serviceTrackingParams") or []:
+        for param in group.get("params") or []:
+            if param.get("key") == "logged_in":
+                return param.get("value") == "1"
+    return None
+
+
+class _AccountYT(YTMusic):
+    """Клиент со входом: по каждому ответу замечает, жив ли ещё вход."""
+    signed_out = False
+
+    def _send_request(self, endpoint, body, additionalParams="", **kwargs):  # noqa: N803 — имя из ytmusicapi
+        response = super()._send_request(endpoint, body, additionalParams, **kwargs)
+        logged_in = _logged_in(response)
+        if logged_in is not None:
+            self.signed_out = not logged_in
+        return response
+
+
+DEAD_LOGIN = "Вход в YouTube Music больше не действует — войди заново"
+# В подписи карточки рядом с исполнителем стоит «4 млн просмотров» — это не исполнитель.
+_VIEWS = re.compile(r"^\d.*(просмотр|прослушив|views|plays)", re.IGNORECASE)
+
+
 class YouTubeMusicSource(Source):
     name = "ytmusic"
     title = "YouTube Music"
@@ -250,6 +282,7 @@ class YouTubeMusicSource(Source):
         # (cookie устарели) не ломает основное.
         self._account_yt: YTMusic | None = None
         self._account_headers: dict | None = None  # из хранилища; клиент создаётся по первому запросу
+        self._home_yt: tuple[dict | None, YTMusic] | None = None  # (с какими заголовками создан, клиент)
         self._account = ""
         self._logins: list[_Login] | None = None  # все аккаунты этого входа — узнаём, когда понадобятся
         self._owners: dict[str, str] = {}         # id плейлиста -> номер аккаунта-владельца
@@ -487,6 +520,92 @@ class YouTubeMusicSource(Source):
             artists=artist_refs(item),
         )
 
+    # --- Главная ---------------------------------------------------------------------
+
+    def _home_client(self) -> YTMusic:
+        """Отдельный клиент на русском: названия рядов и кнопок показываем как есть."""
+        account = self._account_client()
+        with self._lock:
+            headers = self._account_headers
+            if self._home_yt and self._home_yt[0] == headers:
+                return self._home_yt[1]
+        if account is None:
+            client = YTMusic(language="ru")
+            reset_numeric_locale()
+        else:
+            client = self._make_account_client(headers, "ru")
+        with self._lock:
+            self._home_yt = (headers, client)
+        return client
+
+    def get_home(self, chip: str = "") -> HomePage:
+        from ytmusicapi.continuations import get_continuations
+        client, account = self._home_client(), self._account_client()
+        body = {"browseId": "FEmusic_home", **({"params": chip} if chip else {})}
+        response = client._send_request("browse", body)
+        tab = response["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]
+        content = tab["content"]["sectionListRenderer"]
+        rows = self._home_rows(content.get("contents") or [])
+        if "continuations" in content:
+            try:
+                rows += get_continuations(content, "sectionListContinuation", HOME_ROWS - len(rows),
+                                          lambda extra: client._send_request("browse", body, extra), self._home_rows)
+            except Exception as err:  # первые ряды уже есть — их и покажем
+                print(f"Главная YouTube Music, продолжение: {type(err).__name__}: {err}")
+        chips = []
+        for button in ((content.get("header") or {}).get("chipCloudRenderer") or {}).get("chips") or []:
+            data = button.get("chipCloudChipRenderer") or {}
+            text = "".join(r.get("text", "") for r in (data.get("text") or {}).get("runs") or [])
+            endpoint = (data.get("navigationEndpoint") or {}).get("browseEndpoint") or {}
+            if text and endpoint.get("params") and endpoint.get("browseId") == "FEmusic_home":
+                chips.append((text, endpoint["params"]))
+        signed_out = account is None or getattr(client, "signed_out", False)
+        if account is not None and hasattr(account, "signed_out"):
+            account.signed_out = signed_out  # один вход на двоих — одно и состояние
+        return HomePage(self.name, rows, chips, personal=not signed_out)
+
+    def _home_rows(self, sections: list[dict]) -> list[HomeRow]:
+        from ytmusicapi.parsers.browsing import parse_mixed_content
+        rows = []
+        for section in sections:
+            try:  # по одному: незнакомый ряд не должен прятать остальные
+                parsed = parse_mixed_content([section])
+            except Exception as err:
+                print(f"Главная YouTube Music: ряд не разобран ({type(err).__name__}: {err})")
+                continue
+            for row in parsed:
+                if isinstance(row.get("contents"), list):
+                    items = [i for i in map(self._home_item, row["contents"]) if i]
+                    if items:
+                        rows.append(HomeRow(row.get("title") or "Ещё", items))
+        return rows
+
+    def _home_item(self, data: dict | None) -> BrowseItem | None:
+        if not data or not data.get("title"):
+            return None
+        title, cover = data["title"], self._best_thumbnail(data)
+        if data.get("videoId"):
+            if "podcast" in data or "date" in data:
+                return None  # выпуск подкаста — не песня
+            artists = [a for a in data.get("artists") or [] if a.get("id") or not _VIEWS.match(a.get("name") or "")]
+            views = next((a["name"] for a in data.get("artists") or [] if a not in artists), "")
+            best = max(data.get("thumbnails") or [{}], key=lambda t: t.get("width", 0))
+            song = data.get("videoType") == "MUSIC_VIDEO_TYPE_ATV" or (
+                not data.get("videoType") and best.get("width", 0) == best.get("height", 1))  # у клипа кадр широкий
+            names = ", ".join((a.get("name") or "").strip() for a in artists)
+            track = Track(source=self.name, id=data["videoId"], title=title, artist=names,
+                          artists=artist_refs({"artists": artists}), album=(data.get("album") or {}).get("name", ""),
+                          duration=data.get("duration_seconds"), kind="song" if song else "video", thumbnail=cover)
+            return BrowseItem("track", track.id, title, " • ".join(p for p in (names, views) if p), cover, track)
+        if data.get("playlistId"):
+            return BrowseItem("playlist", data["playlistId"], title, data.get("description") or "", cover)
+        browse_id = data.get("browseId") or ""
+        if browse_id.startswith("MPREb"):
+            return BrowseItem("album", browse_id, title, album_subtitle(data), cover)
+        if browse_id.startswith("UC"):
+            return BrowseItem("artist", browse_id, title, "Исполнитель", cover)
+        return None
+
     def find_artist(self, name: str) -> str | None:
         return self._find_artist(name, exact=False)
 
@@ -663,6 +782,11 @@ class YouTubeMusicSource(Source):
         reason = f"ошибка {code.group(1)}" if code else type(err).__name__
         return ValueError(f"YouTube Music не дал {action} ({reason})")
 
+    @property
+    def login_dead(self) -> bool:
+        with self._lock:
+            return bool(self._account) and getattr(self._account_yt, "signed_out", False)
+
     def logout(self) -> None:
         with self._lock:
             self._account_yt, self._account_headers, self._account = None, None, ""
@@ -728,9 +852,9 @@ class YouTubeMusicSource(Source):
             return self._account_yt
 
     @staticmethod
-    def _make_account_client(headers: dict) -> YTMusic:
+    def _make_account_client(headers: dict, language: str = "en") -> YTMusic:
         try:
-            return YTMusic(auth=dict(headers))
+            return _AccountYT(auth=dict(headers), language=language)
         except Exception as err:
             raise LoginError(f"Данные входа не подошли: {err}") from err
         finally:
@@ -744,6 +868,8 @@ class YouTubeMusicSource(Source):
         if client is None:
             raise LoginError("Вход в YouTube Music не выполнен")
         items = client.get_library_playlists(limit=None)
+        if getattr(client, "signed_out", False):  # иначе выглядело бы как «плейлистов: 0, обновлено»
+            raise LoginError(DEAD_LOGIN)
         ids = [LIKED_ID] + [i["playlistId"] for i in items
                             if i.get("playlistId") and i["playlistId"] not in SKIP_LIBRARY_IDS | {LIKED_ID}]
         playlists, failed = [], 0
