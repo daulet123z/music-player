@@ -11,4 +11,4 @@ winrt-Windows.Media.Playback>=3.0; sys_platform == "win32"
 winrt-Windows.Storage.Streams>=3.0; sys_platform == "win32"
 # QR-код для передачи входа на телефон (чистый Python, без зависимостей)
 segno>=1.6
-websockets>=13   # окно входа: разговор с браузером (player/browser_login.py)
+websockets>=15   # окно входа: разговор с браузером (player/browser_login.py)
