@@ -8,25 +8,36 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = ".\.venv\Scripts\python.exe"
 
-# Открытая программа держит свои файлы — сборка упадёт. Не убиваем её
-# (потеряется место в треке), а просим закрыться по-хорошему: --quit.
+& $py -m pip install -q -U "yt-dlp[default]" pyinstaller
+if ($LASTEXITCODE) { throw "pip не смог обновить пакеты" }
+
+# Собираем в стороне: это минуты, и всё это время плеером можно пользоваться.
+& $py -m PyInstaller MusicPlayer.spec --noconfirm --clean --distpath build\ready
+if ($LASTEXITCODE) { throw "сборка не удалась" }
+$new = Join-Path $PSScriptRoot "build\ready\MusicPlayer"
+
+# Открытая программа держит свои файлы. Не убиваем её (потеряется место
+# в треке), а просим закрыться по-хорошему: --quit.
 $running = Get-Process MusicPlayer -ErrorAction SilentlyContinue
 if ($running) {
     Write-Host "Плеер запущен — закрываю его с сохранением…"
-    & ".\dist\MusicPlayer\MusicPlayer.exe" --quit
+    Start-Process "$new\MusicPlayer.exe" "--quit" -Wait
     $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
     if (Get-Process MusicPlayer -ErrorAction SilentlyContinue) {
         throw "Плеер не закрылся. Выйдите из него: правый клик по значку в трее -> «Выход»."
     }
 }
 
-& $py -m pip install -q -U "yt-dlp[default]" pyinstaller
-if ($LASTEXITCODE) { throw "pip не смог обновить пакеты" }
+# Подмена папок — мгновенная. Если старая занята, ошибка будет здесь, и она останется целой.
+$dist = Join-Path $PSScriptRoot "dist\MusicPlayer"
+$old = Join-Path $PSScriptRoot "build\old"
+if (Test-Path $old) { Remove-Item $old -Recurse -Force }
+if (Test-Path $dist) { Move-Item $dist $old }
+New-Item -ItemType Directory -Force (Split-Path $dist) | Out-Null
+Move-Item $new $dist
+Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
 
-& $py -m PyInstaller MusicPlayer.spec --noconfirm --clean
-if ($LASTEXITCODE) { throw "сборка не удалась" }
-
-$exe = Join-Path $PSScriptRoot "dist\MusicPlayer\MusicPlayer.exe"
+$exe = Join-Path $dist "MusicPlayer.exe"
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Music Player.lnk"))
 $link.TargetPath = $exe
