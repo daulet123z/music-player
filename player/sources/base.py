@@ -10,7 +10,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 if TYPE_CHECKING:  # только для подсказок типов: lyrics сам импортирует sources
     from ..lyrics import Lyrics
@@ -57,6 +57,11 @@ class HomeRow:
     """Ряд главной страницы: «Послушать ещё раз» и карточки."""
     title: str
     items: list[BrowseItem] = field(default_factory=list)
+
+
+def unique_items(items: Iterable[BrowseItem | None]) -> list[BrowseItem]:
+    """Без пустых и без повторов: площадки бывает присылают одну карточку много раз."""
+    return list({(i.kind, i.id): i for i in items if i}.values())
 
 
 @dataclass(frozen=True)

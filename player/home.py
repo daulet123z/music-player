@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from .sources import BrowseItem, HomePage, HomeRow, Track
 
+FORMAT = 2          # поменялось, что кладём в страницу, — +1: сохранённая раньше не покажется
 FRESH = 30 * 60.0   # моложе получаса — при открытии вкладки не перезагружаем
 
 
@@ -42,6 +43,8 @@ class HomeCache:
         """(страница, её возраст в секундах) или None."""
         saved = self._get(f"home_{source}")
         try:
+            if saved["format"] != FORMAT:
+                return None
             age = time.time() - float(saved["at"])
             return page_from(saved["page"]), age if age >= 0 else FRESH  # часы перевели назад — пусть обновится
         except (TypeError, KeyError, ValueError):
@@ -49,7 +52,7 @@ class HomeCache:
 
     def save(self, page: HomePage) -> None:
         if page.rows:
-            self._set(f"home_{page.source}", {"at": time.time(), "page": page_dict(page)})
+            self._set(f"home_{page.source}", {"format": FORMAT, "at": time.time(), "page": page_dict(page)})
 
     def drop(self, source: str) -> None:
         """Вошли, вышли или сменили аккаунт: прежняя главная — чужая."""

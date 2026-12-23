@@ -162,14 +162,14 @@ class BrowserLogin:
                 if opened and (self._process.poll() is not None or time.monotonic() - silent > 3):
                     raise Cancelled("Окно входа закрыто")
                 if not opened and time.monotonic() - silent > 40:
-                    raise BrowserLoginError("Браузер не открылся. Попробуй ещё раз или вставь данные вручную")
+                    raise BrowserLoginError("Браузер не открылся. Попробуй ещё раз")
                 continue
             opened, silent = True, time.monotonic()
             text = "Войди в аккаунт в открывшемся окне — оно закроется само"
             for page in pages:
                 url = urlparse(page.get("url") or "")
                 if url.hostname == "accounts.google.com" and "/rejected" in url.path:
-                    text = "Google не разрешил вход в этом окне. Нажми «Отмена» и вставь данные вручную"
+                    text = "Google не разрешил вход. Закрой это окно и попробуй ещё раз"
                 if url.scheme == "https" and url.hostname in self._site.hosts:
                     login = self._site.read(self._cookies(page))
                     if login:

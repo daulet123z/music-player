@@ -109,6 +109,20 @@ def test_soundcloud_home():
     assert playlist.title == "Подборка" and [t.id for t in playlist.tracks] == ["1"] and not playlist.editable
 
 
+def test_recently_played_comes_from_history_without_repeats():
+    """SoundCloud кладёт в ряд «Recently Played» последнего исполнителя двадцать раз."""
+    user = {"kind": "user", "id": 5, "username": "мой мрак"}
+    row = {"title": "Recently Played", "urn": "soundcloud:selections:recently-played:1", "items": {"collection": [user] * 20}}
+    history = {"collection": [{"kind": "user", "user": user}, {"kind": "playlist", "user": None, "playlist": {
+        "kind": "playlist", "id": 7, "title": "Retro Dark Fantasy"}}, {"kind": "user", "user": user}, {"kind": "новое"}]}
+    source = SoundCloudSource()
+    source._account, source._access_token = "Я", lambda: "t"
+    source.api.get = lambda path, **k: {"collection": [row]} if path == "/mixed-selections" else history
+    assert [i.title for i in source.get_home().rows[0].items] == ["мой мрак", "Retro Dark Fantasy"]
+    history["collection"] = []                         # истории нет — хотя бы без повторов
+    assert [i.title for i in source.get_home().rows[0].items] == ["мой мрак"]
+
+
 # --- На диске ---
 
 TRACK = Track("fake", "t1", "Песня", "Кто-то", artists=(("Кто-то", "a1"),))
@@ -124,6 +138,9 @@ def test_page_survives_json_and_cache(monkeypatch):
     assert cache.load("fake") is None
     cache.save(PAGE)
     assert cache.load("fake")[0] == PAGE and cache.load("fake")[1] < 5
+    data["home_fake"]["format"] -= 1                   # сохранила прежняя версия плеера
+    assert cache.load("fake") is None
+    cache.save(PAGE)
     cache.save(HomePage("fake"))                       # пустой ответ прежнюю главную не стирает
     assert cache.load("fake")[0] == PAGE
     data["home_fake"]["at"] = time.time() + 9999       # часы перевели

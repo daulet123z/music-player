@@ -27,7 +27,8 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from .base import ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track
+from .base import ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track, \
+    unique_items
 
 API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -374,10 +375,23 @@ class SoundCloudSource(Source):
         personal = bool(self._account and self._access_token())
         rows = []
         for row in self.api.get("/mixed-selections", limit=20).get("collection") or []:
-            items = [i for i in map(home_item, (row.get("items") or {}).get("collection") or []) if i]
+            items = unique_items(map(home_item, (row.get("items") or {}).get("collection") or []))
+            if personal and ":recently-played:" in str(row.get("urn")):
+                items = self._recently_played() or items
             if items:
                 rows.append(HomeRow(home_title(row.get("title") or ""), items))
         return HomePage(self.name, rows, personal=personal)
+
+    def _recently_played(self) -> list[BrowseItem]:
+        """Что слушали: исполнители, плейлисты, подборки. В самом ряду главной SoundCloud
+        присылает последнего исполнителя двадцать раз подряд, а история лежит отдельно."""
+        try:
+            history = self.api.get("/me/play-history/contexts", token=self._access_token(), limit=25)
+        except (requests.RequestException, LoginError) as err:
+            print(f"Главная SoundCloud: историю не загрузить ({type(err).__name__})")
+            return []
+        return unique_items(home_item(c.get("user") or c.get("playlist") or c.get("system_playlist") or {})
+                            for c in history.get("collection") or [])
 
     def search_collections(self, query: str) -> list[BrowseItem]:
         """Авторы (до 4) и альбомы (до 8)."""

@@ -24,7 +24,7 @@ from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
 from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, \
-    Source, Stream, Track
+    Source, Stream, Track, unique_items
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
 # Видео не выше 720p (экономим трафик: окно клипа обычно небольшое). H.264
@@ -575,7 +575,7 @@ class YouTubeMusicSource(Source):
                 continue
             for row in parsed:
                 if isinstance(row.get("contents"), list):
-                    items = [i for i in map(self._home_item, row["contents"]) if i]
+                    items = unique_items(map(self._home_item, row["contents"]))
                     if items:
                         rows.append(HomeRow(row.get("title") or "Ещё", items))
         return rows

@@ -172,17 +172,16 @@ def test_dialog_cancel_closes_browser(dialog):
     d, _source, window, until, _ui = dialog
     d.browser_btn.click()
     until(lambda: d.status.text() == "Войди в аккаунт")
-    d.manual_btn.click()                       # передумал: вручную
-    assert window.last.cancelled.is_set() and not d.manual.isHidden() and d.easy.isHidden()
+    d.cancel_btn.click()
+    assert window.last.cancelled.is_set() and not d.isVisible() and d.secret is None
+
+
+def test_dialog_without_browser_is_manual(dialog, monkeypatch):
+    *_, until, ui = dialog
+    monkeypatch.setattr(ui, "find_browser", lambda: None)
+    d = ui.LoginDialog(Source())
+    assert not d.manual.isHidden() and d.easy.isHidden() and not d.login_btn.isHidden()
     d.edit.setPlainText("вставил")
     d.login_btn.click()
     until(lambda: d.secret is not None)
     assert d.secret == {"text": "вставил"}
-
-
-def test_dialog_without_browser_is_manual(dialog, monkeypatch):
-    *_, ui = dialog
-    monkeypatch.setattr(ui, "find_browser", lambda: None)
-    d = ui.LoginDialog(Source())
-    assert not d.manual.isHidden() and d.easy.isHidden() and not d.login_btn.isHidden()
-    d.reject()
