@@ -81,20 +81,23 @@ class ConnectionCard(QFrame):
         else:
             self.set_state("", "", busy=False)
 
-    def set_state(self, account: str, detail: str, busy: bool) -> None:
-        """account — имя аккаунта ("" — не подключено); detail — вторая строка статуса."""
+    def set_state(self, account: str, detail: str, busy: bool, dead: bool = False) -> None:
+        """account — имя аккаунта ("" — не подключено); detail — вторая строка статуса;
+        dead — площадка больше не принимает сохранённый вход."""
         connected = bool(account)
-        status = f"Подключено: {account}" if connected else "Не подключено"
+        status = (f"Нужно войти заново: {account}" if dead else f"Подключено: {account}") if connected else "Не подключено"
         self.status.setText(status + (f"\n{detail}" if detail else ""))
-        self.status.setProperty("connected", connected)
+        self.status.setProperty("connected", connected and not dead)
+        self.status.setProperty("dead", connected and dead)
         self.status.style().polish(self.status)  # перечитать стиль: зависит от свойства connected
-        self.connect_btn.setVisible(not connected)
-        self.sync_btn.setVisible(connected)
+        self.connect_btn.setVisible(not connected or dead)
+        self.connect_btn.setText("Войти заново" if connected else "Подключить")
+        self.sync_btn.setVisible(connected and not dead)
         self.disconnect_btn.setVisible(connected)
         # YouTube Music передаёт свой сохранённый вход — только когда подключён.
         # SoundCloud — всегда: телефону нужен отдельный вход (токен одноразовый).
-        self.phone_btn.setVisible(connected or self.platform.name == "soundcloud")
-        self.switch_btn.setVisible(connected and self.platform.several_accounts)
+        self.phone_btn.setVisible(connected and not dead or self.platform.name == "soundcloud")
+        self.switch_btn.setVisible(connected and not dead and self.platform.several_accounts)
         self.switch_btn.setEnabled(not busy)
         self.sync_btn.setEnabled(not busy)
         self.sync_btn.setText("Синхронизирую…" if busy else "⟳  Синхронизировать")
@@ -145,8 +148,8 @@ class ConnectionsPage(QWidget):
             layout.addWidget(extra)
         layout.addStretch(1)
 
-    def set_state(self, name: str, account: str, detail: str = "", busy: bool = False) -> None:
-        self.cards[name].set_state(account, detail, busy)
+    def set_state(self, name: str, account: str, detail: str = "", busy: bool = False, dead: bool = False) -> None:
+        self.cards[name].set_state(account, detail, busy, dead)
 
 
 YTM_HELP = """<ol style="margin-left:-20px">

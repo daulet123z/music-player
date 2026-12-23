@@ -47,6 +47,10 @@ TrackList::item:hover {{ background: {HOVER}; }}
 TrackList::item:selected {{ background: {SELECTED}; }}
 /* Карточки на странице исполнителя (альбомы, похожие) */
 #ItemGrid {{ background: transparent; border: none; outline: 0; }}
+#RowTitle {{ font-size: 21px; font-weight: 700; }}
+#RowArrow {{ background: transparent; border: 1px solid #4a4a4a; border-radius: 16px; }}
+#RowArrow:hover {{ background: {HOVER}; border-color: #6a6a6a; }}
+#RowArrow:disabled {{ border-color: #2a2a2a; }}
 #ItemGrid::item:selected, #ItemGrid::item:hover {{ background: transparent; }}
 
 /* --- Поиск ------------------------------------------------------------- */
@@ -147,6 +151,7 @@ TrackList::item:selected {{ background: {SELECTED}; }}
 #ConnectionAbout {{ color: {TEXT_2}; }}
 #ConnectionStatus {{ color: {TEXT_3}; }}
 #ConnectionStatus[connected="true"] {{ color: #6fcf6f; }}
+#ConnectionStatus[dead="true"] {{ color: {LIKE}; }}
 #ErrorText {{ color: {LIKE}; }}
 #ChoiceButton {{ background: transparent; border: 1px solid #4a4a4a; border-radius: 16px; padding: 7px 14px; }}
 #ChoiceButton:hover {{ background: {HOVER}; }}

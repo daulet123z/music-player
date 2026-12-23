@@ -1,5 +1,5 @@
 """Карточки: альбомы, плейлисты, исполнители — на странице исполнителя
-(сетка) и над результатами поиска (одна строка с прокруткой вбок).
+(сетка), над результатами поиска и на главной (одна строка с прокруткой вбок).
 
 Сетка как на сайте: крупная обложка, под ней название и серая подпись.
 У исполнителей обложка круглая — так их сразу отличаешь от альбомов.
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QListView, QListWidget, QListWidgetItem, QStyle, Q
 
 from ..sources import BrowseItem
 from . import theme
+from .icons import icon
 from .images import ImageLoader, sized
 
 CARD_COVER = 150
@@ -51,12 +52,20 @@ class CardDelegate(QStyledItemDelegate):
         painter.setClipPath(clip)
         pixmap: QPixmap | None = index.data(PIXMAP_ROLE)
         if pixmap is not None and not pixmap.isNull():
-            painter.drawPixmap(cover, pixmap)
+            # У клипов кадр широкий: берём середину, а не сплющиваем.
+            side = min(pixmap.width(), pixmap.height())
+            painter.drawPixmap(cover, pixmap, QRect((pixmap.width() - side) // 2, (pixmap.height() - side) // 2, side, side))
         else:
             painter.fillRect(cover, QColor("#2a2a2a"))
         if option.state & QStyle.StateFlag.State_MouseOver:  # подсветка под мышью
             painter.fillRect(cover, QColor(255, 255, 255, 25))
         painter.setClipping(False)
+        if item.kind == "track":  # песня заиграет сразу, а не откроется — это видно по значку
+            badge = QRect(cover.right() - 34, cover.bottom() - 34, 28, 28)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 170))
+            painter.drawEllipse(badge)
+            icon("play", 16).paint(painter, badge.adjusted(6, 6, -6, -6))
 
         text = QRect(cover.left(), cover.bottom() + 6, size, 20)
         font = QFont(option.font)
@@ -77,8 +86,10 @@ class CardDelegate(QStyledItemDelegate):
 
 class ItemGrid(QListWidget):
     opened = Signal(object)  # BrowseItem
+    menu_requested = Signal(object)  # BrowseItem: правый клик по карточке
 
-    def __init__(self, images: ImageLoader, cover: int = CARD_COVER, single_row: bool = False) -> None:
+    def __init__(self, images: ImageLoader, cover: int = CARD_COVER, single_row: bool = False,
+                 wheel_sideways: bool = True) -> None:
         super().__init__(objectName="ItemGrid")
         self._images = images
         self._delegate = CardDelegate(self, cover)
@@ -94,17 +105,28 @@ class ItemGrid(QListWidget):
             self.setHorizontalScrollMode(QListView.ScrollMode.ScrollPerPixel)
             self.setFixedHeight(card_size(cover).height() + 2 * 8 + 12)
         self._single_row = single_row
+        self._wheel_sideways = wheel_sideways  # False — колёсико крутит страницу, на которой лежит строка
         self.setUniformItemSizes(True)
         self.setSpacing(8)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.itemClicked.connect(lambda it: self.opened.emit(it.data(ITEM_ROLE)))
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+
+    def _menu(self, pos) -> None:
+        item = self.itemAt(pos)
+        if item is not None:
+            self.menu_requested.emit(item.data(ITEM_ROLE))
 
     def wheelEvent(self, event) -> None:
         # В одной строке колёсико крутит вбок: вертикальной прокрутки тут нет.
         delta = event.angleDelta()
         if self._single_row and abs(delta.y()) > abs(delta.x()):
+            if not self._wheel_sideways:
+                event.ignore()
+                return
             bar = self.horizontalScrollBar()
             bar.setValue(bar.value() - delta.y())
             event.accept()
@@ -116,7 +138,7 @@ class ItemGrid(QListWidget):
         for browse in items:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, browse)
-            item.setToolTip(browse.title)
+            item.setToolTip(f"{browse.title}\n{browse.subtitle}" if browse.subtitle else browse.title)
             self.addItem(item)
             url = sized(browse.thumbnail, 300) if browse.thumbnail else ""
             if url:

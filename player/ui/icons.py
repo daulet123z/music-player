@@ -121,6 +121,31 @@ def _up(p: QPainter) -> None:
     p.fillPath(_poly((5, 15.5), (12, 8), (19, 15.5)), p.brush())
 
 
+def _left(p: QPainter) -> None:
+    p.fillPath(_poly((15.5, 5), (8, 12), (15.5, 19)), p.brush())
+
+
+def _right(p: QPainter) -> None:
+    p.fillPath(_poly((8.5, 5), (16, 12), (8.5, 19)), p.brush())
+
+
+def _refresh(p: QPainter) -> None:
+    # Почти полный круг со стрелкой на конце — «обновить».
+    pen = QPen(p.brush().color(), 2.4)
+    brush = p.brush()
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawArc(QRectF(4.5, 4.5, 15, 15), 40 * 16, 290 * 16)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.fillPath(_poly((20.5, 3), (20.5, 11), (12.5, 11)), brush)
+
+
+def _home(p: QPainter) -> None:
+    # Домик: крыша, стены и проём двери.
+    p.fillPath(_poly((12, 2.5), (22, 11), (19.5, 11), (19.5, 21), (14.3, 21), (14.3, 14.5), (9.7, 14.5), (9.7, 21),
+                     (4.5, 21), (4.5, 11), (2, 11)), p.brush())
+
+
 def _down(p: QPainter) -> None:
     p.fillPath(_poly((5, 8.5), (12, 16), (19, 8.5)), p.brush())
 
@@ -212,7 +237,7 @@ def _rounded(rect: QRectF, radius: float) -> QPainterPath:
 
 
 SHAPES: dict[str, Callable[[QPainter], None]] = {
-    "link": _link,
+    "link": _link, "home": _home, "refresh": _refresh, "left": _left, "right": _right,
     "mini": _mini, "expand": _expand, "close": _close, "radio": _radio,
     "downloaded": _downloaded, "download": _download,
     "video": _video, "pin": _pin, "up": _up, "down": _down, "headphones": _headphones,

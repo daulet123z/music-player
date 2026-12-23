@@ -24,7 +24,7 @@ from typing import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -52,12 +52,13 @@ from PySide6.QtWidgets import (
 
 from ..engine import Engine
 from ..equalizer import EqualizerSettings
+from ..home import FRESH, HomeCache
 from ..library import Library
 from ..desktop_lyrics import DesktopLyrics
 from ..lyrics import Lyrics, find_lyrics
 from ..net import online
 from ..queue import PlayQueue, Repeat
-from ..sources import (AccountChoice, ArtistPage, BrowseItem, LocalFileSource, RemotePlaylist, Source, Stream, Track,
+from ..sources import (AccountChoice, ArtistPage, BrowseItem, HomePage, LocalFileSource, RemotePlaylist, Source, Stream, Track,
                        split_artist_names)
 from ..sources.local import AUDIO_EXTENSIONS
 from ..login_transfer import ytmusic_login_text
@@ -73,6 +74,7 @@ from .downloads import DownloadManager
 from .labels import ElidedLabel
 from .mini_player import MiniPlayer
 from .equalizer_dialog import EqualizerDialog, SoundOptions
+from .home_view import HomeView
 from .icons import icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
@@ -97,9 +99,9 @@ RESTART_AFTER = 3      # «предыдущий» позже 3 с от нача�
 NOW_PLAYING_ICON = 48  # обложка в панели плеера
 
 # Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
-# Номер страницы = номер строки в верхнем меню (Поиск, Понравившиеся, Скачанное);
+# Номер страницы = номер строки в верхнем меню (Главная, Поиск, Понравившиеся...);
 # страница плейлиста — последней: она открывается из списка плейлистов.
-PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST, PAGE_ARTIST, PAGE_NOW = range(7)
+PAGE_HOME, PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST, PAGE_ARTIST, PAGE_NOW = range(8)
 SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
 # Что даёт подключение — подпись на карточке площадки.
 PLATFORM_ABOUT = {
@@ -276,10 +278,18 @@ class MainWindow(QMainWindow):
 
         # Обращения к автору плеера и новая версия (player/support.py). Файл, а не база:
         # с сервером говорим в фоне, а база работает только в главном потоке.
-        store = JsonStore(Path(QStandardPaths.writableLocation(
-            QStandardPaths.StandardLocation.AppLocalDataLocation)) / "support.json")
+        store_path = Path(QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppLocalDataLocation)) / "support.json"
+        store = JsonStore(store_path)
         self.support = Support(store.get, store.set, "MusicPlayer-windows.zip")
         self.version = app_version()
+        # Главная: прошлая страница каждой площадки — тоже файлом, см. player/home.py.
+        home_store = JsonStore(store_path.with_name("home.json"))
+        self.home_cache = HomeCache(home_store.get, home_store.set)
+        self._home_source = ""
+        self._home_chip = ""                     # нажатая кнопка настроения
+        self._home_chips: dict[str, list[tuple[str, str]]] = {}  # кнопки площадки — от всей её главной
+        self._home_request = 0
         self._update: dict | None = None         # найденная новая версия
         self._support_window: QDialog | None = None  # открытое окно с новостью: второе не показываем
         self._my_reports: QDialog | None = None      # открыто «Мои обращения»
@@ -304,6 +314,7 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         self.pages = QStackedWidget()
+        self.pages.addWidget(self._build_home_page())      # PAGE_HOME
         self.pages.addWidget(self._build_search_page())    # PAGE_SEARCH
         self.pages.addWidget(self._build_liked_page())     # PAGE_LIKED
         self.pages.addWidget(self._build_downloads_page()) # PAGE_DOWNLOADS
@@ -347,7 +358,7 @@ class MainWindow(QMainWindow):
         # Два списка: разделы (Поиск, Понравившиеся) и плейлисты. Выделена
         # всегда одна строка из двух списков — это поддерживает _sync_nav.
         self.nav_list = NavList(objectName="NavList")
-        for name, text in (("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное"),
+        for name, text in (("home", "Главная"), ("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное"),
                            ("link", "Подключения")):
             self.nav_list.addItem(QListWidgetItem(icon(name, 20), text))
         # Высота — ровно под все разделы. Высоту строки (с отступами из стиля)
@@ -441,6 +452,111 @@ class MainWindow(QMainWindow):
             ("Играть следующим", None, lambda: self.queue_insert_next(get_list().selected_tracks())),
             ("Добавить в конец очереди", "Ctrl+Return", lambda: self.queue_add(get_list().selected_tracks())),
         ]
+
+    def _build_home_page(self) -> QWidget:
+        sources = [s for s in self.sources.values() if type(s).get_home is not Source.get_home]
+        self.home_view = HomeView(sources, self.images)
+        self.home_view.source_picked.connect(self.set_home_source)
+        self.home_view.chip_picked.connect(self._pick_home_chip)
+        self.home_view.refresh_requested.connect(lambda: self.load_home(force=True))
+        self.home_view.login_requested.connect(lambda: self.connect_account(self._home_source))
+        self.home_view.opened.connect(self._open_home_item)
+        self.home_view.menu_requested.connect(self._home_menu)
+        return self.home_view
+
+    # --- Главная ---
+
+    def set_home_source(self, name: str) -> None:
+        if name not in self.home_view.source_buttons:
+            return
+        self._home_source, self._home_chip = name, ""
+        self.home_view.set_source(name)
+        self.library.set_setting("home_source", name)
+        self.load_home()
+
+    def _pick_home_chip(self, chip: str) -> None:
+        self._home_chip = chip
+        self.load_home()
+
+    def load_home(self, force: bool = False) -> None:
+        """Сразу показать прошлую главную, а если она старая — подгрузить свежую."""
+        name, chip = self._home_source, self._home_chip
+        if not name or not self._home_visible():
+            return  # загрузим, когда вкладку откроют (_on_page_changed, showEvent)
+        self._home_request += 1  # ответ на прежний запрос уже не нужен
+        request = self._home_request
+        saved = None if chip else self.home_cache.load(name)
+        if saved:
+            self._show_home(saved[0])
+        else:
+            self.home_view.set_chips(self._home_chips.get(name, []), chip)
+            self.home_view.set_note("")
+            self.home_view.show_page(None, "Загружаю…")
+        if saved and saved[1] < FRESH and not force:
+            self.home_view.set_status("")
+            return
+        self.home_view.set_status("Обновляю…" if saved else "", busy=True)
+        source, login = self.sources[name], self._login_changes.get(name, 0)
+
+        def fetch() -> HomePage:
+            page = source.get_home(chip)
+            if not chip and login == self._login_changes.get(name, 0):
+                self.home_cache.save(page)
+            return page
+
+        def done(page: HomePage) -> None:
+            if self._closing:
+                return
+            self._update_connection_card(name)  # заодно узнали, жив ли вход
+            if request != self._home_request:
+                return
+            self.home_view.set_status("")
+            self._show_home(page)
+
+        def failed(error: str) -> None:
+            if request != self._home_request or self._closing:
+                return
+            print(f"Главная {name}: {error}")
+            self.home_view.set_status("Не удалось обновить" if saved else "")
+            if not saved:
+                self.home_view.show_page(None, "Не получилось загрузить — нет сети? Нажми «Обновить».")
+        run_in_background(fetch, done, failed)
+
+    def _home_visible(self) -> bool:
+        return self.isVisible() and self.pages.currentIndex() == PAGE_HOME
+
+    def _show_home(self, page: HomePage) -> None:
+        source = self.sources[page.source]
+        if not self._home_chip:
+            self._home_chips[page.source] = page.chips
+        self.home_view.set_chips(self._home_chips.get(page.source, []), self._home_chip)
+        if page.personal:
+            self.home_view.set_note("")
+        elif source.account:
+            self.home_view.set_note(f"{source.title} больше не принимает сохранённый вход, поэтому главная общая. "
+                                    "Войди заново — появятся твои подборки.", "Войти заново")
+        else:
+            self.home_view.set_note(f"Это общая главная. Войди в {source.title} — появятся твои подборки.")
+        self.home_view.show_page(page, "" if page.rows else "Здесь пока пусто.")
+
+    def _open_home_item(self, item: BrowseItem) -> None:
+        if item.track is None:
+            self.open_browse_item(item, source_name=self._home_source)
+            return
+        # Как на сайте: песня играет сразу, дальше — похожие на неё.
+        self.play_list([item.track], 0, item.track.title)
+        if self._supports_radio(item.track):
+            self.start_radio(item.track)
+
+    def _home_menu(self, item: BrowseItem) -> None:
+        if item.track is None:
+            return
+        actions = []
+        for text, slot in (("Играть следующим", self.queue_insert_next), ("Добавить в конец очереди", self.queue_add)):
+            action = QAction(text, self)
+            action.triggered.connect(lambda _=False, s=slot: s([item.track]))
+            actions.append(action)
+        self._track_menu([item.track], actions).exec(QCursor.pos())
 
     def _build_search_page(self) -> QWidget:
         self.search_edit = QLineEdit(objectName="SearchEdit")
@@ -1162,6 +1278,8 @@ class MainWindow(QMainWindow):
             self._show_panel_tab(0)
         self._set_panel_visible(self._panel_visible[self._panel_place()])
         self._sync_page_video()
+        if page == PAGE_HOME:
+            self.load_home()
 
     def _sync_page_video(self) -> None:
         """Клип на большом экране идёт, только пока его видно: ушли на другую
@@ -1179,6 +1297,7 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         self._sync_page_video()
         QTimer.singleShot(0, self._show_support_news)  # пришло, пока плеер был в трее
+        QTimer.singleShot(0, self.load_home)
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
@@ -1264,10 +1383,13 @@ class MainWindow(QMainWindow):
 
     def _show_track_menu(self, lst: TrackList, pos: QPoint) -> None:
         tracks = lst.selected_tracks()
-        if not tracks:
-            return
+        if tracks:
+            # действия конкретного списка («Играть», «Удалить»...) — первыми
+            self._track_menu(tracks, lst.actions(), lst).exec(lst.viewport().mapToGlobal(pos))
+
+    def _track_menu(self, tracks: list[Track], actions: list[QAction], lst: TrackList | None = None) -> QMenu:
         menu = QMenu(self)
-        menu.addActions(lst.actions())  # действия конкретного списка («Играть», «Удалить»...)
+        menu.addActions(actions)
         menu.addSeparator()
 
         liked = all(self.library.is_liked(t) for t in tracks)
@@ -1313,8 +1435,7 @@ class MainWindow(QMainWindow):
         if playlists:
             submenu.addSeparator()
         submenu.addAction("Новый плейлист…", lambda: self.create_playlist(tracks))
-
-        menu.exec(lst.viewport().mapToGlobal(pos))
+        return menu
 
     # =========================================================================
     # Движок -> интерфейс
@@ -2189,7 +2310,7 @@ class MainWindow(QMainWindow):
     def _update_connection_card(self, name: str) -> None:
         source = self.sources[name]
         detail = "\n".join(filter(None, [self._sync_detail.get(name, ""), source.account_warning()]))
-        self.connections_page.set_state(name, source.account, detail, busy=name in self._syncing)
+        self.connections_page.set_state(name, source.account, detail, busy=name in self._syncing, dead=source.login_dead)
 
     def _start_account_sync(self) -> None:
         """Синхронизация при запуске и потом по таймеру."""
@@ -2257,6 +2378,7 @@ class MainWindow(QMainWindow):
                           lambda error: self._switch_finished(name, error.split(": ", 1)[-1]))
 
     def _account_switched(self, name: str, secret: dict) -> None:
+        self._login_changed(name)
         self.vault.save(name, secret)
         self.library.remove_synced_playlists(name)  # это были плейлисты прежнего аккаунта
         self._sync_detail[name] = ""
@@ -2296,6 +2418,10 @@ class MainWindow(QMainWindow):
     def _login_changed(self, name: str) -> None:
         """Вошли или вышли: синхронизация, которая сейчас идёт, — уже не про этот вход."""
         self._login_changes[name] = self._login_changes.get(name, 0) + 1
+        self.home_cache.drop(name)  # главная была для прежнего входа
+        if name == self._home_source:
+            self._home_chip = ""
+            QTimer.singleShot(0, self.load_home)
 
     def _sync_outdated(self, name: str, login: int) -> bool:
         """Пока плейлисты грузились, вход сменили: ответ выбросить, для нового входа — начать заново."""
@@ -2740,6 +2866,10 @@ class MainWindow(QMainWindow):
         self._update_like_button()
         self._show_panel_tab(self.library.get_setting("panel_tab", 0))  # текст или очередь — как было
         self.set_search_source(self.library.get_setting("search_source", self._search_source))
+        home_sources = list(self.home_view.source_buttons)
+        home_source = self.library.get_setting("home_source", "")
+        if home_sources:
+            self.set_home_source(home_source if home_source in home_sources else home_sources[0])
         self._start_account_sync()
 
     # =========================================================================
