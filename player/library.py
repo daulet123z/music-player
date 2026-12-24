@@ -541,6 +541,11 @@ class Library:
                 (track.source, track.id, data, time.time()),
             )  # сдвиг (shift) при обновлении текста не трогаем
 
+    def forget_lyrics(self, track: Track) -> None:
+        """Трек играет теперь другой записью — текст и его сдвиг были от прежней."""
+        with self._db:
+            self._db.execute("DELETE FROM lyrics WHERE source = ? AND id = ?", (track.source, track.id))
+
     def lyrics_shift(self, track: Track) -> float:
         row = self._db.execute(
             "SELECT shift FROM lyrics WHERE source = ? AND id = ?", (track.source, track.id)

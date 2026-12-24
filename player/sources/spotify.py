@@ -1,0 +1,306 @@
+"""Источник Spotify: плейлисты и любимые песни — оттуда, звук — из YouTube Music.
+
+Сам Spotify чужим плеерам песни не отдаёт (они зашифрованы, а обходить защиту
+мы не станем). Поэтому трек Spotify у нас — это название, исполнитель, обложка и
+длина, а при запуске ищем ту же запись в YouTube Music (player/matching.py) и
+играем её. Что чему подошло, запоминаем; ошиблись — человек выбирает песню сам.
+
+Библиотеку читает open_web — на ПК это сайт Spotify в скрытом окне браузера
+(player/spotify_web.py). Источник только читает: менять что-либо в аккаунте он не умеет.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable
+
+from ..matching import GOOD, best
+from .base import RemotePlaylist, Source, Stream, Track
+
+LIKED_ID = "liked"
+LIKED_TITLE = "Любимые треки"
+PAGE = 100            # песен за один запрос
+_PLAYLIST = re.compile(r"(?:spotify:playlist:|open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?playlist/)([0-9A-Za-z]{22})")
+_ID = re.compile(r"[0-9A-Za-z]{22}")
+
+
+class LoginError(Exception):
+    pass
+
+
+class NotFound(LookupError):
+    """Такой записи в YouTube Music не нашлось. Текст — для человека."""
+
+
+def parse_cookies(text: str) -> dict[str, str]:
+    pairs = (part.partition("=") for part in text.replace("\n", ";").split(";"))
+    cookies = {name.strip(): value.strip() for name, eq, value in pairs if eq}
+    if not cookies.get("sp_dc"):
+        raise LoginError("В этих данных нет входа в Spotify (sp_dc)")
+    return {name: cookies[name] for name in ("sp_dc", "sp_key") if cookies.get(name)}
+
+
+def _picture(sources: Any) -> str:
+    return max(sources or [{}], key=lambda s: s.get("width") or 0).get("url") or ""
+
+
+def _last(uri: str) -> str:
+    return uri.rsplit(":", 1)[-1]
+
+
+def to_track(wrapper: dict | None) -> Track | None:
+    """Песня из ответа Spotify. None — не песня (подкаст, файл с компьютера) или удалена."""
+    data = (wrapper or {}).get("data") or {}
+    uri = data.get("uri") or (wrapper or {}).get("_uri") or ""
+    if not uri.startswith("spotify:track:") or not data.get("name"):
+        return None
+    album = data.get("albumOfTrack") or {}
+    names = [name for a in (data.get("artists") or {}).get("items") or [] if (name := (a.get("profile") or {}).get("name"))]
+    length = (data.get("trackDuration") or data.get("duration") or {}).get("totalMilliseconds")
+    return Track("spotify", _last(uri), data["name"], ", ".join(names), album.get("name") or "",
+                 length / 1000 if length else None, thumbnail=_picture((album.get("coverArt") or {}).get("sources")),
+                 artists=tuple((name, "") for name in names))  # "" — страницу исполнителя ищем по имени
+
+
+class SpotifySource(Source):
+    name = "spotify"
+    title = "Spotify"
+    supports_account = True
+    supports_artists = True
+    artist_source = "ytmusic"
+    sync_pause = 3 * 3600   # ради плейлистов запускается браузер — не при каждом открытии плеера
+
+    def __init__(self, sound: Source, open_web: Callable[[dict[str, str]], Any],
+                 load: Callable[[str], Any] = lambda key: None,
+                 save: Callable[[str, Any], None] = lambda key, value: None) -> None:
+        """sound — YouTube Music. load/save — где помнить подобранные песни (файл, из любого потока)."""
+        self._sound, self._open_web, self._save = sound, open_web, save
+        self._cookies: dict[str, str] = {}
+        self._account = ""
+        self._dead = False
+        self._lock = threading.Lock()
+        self._one_window = threading.Lock()   # скрытый браузер — один за раз
+        self._web: Any = None                 # он же, пока работает
+        saved = load("matches")
+        self._matches: dict[str, dict] = saved if isinstance(saved, dict) else {}
+
+    # --- Какая это песня в YouTube Music ----------------------------------------------------
+
+    def known_match(self, track: Track) -> Track | None:
+        """Уже подобранная песня (без сети) или None."""
+        with self._lock:
+            m = self._matches.get(track.id)
+        if not m:
+            return None
+        return Track(self._sound.name, m["id"], m.get("title") or track.title, m.get("artist") or track.artist,
+                     duration=m.get("duration"), kind=m.get("kind") or "song", thumbnail=m.get("thumbnail") or "")
+
+    def match(self, track: Track) -> Track:
+        known = self.known_match(track)
+        if known:
+            return known
+        # Сначала среди песен; видео — только если песни нет: там клипы со вступлениями и перезаливы.
+        query = f"{track.artist} {track.title}".strip()
+        for kind in ("songs", "videos"):
+            found, value = best(track, self._sound.find(query, kind))
+            if found is not None and value >= GOOD:
+                self._remember(track, found, by_hand=False)
+                return found
+        raise NotFound(f"Не нашёл «{track.title}» в YouTube Music. Правый клик по песне → «Выбрать другую запись»")
+
+    def set_match(self, track: Track, found: Track) -> None:
+        """Человек выбрал запись сам — его выбор не меняем."""
+        self._remember(track, found, by_hand=True)
+
+    def candidates(self, query: str) -> list[Track]:
+        """Из чего выбрать замену. Сеть — только из фона."""
+        return self._sound.search(query)
+
+    def _remember(self, track: Track, found: Track, by_hand: bool) -> None:
+        with self._lock:
+            if not by_hand and (self._matches.get(track.id) or {}).get("by_hand"):
+                return   # пока искали, человек выбрал сам
+            self._matches[track.id] = {"id": found.id, "title": found.title, "artist": found.artist,
+                                       "duration": found.duration, "kind": found.kind, "thumbnail": found.thumbnail,
+                                       "by_hand": by_hand}
+            self._save("matches", dict(self._matches))
+
+    # --- Звук и всё, что к нему относится — у YouTube Music ----------------------------------------
+
+    def resolve(self, track: Track, video: bool = False) -> Stream:
+        return self._sound.resolve(self.match(track), video)
+
+    def is_ready(self, track: Track, video: bool = False) -> bool:
+        known = self.known_match(track)
+        return known is not None and self._sound.is_ready(known, video)
+
+    def forget(self, track: Track) -> None:
+        known = self.known_match(track)
+        if known:
+            self._sound.forget(known)
+
+    def has_video(self, track: Track) -> bool:
+        known = self.known_match(track)
+        return known is not None and self._sound.has_video(known)
+
+    def get_lyrics(self, track: Track):
+        return self._sound.get_lyrics(self.match(track))
+
+    def can_download(self, track: Track) -> bool:
+        return True
+
+    def download(self, track: Track, folder: Path, progress: Callable[[float], None]) -> Path:
+        # Своя папка: та же песня, скачанная из YouTube Music, — другой файл, и удаляют их порознь.
+        return self._sound.download(self.match(track), folder / self.name / track.id, progress)
+
+    def get_related(self, track: Track, limit: int = 20) -> list[Track]:
+        return self._sound.get_related(self.match(track), limit)
+
+    def get_radio(self, track: Track, limit: int = 50) -> list[Track]:
+        return [track] + self._sound.get_radio(self.match(track), limit)[1:]
+
+    def track_url(self, track: Track) -> str:
+        return f"https://open.spotify.com/track/{track.id}"
+
+    # --- Аккаунт -----------------------------------------------------------------------------
+
+    @property
+    def account(self) -> str:
+        return self._account
+
+    @property
+    def login_dead(self) -> bool:
+        return self._dead
+
+    def login(self, text: str) -> dict:
+        cookies = parse_cookies(text)
+        with self._browser(cookies) as web:
+            web.open("/collection/tracks")
+            web.wait_for("fetchLibraryTracks")   # гостю сайт её не откроет — будет SignedOut
+            name = "аккаунт"
+            if web.wait_for("profileAttributes", 3):
+                profile = (web.query("profileAttributes").get("me") or {}).get("profile") or {}
+                name = profile.get("name") or profile.get("username") or name
+            cookies = web.cookies()
+        with self._lock:
+            self._cookies, self._account, self._dead = cookies, name, False
+        return {"cookies": cookies, "account": name}
+
+    def restore_login(self, secret: dict) -> None:
+        with self._lock:
+            self._cookies, self._account = dict(secret["cookies"]), secret.get("account") or "аккаунт"
+            self._dead = False
+
+    def logout(self) -> None:
+        with self._lock:
+            self._cookies, self._account, self._dead = {}, "", False
+
+    def account_warning(self) -> str:
+        return "Вход в Spotify больше не действует — войди заново" if self._dead else ""
+
+    @contextmanager
+    def _browser(self, cookies: dict[str, str]):
+        with self._one_window, self._open_web(cookies) as web:
+            self._web = web
+            try:
+                yield web
+            finally:
+                self._web = None
+
+    def stop(self) -> None:
+        """Плеер закрывают: недочитанное бросить, чтобы выход не ждал браузер."""
+        web = self._web
+        if web is not None:
+            web.stop()
+
+    # --- Плейлисты -------------------------------------------------------------------------------
+
+    def get_account_playlists(self) -> tuple[list[RemotePlaylist], int]:
+        with self._lock:
+            cookies, account = dict(self._cookies), self._account
+        if not cookies:
+            return [], 0
+        try:
+            with self._browser(cookies) as web:
+                web.open("/collection/tracks")
+                result = [self._liked(web)]
+                playlists, failed = self._own_playlists(web), 0
+                if playlists:   # как сайт спрашивает плейлист, узнаём, открыв первый из них
+                    web.open("/playlist/" + playlists[0][0])
+                for playlist_id, title in playlists:
+                    try:
+                        result.append(self._playlist(web, playlist_id, title))
+                    except Exception as err:
+                        if type(err).__name__ == "SignedOut":
+                            raise
+                        print(f"Spotify: плейлист не загрузился: {type(err).__name__}: {err}")
+                        failed += 1
+                fresh = web.cookies()
+        except Exception as err:
+            if type(err).__name__ == "SignedOut":   # класс — из ПК-модуля, а источник общий с телефоном
+                with self._lock:
+                    self._dead = self._cookies == cookies
+            raise
+        with self._lock:
+            renewed = fresh != cookies and self._cookies == cookies   # пока грузили, могли выйти или войти иначе
+            if renewed:
+                self._cookies = fresh
+        if renewed and self.secret_changed:
+            self.secret_changed({"cookies": fresh, "account": account})
+        return result, failed
+
+    @staticmethod
+    def _pages(web, name: str, variables: dict, pick: Callable[[dict], dict]) -> tuple[dict, list[dict]]:
+        """Весь список по страницам: (первый ответ целиком, строки). pick находит в ответе {items, totalCount}."""
+        first = web.query(name, **variables, offset=0, limit=PAGE)
+        page = pick(first)
+        items = list(page.get("items") or [])
+        step = len(items)   # Spotify может отдавать меньше, чем просили
+        total = page.get("totalCount") or 0
+        if step and total > step:
+            rest = [{**variables, "offset": offset, "limit": PAGE} for offset in range(step, total, step)]
+            for answer in web.query_many(name, rest):
+                items += pick(answer).get("items") or []
+        return first, items
+
+    def _liked(self, web) -> RemotePlaylist:
+        _, items = self._pages(web, "fetchLibraryTracks", {}, lambda d: d["me"]["library"]["tracks"])
+        return self._remote(LIKED_ID, LIKED_TITLE, [i.get("track") for i in items])
+
+    def _own_playlists(self, web) -> list[tuple[str, str]]:
+        """[(id, название)] — всё, что в «Моей медиатеке», и из папок тоже, в её порядке."""
+        variables = {"filters": ["Playlists"], "flatten": True, "includeFoldersWhenFlattening": False,
+                     "textFilter": "", "expandedFolders": [], "folderUri": None}
+        _, items = self._pages(web, "libraryV3", variables, lambda d: d["me"]["libraryV3"])
+        found: dict[str, str] = {}
+        for row in items:
+            item = row.get("item") or {}
+            data = item.get("data") or {}
+            uri = data.get("uri") or item.get("_uri") or ""
+            if ":playlist:" in uri:
+                found.setdefault(_last(uri), data.get("name") or "Без названия")
+        return list(found.items())
+
+    def _playlist(self, web, playlist_id: str, title: str = "") -> RemotePlaylist:
+        first, items = self._pages(web, "fetchPlaylist", {"uri": f"spotify:playlist:{playlist_id}"},
+                                   lambda d: d["playlistV2"].get("content") or {})
+        return self._remote(playlist_id, first["playlistV2"].get("name") or title, [i.get("itemV2") for i in items])
+
+    @staticmethod
+    def _remote(playlist_id: str, title: str, rows: list) -> RemotePlaylist:
+        tracks = [t for t in map(to_track, rows) if t]
+        return RemotePlaylist("spotify", playlist_id, title, tracks, len(rows) - len(tracks), editable=False)
+
+    def get_playlist(self, ref: str) -> RemotePlaylist:
+        """Плейлист по ссылке. Открытые читаются и без входа."""
+        found = _PLAYLIST.search(ref)
+        playlist_id = found.group(1) if found else ref.strip()
+        if not _ID.fullmatch(playlist_id):
+            raise ValueError("Это не ссылка на плейлист Spotify (open.spotify.com/playlist/…)")
+        with self._lock:
+            cookies = {} if self._dead else dict(self._cookies)
+        with self._browser(cookies) as web:
+            web.open("/playlist/" + playlist_id)
+            return self._playlist(web, playlist_id)

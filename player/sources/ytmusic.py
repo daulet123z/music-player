@@ -313,6 +313,10 @@ class YouTubeMusicSource(Source):
             result.setdefault(t.id, t)
         return self._fill_missing_artists(list(result.values()))
 
+    def find(self, query: str, kind: str) -> list[Track]:
+        """Быстрый поиск только среди "songs" или "videos" — чтобы подобрать запись (источник Spotify)."""
+        return self._to_tracks(self._yt.search(query, filter=kind, limit=10))
+
     def _fill_missing_artists(self, tracks: list[Track], max_lookups: int = 40) -> list[Track]:
         """Дозапросить исполнителя у треков, где YouTube его не прислал.
 

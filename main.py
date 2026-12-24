@@ -19,7 +19,10 @@ from player.engine import Engine
 from player.library import Library
 from player.sources import LocalFileSource
 from player.sources.soundcloud import SoundCloudSource
+from player.sources.spotify import SpotifySource
 from player.sources.ytmusic import YouTubeMusicSource
+from player.spotify_web import SpotifyWeb
+from player.support import JsonStore
 from player.ui.main_window import MainWindow
 from player.ui.single_instance import InstanceServer, is_first_instance, send_to_running
 from player.ui.theme import apply_dark_theme
@@ -121,8 +124,13 @@ def main() -> None:
 
     # Источники создаём ДО движка: YTMusic() меняет локаль процесса,
     # а Engine при создании возвращает нужную mpv.
-    sources = {s.name: s for s in (LocalFileSource(), YouTubeMusicSource(), SoundCloudSource())}
+    youtube = YouTubeMusicSource()
+    local_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
+    matches = JsonStore(local_dir / "spotify.json")   # какая песня YouTube Music подошла песне Spotify
+    spotify = SpotifySource(youtube, SpotifyWeb, matches.get, matches.set)
+    sources = {s.name: s for s in (LocalFileSource(), youtube, SoundCloudSource(), spotify)}
     window = MainWindow(Engine(), sources, library)
+    app.aboutToQuit.connect(spotify.stop)   # не ждать скрытый браузер
     window.show()
     window.start_support_checks()
     if file_arg:

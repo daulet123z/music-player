@@ -94,7 +94,9 @@ class ConnectionCard(QFrame):
         self.disconnect_btn.setVisible(connected)
         # YouTube Music передаёт свой сохранённый вход — только когда подключён.
         # SoundCloud — всегда: телефону нужен отдельный вход (токен одноразовый).
-        self.phone_btn.setVisible(connected and not dead or self.platform.name == "soundcloud")
+        # Spotify на телефоне пока нет.
+        self.phone_btn.setVisible(self.platform.name == "soundcloud"
+                                  or connected and not dead and self.platform.name != "spotify")
         self.switch_btn.setVisible(connected and not dead and self.platform.several_accounts)
         self.switch_btn.setEnabled(not busy)
         self.sync_btn.setEnabled(not busy)

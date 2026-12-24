@@ -80,6 +80,7 @@ from .images import ImageLoader, scaled, sized
 from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
 from .now_page import NowPage
+from .recording_dialog import RecordingDialog
 from .slider import JumpSlider
 from .support_dialogs import AppCard, ReportDialog, ReportsDialog, UpdateDialog, error_text, open_download
 from .switch import SwitchRow
@@ -107,6 +108,7 @@ SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов об
 PLATFORM_ABOUT = {
     "ytmusic": "Твои плейлисты и «Понравившиеся» из аккаунта.",
     "soundcloud": "Твои лайки, плейлисты и альбомы, а ещё плейлисты, которые ты лайкнул.",
+    "spotify": "Твои плейлисты и любимые треки. Premium не нужен: сами песни играют из YouTube Music.",
 }
 
 
@@ -379,7 +381,7 @@ class MainWindow(QMainWindow):
         new_btn = QPushButton("+   Новый плейлист", objectName="SidebarButton")
         new_btn.clicked.connect(lambda: self.create_playlist())
         import_btn = QPushButton("⇩   Импорт по ссылке", objectName="SidebarButton")
-        import_btn.setToolTip("Загрузить плейлист YouTube Music или SoundCloud по ссылке")
+        import_btn.setToolTip("Загрузить плейлист YouTube Music, SoundCloud или Spotify по ссылке")
         import_btn.clicked.connect(self.import_playlist)
         for btn in (new_btn, import_btn):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1410,6 +1412,8 @@ class MainWindow(QMainWindow):
             menu.addAction(icon("radio", 16), "Радио по треку", lambda: self.start_radio(tracks[0]))
         self._add_artist_actions(menu, tracks[0])
 
+        if len(tracks) == 1 and tracks[0].source == "spotify":
+            menu.addAction("Выбрать другую запись…", lambda: self.choose_recording(tracks[0]))
         if len(tracks) == 1 and tracks[0].source == "soundcloud":
             # Плейлисты SoundCloud плееру менять не даёт сам SoundCloud (капча).
             menu.addAction("Открыть в SoundCloud", lambda: self.open_on_platform(tracks[0]))
@@ -1868,6 +1872,20 @@ class MainWindow(QMainWindow):
                           lambda error: self.statusBar().showMessage(
                               f"Не удалось открыть трек: {error.split(': ', 1)[-1]}", 8000))
 
+    def choose_recording(self, track: Track) -> None:
+        """Песня Spotify играет не той записью (или не нашлась) — выбрать самому."""
+        source = self.sources[track.source]
+        dialog = RecordingDialog(source, track, self)
+        if dialog.exec() != RecordingDialog.DialogCode.Accepted or dialog.chosen is None:
+            return
+        source.set_match(track, dialog.chosen)
+        self.library.forget_lyrics(track)
+        if (track.source, track.id) in self._offline_keys:
+            self.downloads.remove([track])   # скачана была прежняя запись
+        if track == self.track:
+            self.play_track(track)
+        self.statusBar().showMessage(f"«{track.title}» теперь играет так: {dialog.chosen.artist} — {dialog.chosen.title}", 8000)
+
     def add_to_playlist(self, playlist_id: int, tracks: list[Track]) -> None:
         """В свой плейлист — сразу в базу. В плейлист аккаунта — сначала на
         площадку (иначе ближайшая синхронизация стёрла бы песню), потом в базу."""
@@ -2041,11 +2059,12 @@ class MainWindow(QMainWindow):
     def import_playlist(self) -> None:
         text, ok = QInputDialog.getText(
             self, "Импорт плейлиста",
-            "Ссылка на плейлист YouTube Music или SoundCloud\n"
-            "(music.youtube.com/playlist?list=…  или  soundcloud.com/…/sets/…):",
+            "Ссылка на плейлист YouTube Music, SoundCloud или Spotify\n"
+            "(music.youtube.com/playlist?list=…, soundcloud.com/…/sets/…, open.spotify.com/playlist/…):",
         )
         if ok and text.strip():
-            source = "soundcloud" if "soundcloud.com" in text and "soundcloud" in self.sources else "ytmusic"
+            source = next((name for name in ("soundcloud", "spotify") if name in self.sources
+                           and (f"{name}.com" in text or text.strip().startswith(f"{name}:"))), "ytmusic")
             self._load_remote_playlist(source, text.strip())
 
     def refresh_playlist(self) -> None:
@@ -2128,6 +2147,9 @@ class MainWindow(QMainWindow):
             self._browse_stack = []
 
     def open_artist(self, source_name: str, artist_id: str, name: str) -> None:
+        elsewhere = self.sources[source_name].artist_source
+        if elsewhere:   # своих страниц у площадки нет — ищем исполнителя по имени там
+            source_name, artist_id = elsewhere, ""
         self._begin_browse()
         top = self._browse_stack[-1] if self._browse_stack else None
         if top and top.kind == "artist" and top.artist and top.source == source_name \
@@ -2302,9 +2324,9 @@ class MainWindow(QMainWindow):
         """Открыт синхронизированный плейлист? Тогда подсказать, где его менять."""
         synced = self.library.playlist_synced(self._playlist_id)
         if synced:
-            self.statusBar().showMessage(
-                f"Этот плейлист — из аккаунта {self._source_title(synced)}: убрать песню можно там "
-                "или в приложении на телефоне, здесь он обновится сам", 6000)
+            where = "там" if synced == "spotify" else "там или в приложении на телефоне"
+            self.statusBar().showMessage(f"Этот плейлист — из аккаунта {self._source_title(synced)}: убрать песню "
+                                         f"можно {where}, здесь он обновится сам", 6000)
         return bool(synced)
 
     def _update_connection_card(self, name: str) -> None:
@@ -2326,7 +2348,8 @@ class MainWindow(QMainWindow):
 
     def _sync_all(self) -> None:
         for source in self._account_sources():
-            if source.account:
+            last = self.library.get_setting(f"last_sync_{source.name}") or 0
+            if source.account and not 0 <= time.time() - last < source.sync_pause - 60:
                 self.sync_account(source.name, quiet=True)
 
     def connect_account(self, name: str) -> None:
@@ -3050,6 +3073,10 @@ class MainWindow(QMainWindow):
             return
         self._loading = False
         self._show_video_state()
+        if error.startswith("NotFound: "):   # сеть есть, песни нет: повторять незачем
+            self._advance("error")
+            self.statusBar().showMessage(error.split(": ", 1)[1], 10000)
+            return
         self.statusBar().showMessage(f"Не удалось загрузить: {error}")
         self._on_track_ended("error")  # ведём себя как при ошибке воспроизведения — дальше по очереди
 

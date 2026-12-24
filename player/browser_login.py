@@ -60,6 +60,12 @@ def _soundcloud(cookies: dict[str, str]) -> str | None:
     return f"oauth_token={access}; oauth_refresh_token={refresh}" if access and refresh else None
 
 
+def _spotify(cookies: dict[str, str]) -> str | None:
+    # sp_dc сайт ставит только вошедшим. Берём ровно то, по чему он узнаёт аккаунт.
+    keep = {name: cookies[name] for name in ("sp_dc", "sp_key") if cookies.get(name)}
+    return "; ".join(f"{name}={value}" for name, value in keep.items()) if "sp_dc" in keep else None
+
+
 SITES = {
     # Тот же адрес, что у кнопки «Войти» на music.youtube.com: Google → YouTube → YouTube Music.
     "ytmusic": LoginSite(
@@ -70,6 +76,9 @@ SITES = {
     "soundcloud": LoginSite(
         "https://soundcloud.com/signin", ("soundcloud.com", "m.soundcloud.com"),
         ("https://soundcloud.com", "https://secure.soundcloud.com", "https://api-auth.soundcloud.com"), _soundcloud),
+    "spotify": LoginSite(
+        "https://accounts.spotify.com/login?continue=" + quote("https://open.spotify.com/", safe=""),
+        ("open.spotify.com",), ("https://open.spotify.com",), _spotify),
 }
 
 
@@ -228,7 +237,7 @@ def _remove(profile: str | Path) -> None:
         time.sleep(0.25)
 
 
-def _remove_old_profiles() -> None:
+def _remove_old_profiles(prefix: str = PROFILE_PREFIX) -> None:
     """Профили, оставшиеся, если плеер закрылся посреди входа (открытое окно свои файлы удалить не даст)."""
-    for old in Path(tempfile.gettempdir()).glob(PROFILE_PREFIX + "*"):
+    for old in Path(tempfile.gettempdir()).glob(prefix + "*"):
         shutil.rmtree(old, ignore_errors=True)
