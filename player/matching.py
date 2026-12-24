@@ -16,6 +16,8 @@ from .sources.base import Track
 
 GOOD = 0.72   # от этой оценки считаем, что песня та самая
 VERSION = 2   # правила подбора поменялись так, что старые ответы могут быть неверны, — +1
+DOUBT = 0.8   # ниже — стоит поискать ещё и на другой площадке
+SAME_UNDER_OTHER_NAME = 0.74   # на крайний случай: всё остальное, что подошло, — лучше
 SURE = 0.93   # а от этой — и искать дальше незачем
 
 # Приписки, которые меняют саму запись. Слева — как ищем, справа — чем считаем.
@@ -107,18 +109,29 @@ def _extra(title: str, known: str) -> int:
     return sum(1 for word in set(_plain(title).split()) if word not in familiar)
 
 
+def _same_length_and_title(wanted: Track, found: Track) -> bool:
+    """Та же запись под чужим именем: у мемов, slowed и фонка это сплошь и рядом. Верим, только если
+    совпали длина (до секунды) и всё название, а оно не из одного-двух слов: «Drowning» есть у каждого."""
+    a, b = _plain(wanted.title), _plain(found.title)
+    return bool(wanted.duration and found.duration and abs(wanted.duration - found.duration) <= 1.5
+                and len(a.split()) >= 3 and _alike(a, b) >= 0.95 and _versions(wanted.title) == _versions(found.title))
+
+
 def score(wanted: Track, found: Track) -> float:
     """0…1: насколько found — та же запись, что wanted."""
     # И без приписок, и целиком: «Песенка - Уточнение» и «Песенка (Уточнение)» — одно и то же.
     title = max(_alike(_title(wanted.title), _title(found.title)), _alike(_plain(wanted.title), _plain(found.title)))
     artist = _artist(wanted, found)
     names = _names(wanted)
-    if found.kind == "video" and artist < 0.85:
-        # Перезалив: «Исполнитель - Песня» на чужом канале. Только у видео: у «песен» чужой
+    uploaded = found.kind == "video" or found.source == "soundcloud"   # выложить мог кто угодно
+    if uploaded and artist < 0.85:
+        # Перезалив: «Исполнитель - Песня» на чужом канале. Не у «песен» из каталога: там чужой
         # исполнитель с именем настоящего в названии — это караоке, 8-бит или трибьют.
         whole, core = f" {_plain(found.title)} ", _title(wanted.title)
         if core and f" {core} " in whole and any(f" {n} " in whole for n in names):
             title, artist = 1.0, 0.9
+    if not artist and _same_length_and_title(wanted, found):
+        return SAME_UNDER_OTHER_NAME
     if title < 0.87 or not artist:   # строго: «Sen emes» и «Men emes» — разные песни (0.86)
         return min(title, artist) * 0.7   # другая песня или другой исполнитель — длина не спасёт
     if wanted.duration and found.duration:
@@ -136,7 +149,7 @@ def score(wanted: Track, found: Track) -> float:
     result -= min(0.2, 0.04 * (_extra(found.title, ours) + _extra(wanted.title, theirs)))
     if wanted.album and _plain(wanted.album) == _plain(found.album):
         result += 0.02
-    return max(0.0, result - (0.03 if found.kind == "video" else 0.0))   # при равных — запись, а не клип
+    return max(0.0, result - (0.03 if uploaded else 0.0))   # при равных — запись, а не клип
 
 
 def queries(track: Track) -> list[str]:

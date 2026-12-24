@@ -1,9 +1,9 @@
-"""Источник Spotify: плейлисты и любимые песни — оттуда, звук — из YouTube Music.
+"""Источник Spotify: плейлисты и любимые песни — оттуда, звук — из YouTube Music или SoundCloud.
 
 Сам Spotify чужим плеерам песни не отдаёт (они зашифрованы, а обходить защиту
 мы не станем). Поэтому трек Spotify у нас — это название, исполнитель, обложка и
-длина, а при запуске ищем ту же запись в YouTube Music (player/matching.py) и
-играем её. Что чему подошло, запоминаем; ошиблись — человек выбирает песню сам.
+длина, а при запуске ищем ту же запись в YouTube Music (player/matching.py), а
+если там её нет — в SoundCloud, и играем её. Что чему подошло, запоминаем; ошиблись — человек выбирает песню сам.
 
 Библиотеку читает open_web — на ПК это сайт Spotify в скрытом окне браузера
 (player/spotify_web.py). Источник только читает: менять что-либо в аккаунте он не умеет.
@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from ..matching import GOOD, SURE, VERSION, best, queries
+from ..matching import DOUBT, GOOD, SURE, VERSION, best, queries
 from .base import RemotePlaylist, Source, Stream, Track
 
 LIKED_ID = "liked"
@@ -32,7 +33,7 @@ class LoginError(Exception):
 
 
 class NotFound(LookupError):
-    """Такой записи в YouTube Music не нашлось. Текст — для человека."""
+    """Такой записи не нашлось нигде. Текст — для человека."""
 
 
 def parse_cookies(text: str) -> dict[str, str]:
@@ -75,9 +76,11 @@ class SpotifySource(Source):
 
     def __init__(self, sound: Source, open_web: Callable[[dict[str, str]], Any],
                  load: Callable[[str], Any] = lambda key: None,
-                 save: Callable[[str, Any], None] = lambda key, value: None) -> None:
-        """sound — YouTube Music. load/save — где помнить подобранные песни (файл, из любого потока)."""
-        self._sound, self._open_web, self._save = sound, open_web, save
+                 save: Callable[[str, Any], None] = lambda key, value: None, spare: Source | None = None) -> None:
+        """sound — YouTube Music, spare — SoundCloud: там ищем, чего нет в первом.
+        load/save — где помнить подобранные песни (файл, из любого потока)."""
+        self._sound, self._spare, self._open_web, self._save = sound, spare, open_web, save
+        self._players = {s.name: s for s in (sound, spare) if s}
         self._cookies: dict[str, str] = {}
         self._account = ""
         self._dead = False
@@ -87,7 +90,7 @@ class SpotifySource(Source):
         saved = load("matches")
         self._matches: dict[str, dict] = saved if isinstance(saved, dict) else {}
 
-    # --- Какая это песня в YouTube Music ----------------------------------------------------
+    # --- Какая это песня там, откуда играем ----------------------------------------------------
 
     def known_match(self, track: Track) -> Track | None:
         """Уже подобранная песня (без сети) или None."""
@@ -96,7 +99,9 @@ class SpotifySource(Source):
         # Подобранное прежними правилами подбираем заново; выбранное человеком — навсегда.
         if not m or not m.get("by_hand") and m.get("rules") != VERSION:
             return None
-        return Track(self._sound.name, m["id"], m.get("title") or track.title, m.get("artist") or track.artist,
+        if m.get("source", self._sound.name) not in self._players:
+            return None
+        return Track(m.get("source", self._sound.name), m["id"], m.get("title") or track.title, m.get("artist") or track.artist,
                      duration=m.get("duration"), kind=m.get("kind") or "song", thumbnail=m.get("thumbnail") or "")
 
     def match(self, track: Track) -> Track:
@@ -112,10 +117,18 @@ class SpotifySource(Source):
             found, value = best(track, tracks)
             if value >= SURE:
                 break
+        if self._spare and value < DOUBT:
+            for query in queries(track)[:2]:
+                try:
+                    tracks += self._spare.search(query)
+                except Exception as err:   # запасной не ответил — это не повод не играть найденное
+                    print(f"Spotify: запасной поиск не удался: {type(err).__name__}: {err}")
+                    break
+            found, value = best(track, tracks)
         if found is not None and value >= GOOD:
             self._remember(track, found, by_hand=False)
             return found
-        raise NotFound(f"Не нашёл «{track.title}» в YouTube Music. Правый клик по песне → «Выбрать другую запись»")
+        raise NotFound(f"Не нашёл «{track.title}». Правый клик по песне → «Выбрать другую запись»")
 
     def set_match(self, track: Track, found: Track) -> None:
         """Человек выбрал запись сам — его выбор не меняем."""
@@ -123,50 +136,63 @@ class SpotifySource(Source):
 
     def candidates(self, query: str) -> list[Track]:
         """Из чего выбрать замену. Сеть — только из фона."""
-        return self._sound.search(query)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            spare = pool.submit(self._spare.search, query, 10) if self._spare else None
+            tracks = self._sound.search(query)
+            try:
+                return tracks + (spare.result() if spare else [])
+            except Exception as err:
+                print(f"Spotify: запасной поиск не удался: {type(err).__name__}: {err}")
+                return tracks
 
     def _remember(self, track: Track, found: Track, by_hand: bool) -> None:
         with self._lock:
             if not by_hand and (self._matches.get(track.id) or {}).get("by_hand"):
                 return   # пока искали, человек выбрал сам
-            self._matches[track.id] = {"id": found.id, "title": found.title, "artist": found.artist,
+            self._matches[track.id] = {"source": found.source, "id": found.id, "title": found.title, "artist": found.artist,
                                        "duration": found.duration, "kind": found.kind, "thumbnail": found.thumbnail,
                                        "by_hand": by_hand, "rules": VERSION}
             self._save("matches", dict(self._matches))
 
-    # --- Звук и всё, что к нему относится — у YouTube Music ----------------------------------------
+    # --- Звук и всё, что к нему относится — у той площадки, где нашли ---------------------------------
 
     def resolve(self, track: Track, video: bool = False) -> Stream:
-        return self._sound.resolve(self.match(track), video)
+        found = self.match(track)
+        return self._players[found.source].resolve(found, video)
 
     def is_ready(self, track: Track, video: bool = False) -> bool:
         known = self.known_match(track)
-        return known is not None and self._sound.is_ready(known, video)
+        is_ready = getattr(self._players[known.source], "is_ready", None) if known else None
+        return is_ready is not None and is_ready(known, video)
 
     def forget(self, track: Track) -> None:
         known = self.known_match(track)
         if known:
-            self._sound.forget(known)
+            self._players[known.source].forget(known)
 
     def has_video(self, track: Track) -> bool:
         known = self.known_match(track)
-        return known is not None and self._sound.has_video(known)
+        return known is not None and self._players[known.source].has_video(known)
 
     def get_lyrics(self, track: Track):
-        return self._sound.get_lyrics(self.match(track))
+        found = self.match(track)
+        return self._players[found.source].get_lyrics(found)
 
     def can_download(self, track: Track) -> bool:
         return True
 
     def download(self, track: Track, folder: Path, progress: Callable[[float], None]) -> Path:
         # Своя папка: та же песня, скачанная из YouTube Music, — другой файл, и удаляют их порознь.
-        return self._sound.download(self.match(track), folder / self.name / track.id, progress)
+        found = self.match(track)
+        return self._players[found.source].download(found, folder / self.name / track.id, progress)
 
     def get_related(self, track: Track, limit: int = 20) -> list[Track]:
-        return self._sound.get_related(self.match(track), limit)
+        found = self.match(track)
+        return self._players[found.source].get_related(found, limit)
 
     def get_radio(self, track: Track, limit: int = 50) -> list[Track]:
-        return [track] + self._sound.get_radio(self.match(track), limit)[1:]
+        found = self.match(track)
+        return [track] + self._players[found.source].get_radio(found, limit)[1:]
 
     def track_url(self, track: Track) -> str:
         return f"https://open.spotify.com/track/{track.id}"

@@ -1,7 +1,7 @@
 """Та ли это песня: Spotify -> YouTube Music."""
 import pytest
 
-from player.matching import GOOD, best, score
+from player.matching import DOUBT, GOOD, best, score
 from player.sources import Track
 
 
@@ -39,6 +39,7 @@ def test_same_recording(wanted, found):
     (sp("Another Love", "Tom Odell", 244), yt("Another Love", "MLRX", 174)),          # чужой ремейк
     (sp("Another Love", "Tom Odell", 244), yt("Another Love (Tiësto Remix)", "Tom Odell", 244)),
     (sp("Скучаю", "Dequine", 180), yt("Шрамы", "Dequine", 97)),
+    (sp("Drowning", "mikeeysmind", 118), yt("drowning", "vowl.", 118)),                 # имя из одного слова ничего не доказывает
     # Подделки: настоящий исполнитель — только в названии.
     (sp("Danza Kuduro", "Don Omar", 199, "Lucenzo"), yt("Danza Kuduro (8-Bit Don Omar & Lucenzo Emulation)", "8-Bit Arcade", 210)),
     (sp("Danza Kuduro", "Don Omar", 199, "Lucenzo"), yt("Danza Kuduro", "Don Lore V", 195)),
@@ -48,6 +49,21 @@ def test_same_recording(wanted, found):
 ])
 def test_another_recording(wanted, found):
     assert score(wanted, found) < GOOD
+
+
+def test_same_recording_under_another_name():
+    """Мемы и slowed выкладывают под чужими именами: верим точной длине и длинному названию."""
+    wanted = sp("Red Sun In The Sky Phonk", "Sahel Ahmed", 135)
+    other = Track("soundcloud", "sc", "Red Sun In The Sky Phonk", "Nimzo", duration=135.2)
+    assert GOOD <= score(wanted, other) < DOUBT
+    assert best(wanted, [other, yt("Red Sun In The Sky Phonk", "Sahel Ahmed", 141, id="own")])[0].id == "own"
+    for title, seconds in (("Red Sun In The Sky Phonk", 139), ("Red Sun In The Sky Phonk (Slowed)", 135)):
+        assert score(wanted, Track("soundcloud", "sc", title, "Nimzo", duration=seconds)) < GOOD
+
+
+def test_soundcloud_uploader_is_not_the_artist():
+    wanted = sp("Mr. Manson", "HXPETRAIN", 91)
+    assert score(wanted, Track("soundcloud", "x", "hxpetrain - mr. manson", "K¡F¡R", duration=91.3)) >= DOUBT
 
 
 def test_original_beats_look_alikes():

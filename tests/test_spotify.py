@@ -254,6 +254,49 @@ def test_not_found_and_own_choice(spotify):
     assert source.known_match(WANTED).id == "wrong"
 
 
+class Spare(Sound):
+    """Вместо SoundCloud: у него нет is_ready и find."""
+    name, title = "soundcloud", "SoundCloud"
+    is_ready = find = None
+
+    def search(self, query, limit=20):
+        self.asked.append(query)
+        if isinstance(self.songs, Exception):
+            raise self.songs
+        return self.songs
+
+
+def test_missing_song_is_taken_from_soundcloud(spotify, tmp_path):
+    _source, web, sound, store = spotify
+    spare = Spare()
+    source = SpotifySource(sound, web, store.get, store.__setitem__, spare)
+    spare.songs = [Track("soundcloud", "sc", "MACAN - Май", "Заливщик", duration=157.2)]
+    sound.songs = [RIGHT]
+    assert source.match(replace(WANTED, id=sid(3))).id == "right" and spare.asked == []     # есть в YouTube Music
+    sound.songs = [WRONG]
+    assert source.resolve(WANTED).uri.endswith("sc") and spare.resolved == ["sc"] and sound.resolved == []
+    assert not source.is_ready(WANTED) and not source.has_video(WANTED)
+    source.forget(WANTED)
+    source.download(WANTED, tmp_path, lambda f: None)
+    assert spare.folder and sound.folder is None
+    assert [t.source for t in source.candidates("Май")] == ["ytmusic", "soundcloud"]
+    again = SpotifySource(sound, web, store.get, store.__setitem__, spare)
+    assert again.known_match(WANTED).source == "soundcloud"
+
+
+def test_broken_soundcloud_does_not_matter(spotify):
+    _source, web, sound, store = spotify
+    spare = Spare()
+    spare.songs = ConnectionError("нет")
+    source = SpotifySource(sound, web, store.get, store.__setitem__, spare)
+    sound.songs = [replace(RIGHT, title="Май (что-то ещё тут)", duration=170.0)]
+    assert source.match(WANTED).source == "ytmusic" and spare.asked          # сомнительная, но другой нет
+    assert len(source.candidates("Май")) == 1
+    sound.songs = []
+    with pytest.raises(NotFound):
+        source.match(replace(WANTED, id=sid(4)))
+
+
 def test_old_rules_are_forgotten_but_own_choice_is_kept(spotify):
     source, _web, sound, store = spotify
     source._remember(WANTED, WRONG, by_hand=False)

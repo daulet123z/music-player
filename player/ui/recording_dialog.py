@@ -1,4 +1,4 @@
-"""«Выбрать другую запись»: какой песней YouTube Music играть песню Spotify.
+"""«Выбрать другую запись»: какой песней YouTube Music или SoundCloud играть песню Spotify.
 
 Плеер подбирает запись сам (player/matching.py), но иногда ошибается или не
 находит. Здесь человек ищет и выбирает её — выбор запоминается навсегда.
@@ -30,7 +30,7 @@ class RecordingDialog(QDialog):
         length = f"  •  {fmt(track.duration)}" if track.duration else ""
         about = QLabel(f"В Spotify: {track.artist} — {track.title}{length}")
         about.setTextFormat(Qt.TextFormat.PlainText)
-        hint = QLabel("Выбери, какой записью из YouTube Music её играть. Плеер запомнит выбор.", objectName="ConnectionAbout")
+        hint = QLabel("Выбери, какой записью из YouTube Music или SoundCloud её играть. Плеер запомнит выбор.", objectName="ConnectionAbout")
         self.edit = QLineEdit(f"{track.artist} {track.title}")
         self.edit.returnPressed.connect(self.search)
         self.list = QListWidget()
@@ -84,7 +84,9 @@ class RecordingDialog(QDialog):
             notes = [fmt(track.duration)] if track.duration else []
             if track.kind == "video":
                 notes.append("видео")
-            if self._current and track.id == self._current.id:
+            if track.source == "soundcloud":
+                notes.append("SoundCloud")
+            if self._current and (track.source, track.id) == (self._current.source, self._current.id):
                 notes.append("сейчас играет эта")
             self.list.addItem(QListWidgetItem(f"{track.title}\n{track.artist}" + "".join(f"  •  {n}" for n in notes)))
         self.status.setText("" if tracks else "Ничего не нашлось. Попробуй написать иначе.")
