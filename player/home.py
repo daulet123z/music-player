@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from .sources import BrowseItem, HomePage, HomeRow, Track
 
-FORMAT = 2          # поменялось, что кладём в страницу, — +1: сохранённая раньше не покажется
+FORMAT = 3          # поменялось, что кладём в страницу, — +1: сохранённая раньше не покажется
 FRESH = 30 * 60.0   # моложе получаса — при открытии вкладки не перезагружаем
 
 

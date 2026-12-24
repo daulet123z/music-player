@@ -117,6 +117,12 @@ def _same_length_and_title(wanted: Track, found: Track) -> bool:
                 and len(a.split()) >= 3 and _alike(a, b) >= 0.95 and _versions(wanted.title) == _versions(found.title))
 
 
+def song_key(track: Track) -> tuple[str, str]:
+    """Одна и та же песня на разных площадках и в разных написаниях — один ключ."""
+    names = _names(track)
+    return _title(track.title), names[0] if names else ""
+
+
 def score(wanted: Track, found: Track) -> float:
     """0…1: насколько found — та же запись, что wanted."""
     # И без приписок, и целиком: «Песенка - Уточнение» и «Песенка (Уточнение)» — одно и то же.

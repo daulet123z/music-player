@@ -83,7 +83,9 @@ class HomeState {
 
     private suspend fun show(new: HomePage?) {
         if (new != null && chip.isEmpty()) chips = new.chips
-        val same = new?.rows == page?.rows && new?.source == page?.source
+        // Свои ряды показали сразу, остальные приехали ниже — список с места не двигаем.
+        val shown = page?.rows?.map { it.title }.orEmpty()
+        val same = new?.source == page?.source && shown.isNotEmpty() && new?.rows?.take(shown.size)?.map { it.title } == shown
         page = new
         if (!same) list.scrollToItem(0)
     }

@@ -191,6 +191,9 @@ class HomeView(QWidget):
         if self._page and page and rows == self._page.rows and page.source == self._page.source:
             self._page = page
             return  # то же самое — не мигаем и не сбрасываем прокрутку
+        # Свои ряды показали сразу, а остальные приехали из сети ниже — прокрутку не трогаем.
+        shown = [r.title for r in self._page.rows] if self._page and page and self._page.source == page.source else []
+        keep = self.scroll.verticalScrollBar().value() if shown and [r.title for r in rows][:len(shown)] == shown else 0
         self._page = page
         for view in self.rows:
             self._body.removeWidget(view)
@@ -203,4 +206,4 @@ class HomeView(QWidget):
             view.grid.menu_requested.connect(self.menu_requested)
             self._body.insertWidget(i + 1, view)
             self.rows.append(view)
-        QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(0))
+        QTimer.singleShot(0, lambda: self.scroll.verticalScrollBar().setValue(keep))

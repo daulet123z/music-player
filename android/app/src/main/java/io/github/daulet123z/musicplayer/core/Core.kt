@@ -137,6 +137,9 @@ object Core {
     suspend fun setLiked(track: Track, liked: Boolean) =
         call { py.callAttr("set_liked", track.toJson().toString(), liked); Unit }
 
+    /** Песню послушали, а не пролистнули — в историю. */
+    suspend fun addPlay(track: Track) = call { py.callAttr("add_play", track.toJson().toString()); Unit }
+
     suspend fun playlists(): List<Playlist> = call {
         JSONArray(py.callAttr("playlists").toString()).objects { p ->
             p as JSONObject

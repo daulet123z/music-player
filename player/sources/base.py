@@ -10,7 +10,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:  # только для подсказок типов: lyrics сам импортирует sources
     from ..lyrics import Lyrics
@@ -223,6 +223,14 @@ class Source(ABC):
     def get_home(self, chip: str = "") -> HomePage:
         """Главная площадки. chip — параметр одной из кнопок HomePage.chips. Сеть — только из фона."""
         raise NotImplementedError(f"У источника {self.name} нет главной страницы")
+
+    def prepare_home(self, library: Any) -> None:
+        """Взять из библиотеки то, что нужно для своих рядов главной. Зовут перед local_home
+        и get_home из потока базы: в другом к ней обращаться нельзя."""
+
+    def local_home(self) -> HomePage | None:
+        """То, что можно показать до ответа сети; None — нечего."""
+        return None
 
     # --- Исполнители ---------------------------------------------------------------
 

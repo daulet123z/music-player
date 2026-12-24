@@ -67,6 +67,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(Recovery(player))
         player.addListener(Autoplay(player))
         player.addListener(NextLink(player))
+        player.addListener(History(player))
         effects = SoundEffects(player, scope).also(player::addListener)
         widget = WidgetUpdater(this, player, scope).also(player::addListener)
         player.addListener(ResumeSaver(this))
@@ -261,7 +262,34 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * История: песню слушали полминуты (или половину, если она короткая) — записываем.
+     * То же правило, что на ПК (player/history.py). Живёт в сервисе — считает и с выключенным экраном.
+     */
+    private inner class History(private val player: ExoPlayer) : Player.Listener {
+        private var noted = false  // этот запуск песни уже записан
+        private var watching: kotlinx.coroutines.Job? = null
+
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) { noted = false }  // и повтор — новый запуск
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            watching?.cancel()
+            if (!isPlaying) return
+            watching = scope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(3000)
+                    val item = player.currentMediaItem ?: continue
+                    val half = player.duration.takeIf { it != C.TIME_UNSET }?.div(2) ?: LISTENED_MS
+                    if (noted || player.currentPosition < minOf(LISTENED_MS, half)) continue
+                    noted = true
+                    runCatching { Core.addPlay(MediaItems.track(item)) }
+                }
+            }
+        }
+    }
+
     private companion object {
+        const val LISTENED_MS = 30_000L
         const val NETWORK_WAIT_MS = 10 * 60_000L
         val PARSE_ERRORS = setOf(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,

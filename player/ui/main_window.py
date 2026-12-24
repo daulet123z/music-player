@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 
 from ..engine import Engine
 from ..equalizer import EqualizerSettings
+from ..history import listened
 from ..home import FRESH, HomeCache
 from ..library import Library
 from ..desktop_lyrics import DesktopLyrics
@@ -237,6 +238,7 @@ class MainWindow(QMainWindow):
         self._video_loaded: Track | None = None  # чей клип сейчас загружен в mpv вместе со звуком
         self._video_adding = -1                  # запуск, к которому сейчас подключаем картинку
         self.video_window: VideoWindow | None = None
+        self._noted_request = -1         # какой запуск песни уже записан в историю
         self._offline_since: float | None = None  # с какого момента ждём сеть
         self._login_changes: dict[str, int] = {}  # площадка -> сколько раз меняли вход
         self._queue_source = ""          # откуда список в очереди («Любимые песни», радио…)
@@ -498,8 +500,12 @@ class MainWindow(QMainWindow):
         self._home_request += 1  # ответ на прежний запрос уже не нужен
         request = self._home_request
         saved = None if chip else self.home_cache.load(name)
-        if saved:
-            self._show_home(saved[0])
+        source = self.sources[name]
+        if not chip:
+            source.prepare_home(self.library)
+        local = None if saved or chip else source.local_home()
+        if saved or local:
+            self._show_home(saved[0] if saved else local)
         else:
             self.home_view.set_chips(self._home_chips.get(name, []), chip)
             self.home_view.set_note("")
@@ -507,8 +513,8 @@ class MainWindow(QMainWindow):
         if saved and saved[1] < FRESH and not force:
             self.home_view.set_status("")
             return
-        self.home_view.set_status("Обновляю…" if saved else "", busy=True)
-        source, login = self.sources[name], self._login_changes.get(name, 0)
+        self.home_view.set_status("Обновляю…" if saved or local else "", busy=True)
+        login = self._login_changes.get(name, 0)
 
         def fetch() -> HomePage:
             page = source.get_home(chip)
@@ -529,8 +535,8 @@ class MainWindow(QMainWindow):
             if request != self._home_request or self._closing:
                 return
             print(f"Главная {name}: {error}")
-            self.home_view.set_status("Не удалось обновить" if saved else "")
-            if not saved:
+            self.home_view.set_status("Не удалось обновить" if saved or local else "")
+            if not saved and not local:
                 self.home_view.show_page(None, "Не получилось загрузить — нет сети? Нажми «Обновить».")
         run_in_background(fetch, done, failed)
 
@@ -1475,6 +1481,7 @@ class MainWindow(QMainWindow):
     def _on_position(self, seconds: float) -> None:
         if not self._loading:
             self._last_position = seconds
+            self._note_listened(seconds)
             if self._lyrics_track is not None and self._lyrics_track == self.track:
                 self.lyrics_view.set_position(seconds)
             self.desktop_lyrics.set_position(seconds)
@@ -1485,6 +1492,13 @@ class MainWindow(QMainWindow):
         if not self.position_slider.isSliderDown():
             self.position_slider.setValue(int(seconds * 1000))
             self.time_label.setText(fmt(seconds))
+
+    def _note_listened(self, seconds: float) -> None:
+        """Послушали, а не пролистнули — в историю (один раз за запуск песни)."""
+        if self._noted_request != self._play_request and self.track is not None \
+                and listened(seconds, self.engine.duration or self.track.duration):
+            self._noted_request = self._play_request
+            self.library.add_play(self.track)
 
     def _on_duration(self, seconds: float) -> None:
         self.position_slider.setRange(0, int(seconds * 1000))

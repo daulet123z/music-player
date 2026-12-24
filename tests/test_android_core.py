@@ -180,6 +180,21 @@ def test_spotify_is_not_synced_on_every_start(core, monkeypatch):
     assert set(json.loads(core.sync_all(0))) == {"fake", "spotify"}     # а кнопкой — да
 
 
+def test_home_before_network_and_history(core):
+    from player.sources import BrowseItem, HomePage, HomeRow
+    page = HomePage("fake", [HomeRow("Свой", [BrowseItem("track", "v1", "Май", track=SONG)])], [], True)
+    assert core.home_saved("fake") == "null"                       # показать нечего
+    seen = []
+    core.fake.prepare_home = lambda library: seen.append(library.liked_tracks())
+    core.fake.local_home, core.fake.get_home = lambda: page, lambda chip="": page
+    quick = json.loads(core.home_saved("fake"))
+    assert quick["rows"][0]["items"][0]["track"]["id"] == "v1" and quick["fresh"] is False
+    core.home("fake")
+    assert json.loads(core.home_saved("fake"))["fresh"] is True and len(seen) == 2
+    core.add_play(json.dumps(core._track_dict(SONG)))
+    assert [t.id for t, _at, _n in core._db(lambda: core._library.last_plays("fake"))] == ["v1"]
+
+
 def test_playlists_have_covers(core):
     core.fake._account = "Я"
     core.sync("fake")

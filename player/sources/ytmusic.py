@@ -626,6 +626,12 @@ class YouTubeMusicSource(Source):
                   for r in albums if r.get("browseId")][:8]
         return items
 
+    def artist_face(self, name: str) -> str:
+        """Фото исполнителя с точно таким именем; "" — не нашлось."""
+        same = [r for r in self._yt.search(name, filter="artists", limit=3)
+                if (r.get("artist") or "").strip().casefold() == name.strip().casefold()]
+        return self._best_thumbnail(same[0]) if same else ""
+
     def _find_artist(self, name: str, exact: bool) -> str | None:
         results = self._yt.search(name, filter="artists", limit=5)
         same = [r for r in results if (r.get("artist") or "").strip().lower() == name.strip().lower()]

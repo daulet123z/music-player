@@ -149,15 +149,23 @@ def _home_dict(page, fresh: bool) -> dict:
 
 
 def home_saved(source: str) -> str:
-    """Главная, загруженная в прошлый раз (сеть не нужна), или null."""
+    """Главная, загруженная в прошлый раз (сеть не нужна), или null. Ещё не загружали —
+    то, что площадка умеет показать сразу (у Spotify — ряды из любимых песен)."""
     saved = _home.load(source)
-    return _dumps(_home_dict(saved[0], saved[1] < FRESH) if saved else None)
+    if saved:
+        return _dumps(_home_dict(saved[0], saved[1] < FRESH))
+    src = _source(source)
+    _db(lambda: src.prepare_home(_library))
+    local = src.local_home()
+    return _dumps(_home_dict(local, False) if local else None)
 
 
 def home(source: str, chip: str = "") -> str:
     """Главная площадки из сети; chip — параметр кнопки настроения из её же ответа."""
     login_no = _login_changes.get(source, 0)
-    page = _source(source).get_home(chip)
+    src = _source(source)
+    _db(lambda: src.prepare_home(_library))
+    page = src.get_home(chip)
     if not chip and login_no == _login_changes.get(source, 0):  # вход не сменили, пока грузилась
         _home.save(page)
     return _dumps(_home_dict(page, True))
@@ -355,6 +363,12 @@ def is_liked(track_json: str) -> bool:
 def set_liked(track_json: str, value: bool) -> None:
     track = track_from_json(track_json)
     _db(lambda: _library.set_liked(track, bool(value)))
+
+
+def add_play(track_json: str) -> None:
+    """Песню послушали (не пролистнули) — в историю. Она остаётся на телефоне."""
+    track = track_from_json(track_json)
+    _db(lambda: _library.add_play(track))
 
 
 def playlists() -> str:

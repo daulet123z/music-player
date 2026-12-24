@@ -144,8 +144,21 @@ CREATE TABLE playlist_pins (
     pinned_at REAL NOT NULL
 );
 """
+
+# Шаг 10: история — что и когда слушали (по-настоящему, а не пролистали). По ней
+# строятся ряды «Недавно играло» и «Давно не слушали». Никуда не отправляется.
+SCHEMA_V10 = """
+CREATE TABLE plays (
+    source    TEXT NOT NULL,
+    id        TEXT NOT NULL,
+    played_at REAL NOT NULL,
+    FOREIGN KEY (source, id) REFERENCES tracks (source, id)
+);
+CREATE INDEX plays_time ON plays (played_at);
+"""
+MAX_PLAYS = 20_000   # лет на десять; старше — забываем
 MIGRATIONS = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
-              SCHEMA_V8, SCHEMA_V9]  # шаг N = MIGRATIONS[N - 1]
+              SCHEMA_V8, SCHEMA_V9, SCHEMA_V10]  # шаг N = MIGRATIONS[N - 1]
 # «Не нашли текст» помним неделю: вдруг его потом добавят в базу.
 LYRICS_NOT_FOUND_TTL = 7 * 24 * 3600
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -525,6 +538,23 @@ class Library:
                 ORDER BY q.position"""
         )
         return [_row_to_track(r) for r in rows]
+
+    # --- История ------------------------------------------------------------------
+
+    def add_play(self, track: Track) -> None:
+        """Песню послушали (сколько это — LISTENED в player/history.py)."""
+        with self._db:
+            self._save_track(track)
+            self._db.execute("INSERT INTO plays VALUES (?, ?, ?)", (track.source, track.id, time.time()))
+            self._db.execute("DELETE FROM plays WHERE rowid <= (SELECT MAX(rowid) FROM plays) - ?", (MAX_PLAYS,))
+
+    def last_plays(self, source: str) -> list[tuple[Track, float, int]]:
+        """[(песня, когда слушали в последний раз, сколько раз)] — недавние первыми."""
+        rows = self._db.execute(
+            f"""SELECT {_TRACK_COLUMNS}, p.last, p.times FROM
+                  (SELECT source, id, MAX(played_at) AS last, COUNT(*) AS times FROM plays WHERE source = ? GROUP BY source, id) p
+                JOIN tracks t ON (t.source, t.id) = (p.source, p.id) ORDER BY p.last DESC""", (source,))
+        return [(_row_to_track(row[:-2]), row[-2], row[-1]) for row in rows]
 
     # --- Кэш текстов песен ------------------------------------------------------
 

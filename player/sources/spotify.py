@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import html
+import random
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import own_rows
 from ..matching import DOUBT, GOOD, SURE, VERSION, best, queries
 from .base import BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track, unique_items
 
@@ -26,6 +28,7 @@ LIKED_ID = "liked"
 LIKED_TITLE = "Любимые треки"
 PAGE = 100            # песен за один запрос
 ALBUM_PAGE = 50
+TASTES = 5            # к скольким любимым песням подбирать похожие для «Ещё в твоём вкусе»
 KEEP_OPEN = 75.0      # невидимое окно после карточки с главной ещё ждёт: следующая откроется сразу
 ALBUM = "album:"      # альбомы открываем как плейлисты, id — с этой пометкой
 ALBUM_TYPES = {"ALBUM": "Альбом", "SINGLE": "Сингл", "EP": "EP", "COMPILATION": "Сборник"}
@@ -125,6 +128,10 @@ class SpotifySource(Source):
         self._idle_timer: threading.Timer | None = None
         saved = load("matches")
         self._matches: dict[str, dict] = saved if isinstance(saved, dict) else {}
+        faces = load("faces")
+        self._faces: dict[str, str] = faces if isinstance(faces, dict) else {}   # исполнитель -> фото; "" — искали, нет
+        self._liked_songs: list[Track] = []
+        self._some: HomeRow | None = None    # случайные любимые, уже показанные до ответа сети
 
     # --- Какая это песня там, откуда играем ----------------------------------------------------
 
@@ -474,7 +481,67 @@ class SpotifySource(Source):
 
     # --- Главная -----------------------------------------------------------------------------------
 
+    def prepare_home(self, library: Any) -> None:
+        playlist = library.find_remote_playlist(self.name, LIKED_ID)
+        self._liked_songs = library.playlist_tracks(playlist) if playlist is not None else []
+
+    def local_home(self) -> HomePage | None:
+        if not self._liked_songs:
+            return None
+        self._some = own_rows.some_liked(self._liked_songs)
+        rows = [own_rows.top_artists(self._liked_songs, lambda name: self._faces.get(name, "")), self._some]
+        return HomePage(self.name, [r for r in rows if r.items], [], True)
+
+    def _own_rows(self) -> list[HomeRow]:
+        """Свои ряды — выше общих: Spotify знает только то, что слушали у него самого."""
+        liked, some = self._liked_songs, self._some
+        self._some = None
+        if not liked:
+            return []
+        artists = own_rows.top_artists(liked)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            similar = pool.map(self._similar, random.sample(liked, min(TASTES, len(liked))))
+            faces = dict(pool.map(lambda item: (item.title, self._face(item.title)), artists.items))
+            taste = own_rows.your_taste(liked, similar)
+        with self._lock:
+            if any(self._faces.get(name) != face for name, face in faces.items() if face is not None):
+                self._faces.update({name: face for name, face in faces.items() if face is not None})
+                self._save("faces", dict(self._faces))
+        rows = [own_rows.top_artists(liked, lambda name: faces.get(name) or ""), some or own_rows.some_liked(liked), taste]
+        return [r for r in rows if r.items]
+
+    def _similar(self, track: Track) -> list[Track]:
+        try:
+            return self.get_related(track, 12)
+        except Exception as err:   # одна песня не нашлась или сеть моргнула — хватит остальных
+            print(f"Spotify: похожие не подобрались ({type(err).__name__})")
+            return []
+
+    def _face(self, name: str) -> str | None:
+        """None — сейчас не узнать, спросим в другой раз."""
+        if name in self._faces:
+            return self._faces[name]
+        try:
+            return self._sound.artist_face(name)
+        except Exception as err:
+            print(f"Spotify: фото исполнителя не загрузилось ({type(err).__name__})")
+            return None
+
     def get_home(self, chip: str = "") -> HomePage:
+        """Свои ряды, а под ними — главная сайта. Сайт не ответил — хватит и своих."""
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            own = pool.submit(self._own_rows)
+            try:
+                page = self._site_home()
+            except Exception as err:
+                rows = own.result()
+                if not rows:
+                    raise
+                print(f"Spotify: главная сайта не загрузилась ({type(err).__name__}: {err}), показываю свои ряды")
+                return HomePage(self.name, rows, [], not self._dead)
+            return replace(page, rows=own.result() + page.rows)
+
+    def _site_home(self) -> HomePage:
         """Главная сайта: подборки, новинки, исполнители. Кнопок настроения у Spotify нет."""
         def read(web) -> dict:
             if not web.wait_for("home", timeout=0):
