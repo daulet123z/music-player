@@ -8,10 +8,12 @@
 Собрать exe и ярлык на рабочем столе: build.ps1 (как — в его начале).
 У exe ошибки пишутся в %LOCALAPPDATA%\\MusicPlayer\\player.log, итог --check — в check.log.
 """
+import os
 import sys
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths
+from PySide6.QtCore import QStandardPaths, QThreadPool
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -47,6 +49,19 @@ def redirect_output_to_log(name: str) -> None:
         pass
     log = open(log_dir / name, "w", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = log
+
+
+def finish(code: int) -> None:
+    """Выйти, не дожидаясь начатых поисков и загрузок (бывало — по полминуты без окна).
+
+    Всё нужное к этому времени сохранено. Несколько секунд даём только на то, что
+    в фоне дописывает файлы: например, обновлённый вход SoundCloud — он одноразовый."""
+    began = time.monotonic()
+    done = QThreadPool.globalInstance().waitForDone(5000)
+    print(f"Выход: фоновые дела {'закончены' if done else 'брошены'} за {time.monotonic() - began:.1f} с")
+    if sys.stdout:
+        sys.stdout.flush()
+    os._exit(code)   # sys.exit ждал бы все потоки до конца
 
 
 def self_check() -> int:
@@ -138,7 +153,7 @@ def main() -> None:
 
     code = app.exec()
     library.close()
-    sys.exit(code)
+    finish(code)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ $running = Get-Process MusicPlayer -ErrorAction SilentlyContinue
 if ($running) {
     Write-Host "Плеер запущен — закрываю его с сохранением…"
     Start-Process "$new\MusicPlayer.exe" "--quit" -Wait
-    $running | Wait-Process -Timeout 15 -ErrorAction SilentlyContinue
+    $running | Wait-Process -Timeout 40 -ErrorAction SilentlyContinue
     if (Get-Process MusicPlayer -ErrorAction SilentlyContinue) {
         throw "Плеер не закрылся. Выйдите из него: правый клик по значку в трее -> «Выход»."
     }
