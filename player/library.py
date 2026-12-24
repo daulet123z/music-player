@@ -450,6 +450,14 @@ class Library:
                 GROUP BY p.id ORDER BY pin.pinned_at IS NULL, pin.pinned_at DESC, p.created_at"""
         ).fetchall()
 
+    def playlist_covers(self) -> dict[int, str]:
+        """{id плейлиста: обложка его первого трека с картинкой}."""
+        # MIN(position) в SQLite: остальные колонки берутся из той же строки.
+        return {pid: url for pid, url, _ in self._db.execute(
+            """SELECT pt.playlist_id, t.thumbnail, MIN(pt.position) FROM playlist_tracks pt
+               JOIN tracks t ON (t.source, t.id) = (pt.source, pt.id)
+               WHERE t.thumbnail != '' GROUP BY pt.playlist_id""")}
+
     def pinned_playlists(self) -> set[int]:
         """id закреплённых плейлистов."""
         return {row[0] for row in self._db.execute(

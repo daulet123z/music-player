@@ -18,6 +18,7 @@ from ..browser_login import SITES, BrowserLogin, find_browser
 from ..login_transfer import make_payload
 from ..sources import Source
 from ..sources.soundcloud import LoginError, parse_credentials
+from .smooth import SmoothScroll
 from .tasks import run_in_background
 
 
@@ -124,6 +125,7 @@ class ConnectionsPage(QWidget):
         scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         body.setMinimumWidth(1)  # ширина — по окну, а не по кнопкам
         scroll.setWidget(body)
+        SmoothScroll(scroll)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(scroll)

@@ -13,9 +13,10 @@ from ..sources import HomePage, HomeRow, Source
 from .browse import ItemGrid
 from .icons import icon
 from .images import ImageLoader
+from .smooth import SmoothScroll
 
 
-class _ChipBar(QScrollArea):
+class ChipBar(QScrollArea):
     """Кнопки настроений в одну строку: не поместились — листаются колёсиком."""
 
     def __init__(self) -> None:
@@ -111,7 +112,7 @@ class HomeView(QWidget):
         for btn in (self.refresh_btn, *self.source_buttons.values()):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        self.chip_bar = _ChipBar()
+        self.chip_bar = ChipBar()
         self.chip_bar.hide()
 
         # Подсказка про вход: без него главная общая, с умершим — тоже.
@@ -137,6 +138,7 @@ class HomeView(QWidget):
         self.scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidget(body)
+        SmoothScroll(self.scroll)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 14, 10, 0)

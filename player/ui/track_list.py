@@ -30,6 +30,7 @@ from ..sources import Track
 from . import theme
 from .icons import icon
 from .images import ImageLoader, sized
+from .smooth import SmoothScroll
 
 LIST_ICON = 44   # размер обложки в списках, px
 HINT_DELAY_MS = 350  # мышь на строке дольше — готовим ссылку на трек заранее
@@ -248,7 +249,7 @@ class TrackList(QListWidget):
         self.setMouseTracking(True)           # чтобы подсветка под мышью работала
         # Выделение нескольких строк через Ctrl/Shift — чтобы действовать пачкой.
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        SmoothScroll(self)
         self.setIconSize(QSize(LIST_ICON, LIST_ICON))
         # Меню по правому клику строит окно (оно знает про плейлисты и лайки).
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

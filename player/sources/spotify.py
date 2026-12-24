@@ -330,7 +330,7 @@ class SpotifySource(Source):
             item = row.get("item") or {}
             data = item.get("data") or {}
             uri = data.get("uri") or item.get("_uri") or ""
-            if ":playlist:" in uri:
+            if ":playlist:" in uri and data.get("__typename") != "NotFound":   # удалённый, осталась только ссылка
                 found.setdefault(_last(uri), data.get("name") or "Без названия")
         return list(found.items())
 

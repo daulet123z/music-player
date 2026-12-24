@@ -146,6 +146,11 @@ def _home(p: QPainter) -> None:
                      (4.5, 21), (4.5, 11), (2, 11)), p.brush())
 
 
+def _library(p: QPainter) -> None:
+    # Закладка, как у «Библиотеки» в YouTube Music.
+    p.fillPath(_poly((5.5, 3), (18.5, 3), (18.5, 21.5), (12, 17), (5.5, 21.5)), p.brush())
+
+
 def _down(p: QPainter) -> None:
     p.fillPath(_poly((5, 8.5), (12, 16), (19, 8.5)), p.brush())
 
@@ -245,7 +250,7 @@ SHAPES: dict[str, Callable[[QPainter], None]] = {
     "lyrics": _lyrics,
     "play": _play, "pause": _pause, "prev": _prev, "next": _next,
     "volume": _volume, "queue": _queue, "folder": _folder,
-    "search": _search, "heart": _heart,
+    "library": _library, "search": _search, "heart": _heart,
 }
 
 
@@ -283,6 +288,17 @@ def offline_cover(px: int) -> QPixmap:
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor("#ffffff"))
     _downloaded(p)
+    p.end()
+    return pixmap
+
+
+def blank_cover(px: int) -> QPixmap:
+    """Плейлист без песен (или без единой обложки): тёмный квадрат и наушники."""
+    pixmap = QPixmap(px, px)
+    pixmap.fill(QColor("#242424"))
+    p = QPainter(pixmap)
+    side = round(px * 0.36)
+    icon("headphones", side, "#5a5a5a").paint(p, (px - side) // 2, (px - side) // 2, side, side)
     p.end()
     return pixmap
 

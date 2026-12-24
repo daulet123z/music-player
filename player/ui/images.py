@@ -22,6 +22,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetwork
 from ..sources.soundcloud import artwork
 
 _SIZE_IN_URL = re.compile(r"=w\d+-h\d+")
+_SPOTIFY_COVER = re.compile(r"(/ab67616d)(?:00004851|00001e02|0000b273)")   # только обложки альбомов
 
 
 def sized(url: str, px: int) -> str:
@@ -30,6 +31,9 @@ def sized(url: str, px: int) -> str:
     а для большой обложки 120px будет мыльной."""
     if "sndcdn.com" in url:  # у SoundCloud размер — в имени файла (-t500x500.jpg)
         return artwork(url, px)
+    if "i.scdn.co/image/" in url:  # у Spotify размер — в середине имени; есть 64, 300 и 640
+        size = "00004851" if px <= 120 else "00001e02" if px <= 300 else "0000b273"
+        return _SPOTIFY_COVER.sub(rf"\g<1>{size}", url, count=1)
     return _SIZE_IN_URL.sub(f"=w{px}-h{px}", url, count=1)
 
 

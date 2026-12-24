@@ -68,20 +68,23 @@ from ..version import app_version
 from . import theme
 from .bridge import EngineBridge
 from .browse import SMALL_COVER, ItemGrid
-from .collection import COVER, CollectionHeader, fmt_size
+from .collection import COVER, CollectionHeader, fmt_size, tracks_word
 from .connections import ConnectionsPage, LoginDialog, PhoneQrDialog, Platform
 from .downloads import DownloadManager
 from .labels import ElidedLabel
 from .mini_player import MiniPlayer
 from .equalizer_dialog import EqualizerDialog, SoundOptions
 from .home_view import HomeView
-from .icons import icon, liked_cover, offline_cover
+from .icons import blank_cover, icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
+from .library_view import LibraryCard, LibraryView
 from .lyrics_view import LyricsView
 from .media_keys import GlobalMediaKeys
 from .now_page import NowPage
 from .recording_dialog import RecordingDialog
+from .sidebar import PlaylistDelegate, group_item
 from .slider import JumpSlider
+from .smooth import SmoothScroll
 from .support_dialogs import AppCard, ReportDialog, ReportsDialog, UpdateDialog, error_text, open_download
 from .switch import SwitchRow
 from .system_media import SystemMediaControls
@@ -99,10 +102,11 @@ NETWORK_WAIT = 600       # с: сколько ждать, чтобы продо�
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
 NOW_PLAYING_ICON = 48  # обложка в панели плеера
 
-# Номера страниц в QStackedWidget (и строк бокового меню для первых двух).
-# Номер страницы = номер строки в верхнем меню (Главная, Поиск, Понравившиеся...);
-# страница плейлиста — последней: она открывается из списка плейлистов.
-PAGE_HOME, PAGE_SEARCH, PAGE_LIKED, PAGE_DOWNLOADS, PAGE_CONNECTIONS, PAGE_PLAYLIST, PAGE_ARTIST, PAGE_NOW = range(8)
+# Номера страниц в QStackedWidget. У первых пяти это и номер строки в верхнем
+# меню (Главная, Поиск, Библиотека...); остальные открываются из других мест.
+(PAGE_HOME, PAGE_SEARCH, PAGE_LIBRARY, PAGE_DOWNLOADS, PAGE_CONNECTIONS,
+ PAGE_PLAYLIST, PAGE_ARTIST, PAGE_NOW, PAGE_LIKED) = range(9)
+LIKED_CARD = "liked"   # карточка «Понравившиеся» в библиотеке; у плейлистов — их номер
 SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
 # Что даёт подключение — подпись на карточке площадки.
 PLATFORM_ABOUT = {
@@ -318,7 +322,7 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_home_page())      # PAGE_HOME
         self.pages.addWidget(self._build_search_page())    # PAGE_SEARCH
-        self.pages.addWidget(self._build_liked_page())     # PAGE_LIKED
+        self.pages.addWidget(self._build_library_page())   # PAGE_LIBRARY
         self.pages.addWidget(self._build_downloads_page()) # PAGE_DOWNLOADS
         self.pages.addWidget(self._build_connections_page())  # PAGE_CONNECTIONS
         self.pages.addWidget(self._build_playlist_page())  # PAGE_PLAYLIST
@@ -326,6 +330,7 @@ class MainWindow(QMainWindow):
         self.now_page = NowPage()
         self.now_page.video_toggled.connect(lambda _: self._sync_page_video())
         self.pages.addWidget(self.now_page)                # PAGE_NOW
+        self.pages.addWidget(self._build_liked_page())     # PAGE_LIKED
 
         self.queue_panel = self._build_queue_panel()
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -357,10 +362,10 @@ class MainWindow(QMainWindow):
     # --- Боковое меню -----------------------------------------------------------
 
     def _build_sidebar(self) -> QWidget:
-        # Два списка: разделы (Поиск, Понравившиеся) и плейлисты. Выделена
+        # Два списка: разделы (Поиск, Библиотека) и плейлисты. Выделена
         # всегда одна строка из двух списков — это поддерживает _sync_nav.
         self.nav_list = NavList(objectName="NavList")
-        for name, text in (("home", "Главная"), ("search", "Поиск"), ("heart", "Понравившиеся"), ("downloaded", "Скачанное"),
+        for name, text in (("home", "Главная"), ("search", "Поиск"), ("library", "Библиотека"), ("downloaded", "Скачанное"),
                            ("link", "Подключения")):
             self.nav_list.addItem(QListWidgetItem(icon(name, 20), text))
         # Высота — ровно под все разделы. Высоту строки (с отступами из стиля)
@@ -368,6 +373,8 @@ class MainWindow(QMainWindow):
         self.nav_list.setFixedHeight(self.nav_list.count() * self.nav_list.sizeHintForRow(0) + 6)
         self.nav_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav_list.currentRowChanged.connect(lambda row: row >= 0 and self._open_page(row))
+        # Из «Понравившихся» обратно в «Библиотеку»: строка та же, currentRowChanged не придёт.
+        self.nav_list.itemClicked.connect(lambda item: self._open_page(self.nav_list.row(item)))
 
         caption = QLabel("ПЛЕЙЛИСТЫ", objectName="SidebarCaption")
         self.playlists_list = NavList(objectName="PlaylistNav")
@@ -377,6 +384,9 @@ class MainWindow(QMainWindow):
         self.playlists_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.playlists_list.customContextMenuRequested.connect(self._show_playlist_menu)
         self.playlists_list.setIconSize(QSize(14, 14))  # булавка у закреплённых
+        self._playlist_delegate = PlaylistDelegate(self.playlists_list)
+        self.playlists_list.setItemDelegate(self._playlist_delegate)
+        SmoothScroll(self.playlists_list)
 
         new_btn = QPushButton("+   Новый плейлист", objectName="SidebarButton")
         new_btn.clicked.connect(lambda: self.create_playlist())
@@ -417,7 +427,7 @@ class MainWindow(QMainWindow):
                 if self.playlists_list.item(row).data(Qt.ItemDataRole.UserRole) == self._playlist_id:
                     self.playlists_list.setCurrentRow(row)
         else:
-            self.nav_list.setCurrentRow(page)
+            self.nav_list.setCurrentRow(PAGE_LIBRARY if page == PAGE_LIKED else page)
         for lst in (self.nav_list, self.playlists_list):
             lst.blockSignals(False)
 
@@ -607,6 +617,12 @@ class MainWindow(QMainWindow):
         column.addWidget(self.search_cards)
         column.addWidget(self.results_list, stretch=1)
         return self._page(top, body)
+
+    def _build_library_page(self) -> QWidget:
+        view = self.library_view = LibraryView(self.images, {LIKED_CARD: liked_cover(300)}, blank_cover(300))
+        view.opened.connect(self._open_library_card)
+        view.menu_requested.connect(self._library_menu)
+        return view
 
     def _build_liked_page(self) -> QWidget:
         self.liked_header = CollectionHeader()
@@ -1267,7 +1283,7 @@ class MainWindow(QMainWindow):
             return
         origin = self._now_origin
         if origin == PAGE_PLAYLIST and self._playlist_id is None:
-            origin = PAGE_LIKED  # плейлист тем временем удалили
+            origin = PAGE_LIBRARY  # плейлист тем временем удалили
         self._open_page(origin)
 
     def _on_page_changed(self, page: int) -> None:
@@ -1282,6 +1298,8 @@ class MainWindow(QMainWindow):
         self._sync_page_video()
         if page == PAGE_HOME:
             self.load_home()
+        elif page == PAGE_LIBRARY:
+            self._refresh_library()
 
     def _sync_page_video(self) -> None:
         """Клип на большом экране идёт, только пока его видно: ушли на другую
@@ -1841,6 +1859,7 @@ class MainWindow(QMainWindow):
         self.liked_list.set_tracks(tracks)
         self.liked_header.set_info("Автоплейлист", "Понравившиеся", tracks)
         self._update_like_button()
+        self._refresh_library()
 
     def _update_like_button(self) -> None:
         liked = self.track is not None and self.library.is_liked(self.track)
@@ -1977,14 +1996,7 @@ class MainWindow(QMainWindow):
         for source_name, items in groups.items():
             source = self.sources.get(source_name)
             title = source.title if source and source.title else source_name
-            header = QListWidgetItem(title.upper())
-            header.setFlags(Qt.ItemFlag.NoItemFlags)  # заголовок группы: не выбирается
-            font = header.font()
-            font.setPointSizeF(font.pointSizeF() * 0.8)
-            font.setBold(True)
-            header.setFont(font)
-            header.setForeground(QColor("#717171"))
-            self.playlists_list.addItem(header)
+            self.playlists_list.addItem(group_item(source_name, title, len(items)))
             for pid, name, count in items:
                 item = QListWidgetItem(name)
                 item.setData(Qt.ItemDataRole.UserRole, pid)
@@ -1992,10 +2004,61 @@ class MainWindow(QMainWindow):
                 self.playlists_list.addItem(item)
         self.playlists_list.blockSignals(False)
         if self._playlist_id is None and self.pages.currentIndex() == PAGE_PLAYLIST:
-            self.pages.setCurrentIndex(PAGE_LIKED)  # удалили последний плейлист
+            self.pages.setCurrentIndex(PAGE_LIBRARY)  # удалили последний плейлист
         if reload_open:
             self._show_playlist()
         self._sync_nav()
+        self._refresh_library()
+
+    # --- Библиотека ---
+
+    def _refresh_library(self) -> None:
+        """Карточки библиотеки — в том же порядке, что плейлисты в меню слева."""
+        if self.pages.currentIndex() != PAGE_LIBRARY:
+            return   # соберём, когда откроют
+        liked = len(self.library.liked_tracks())
+        cards = [LibraryCard(LIKED_CARD, "Понравившиеся", f"В плеере • {liked} {tracks_word(liked)}")]
+        pinned, covers = self.library.pinned_playlists(), self.library.playlist_covers()
+        groups: dict[str, list[LibraryCard]] = {}
+        for pid, name, count in self.library.playlists():
+            synced = self.library.playlist_synced(pid) or ""
+            amount = f"{count} {tracks_word(count)}"
+            card = LibraryCard(str(pid), name, f"{self._source_title(synced)} • {amount}" if synced else amount, synced,
+                               covers.get(pid, ""), pid in pinned)
+            if card.pinned or not synced:
+                cards.append(card)
+            if synced:
+                groups.setdefault(synced, [])
+                if not card.pinned:
+                    groups[synced].append(card)
+        for items in groups.values():
+            cards += items
+        self.library_view.set_cards(cards, [*((name, self._source_title(name)) for name in groups), ("", "Свои")])
+
+    def _open_library_card(self, card: str) -> None:
+        if card == LIKED_CARD:
+            self._open_page(PAGE_LIKED)
+            return
+        self._playlist_id = int(card)
+        self._show_playlist()
+        self._open_page(PAGE_PLAYLIST)
+
+    def _library_menu(self, card: str) -> None:
+        """Правый клик по карточке: включить, не открывая, или закрепить."""
+        menu = QMenu(self)
+        if card == LIKED_CARD:
+            tracks, name = self.library.liked_tracks(), "Понравившиеся"
+        else:
+            tracks = self.library.playlist_tracks(int(card))
+            name = next((n for pid, n, _ in self.library.playlists() if pid == int(card)), "")
+        if tracks:
+            menu.addAction("Играть", lambda: self.play_list(tracks, 0, name))
+            menu.addAction("Перемешать", lambda: self.play_shuffled(tracks, name))
+        if card != LIKED_CARD:
+            pinned = int(card) in self.library.pinned_playlists()
+            menu.addAction("Открепить" if pinned else "Закрепить", lambda: self.pin_playlist(int(card), not pinned))
+        if menu.actions():
+            menu.exec(QCursor.pos())
 
     def _show_playlist_menu(self, pos: QPoint) -> None:
         """Правый клик по плейлисту в боковом меню."""

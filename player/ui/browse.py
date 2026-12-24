@@ -15,11 +15,13 @@ from ..sources import BrowseItem
 from . import theme
 from .icons import icon
 from .images import ImageLoader, sized
+from .smooth import SmoothScroll
 
 CARD_COVER = 150
 SMALL_COVER = 112   # карточки в поиске — помельче, чтобы осталось место трекам
 ITEM_ROLE = Qt.ItemDataRole.UserRole
 PIXMAP_ROLE = Qt.ItemDataRole.UserRole + 1
+PIN_ROLE = Qt.ItemDataRole.UserRole + 2     # закреплён: в углу обложки — булавка
 
 
 def card_size(cover: int) -> QSize:
@@ -67,6 +69,13 @@ class CardDelegate(QStyledItemDelegate):
             painter.drawEllipse(badge)
             icon("play", 16).paint(painter, badge.adjusted(6, 6, -6, -6))
 
+        if index.data(PIN_ROLE):
+            badge = QRect(cover.right() - 32, cover.top() + 6, 26, 26)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 170))
+            painter.drawEllipse(badge)
+            icon("pin", 14).paint(painter, badge.adjusted(6, 6, -6, -6))
+
         text = QRect(cover.left(), cover.bottom() + 6, size, 20)
         font = QFont(option.font)
         font.setWeight(QFont.Weight.DemiBold)
@@ -110,7 +119,7 @@ class ItemGrid(QListWidget):
         self.setSpacing(8)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        SmoothScroll(self)
         self.itemClicked.connect(lambda it: self.opened.emit(it.data(ITEM_ROLE)))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
@@ -133,13 +142,19 @@ class ItemGrid(QListWidget):
             return
         super().wheelEvent(event)
 
-    def set_items(self, items: list[BrowseItem]) -> None:
+    def set_items(self, items: list[BrowseItem], pictures: dict[str, QPixmap] | None = None,
+                  pinned: set[str] | None = None) -> None:
+        """pictures — готовые картинки (id карточки -> картинка), их из сети не грузим."""
         self.clear()
         for browse in items:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, browse)
+            item.setData(PIN_ROLE, browse.id in (pinned or ()))
             item.setToolTip(f"{browse.title}\n{browse.subtitle}" if browse.subtitle else browse.title)
             self.addItem(item)
+            if pictures and browse.id in pictures:
+                item.setData(PIXMAP_ROLE, pictures[browse.id])
+                continue
             url = sized(browse.thumbnail, 300) if browse.thumbnail else ""
             if url:
                 # Карточек немного (до пары десятков) — грузим все сразу.

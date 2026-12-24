@@ -76,7 +76,8 @@ class Web:
         if name == "libraryV3":
             assert v["filters"] == ["Playlists"] and v["flatten"]
             rows = [{"item": {"_uri": f"spotify:playlist:{i}", "data": {"name": t}}} for i, (t, _) in self.library.items()]
-            return {"me": {"libraryV3": page([{"item": {"_uri": "spotify:folder:x", "data": {"name": "Папка"}}}, *rows])}}
+            gone = {"item": {"_uri": "spotify:playlist:" + sid(404), "data": {"__typename": "NotFound"}}}
+            return {"me": {"libraryV3": page([{"item": {"_uri": "spotify:folder:x", "data": {"name": "Папка"}}}, gone, *rows])}}
         playlist_id = v["uri"].rsplit(":", 1)[-1]
         if playlist_id in self.broken:
             raise sw.SpotifyWebError("ошибка 500")
