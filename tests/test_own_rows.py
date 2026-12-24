@@ -163,6 +163,26 @@ def test_window_writes_history_once_per_play(monkeypatch, tmp_path):
         w.close()
 
 
+@pytest.mark.parametrize("saved", [0, 35])
+def test_saved_volume_reaches_the_engine(monkeypatch, tmp_path, saved):
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QApplication
+    from player.engine import Engine
+    from player.sources.local import LocalFileSource
+    from player.ui import main_window as mw
+    QStandardPaths.setTestModeEnabled(True)
+    app = QApplication.instance() or QApplication([])
+    library = Library(tmp_path / "l.db")
+    library.set_setting("volume", saved)
+    w = mw.MainWindow(Engine(), {"local": LocalFileSource()}, library)
+    try:
+        assert w.engine.volume == saved == w.volume_slider.value()
+    finally:
+        w._quitting = True
+        monkeypatch.setattr(app, "quit", lambda: None, raising=False)
+        w.close()
+
+
 def test_home_view_keeps_place_when_rows_arrive_below():
     from PySide6.QtWidgets import QApplication
     from player.ui.home_view import HomeView

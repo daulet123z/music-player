@@ -2929,6 +2929,8 @@ class MainWindow(QMainWindow):
         # Через ползунок, а не engine.volume: ползунок сразу покажет значение
         # и сам передаст его в mpv (valueChanged -> _on_volume_slider).
         self.volume_slider.setValue(self.library.get_setting("volume", 70))
+        # Ползунок и так стоял на нуле — о «новом» нуле он не сообщит, и mpv играл бы на полную.
+        self.engine.volume = self.volume_slider.value()
         self.equalizer = EqualizerSettings.from_dict(self.library.get_setting("equalizer"))
         self.engine.set_equalizer(self.equalizer)
         self.eq_btn.setChecked(self.equalizer.enabled)
