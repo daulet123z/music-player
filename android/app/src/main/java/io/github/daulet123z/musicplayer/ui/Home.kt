@@ -61,7 +61,7 @@ class HomeState {
     suspend fun load() {
         if (source.isEmpty()) {
             val saved = runCatching { Core.setting("home_source") }.getOrDefault("").trim('"')
-            source = saved.takeIf { s -> SOURCES.any { it.first == s } } ?: SOURCES.first().first
+            source = saved.takeIf { s -> HOME_SOURCES.any { it.first == s } } ?: HOME_SOURCES.first().first
             return  // эффект запустится снова: сменилась площадка
         }
         val force = refresh != refreshed
@@ -129,7 +129,7 @@ fun HomeScreen(state: HomeState, onLogin: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SOURCES.forEach { (name, title) -> Chip(title, state.source == name) { state.pick(name) } }
+                HOME_SOURCES.forEach { (name, title) -> Chip(title, state.source == name) { state.pick(name) } }
             }
             if (state.loading && state.page != null) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -174,7 +174,7 @@ fun HomeScreen(state: HomeState, onLogin: () -> Unit) {
 @Composable
 private fun HomeNote(page: HomePage, onLogin: () -> Unit) {
     if (page.personal) return
-    val title = SOURCES.firstOrNull { it.first == page.source }?.second ?: page.source
+    val title = HOME_SOURCES.firstOrNull { it.first == page.source }?.second ?: page.source
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
                .background(Palette.Surface).padding(14.dp)) {
         Text(if (page.connected) "$title больше не принимает сохранённый вход, поэтому главная общая. Войди заново — появятся твои подборки."

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import html
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -19,12 +20,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..matching import DOUBT, GOOD, SURE, VERSION, best, queries
-from .base import Link, RemotePlaylist, Source, Stream, Track
+from .base import BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track, unique_items
 
 LIKED_ID = "liked"
 LIKED_TITLE = "Любимые треки"
 PAGE = 100            # песен за один запрос
+ALBUM_PAGE = 50
+KEEP_OPEN = 75.0      # невидимое окно после карточки с главной ещё ждёт: следующая откроется сразу
+ALBUM = "album:"      # альбомы открываем как плейлисты, id — с этой пометкой
+ALBUM_TYPES = {"ALBUM": "Альбом", "SINGLE": "Сингл", "EP": "EP", "COMPILATION": "Сборник"}
 _PLAYLIST = re.compile(r"(?:spotify:playlist:|open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?playlist/)([0-9A-Za-z]{22})")
+_ALBUM = re.compile(r"(?:^album:|spotify:album:|open\.spotify\.com/(?:intl-[\w-]+/)?(?:embed/)?album/)([0-9A-Za-z]{22})")
+_TAGS = re.compile(r"<[^>]+>")
 _ID = re.compile(r"[0-9A-Za-z]{22}")
 
 
@@ -44,8 +51,35 @@ def parse_cookies(text: str) -> dict[str, str]:
     return {name: cookies[name] for name in ("sp_dc", "sp_key") if cookies.get(name)}
 
 
-def _picture(sources: Any) -> str:
-    return max(sources or [{}], key=lambda s: s.get("width") or 0).get("url") or ""
+def _picture(sources: Any, enough: int = 0) -> str:
+    """Самая крупная картинка; enough — хватит и такой ширины (карточке 640 ни к чему)."""
+    sources = sorted(sources or [{}], key=lambda s: s.get("width") or 0)
+    return next((s for s in sources if enough and (s.get("width") or 0) >= enough), sources[-1]).get("url") or ""
+
+
+def _artist_names(data: dict) -> list[str]:
+    return [name for a in (data.get("artists") or {}).get("items") or [] if (name := (a.get("profile") or {}).get("name"))]
+
+
+def home_item(data: dict | None) -> BrowseItem | None:
+    """Карточка главной. None — то, чего плеер не играет (подкасты, книги, видео)."""
+    data = data or {}
+    ref, name, kind = _last(data.get("uri") or ""), data.get("name"), data.get("__typename")
+    if kind == "Artist":
+        name = (data.get("profile") or {}).get("name")
+        picture = ((data.get("visuals") or {}).get("avatarImage") or {}).get("sources")
+        return BrowseItem("artist", ref, name, "Исполнитель", _picture(picture, 300)) if ref and name else None
+    if not ref or not name:
+        return None
+    if kind == "Album":
+        names = [ALBUM_TYPES.get(data.get("albumType") or "", "Альбом"), ", ".join(_artist_names(data))]
+        return BrowseItem("album", ALBUM + ref, name, " • ".join(n for n in names if n),
+                          _picture((data.get("coverArt") or {}).get("sources"), 300))
+    if kind == "Playlist":
+        images = ((data.get("images") or {}).get("items") or [{}])[0].get("sources")
+        about = html.unescape(_TAGS.sub("", data.get("description") or "")).strip()   # в описаниях бывают ссылки
+        return BrowseItem("playlist", ref, name, about or "Плейлист", _picture(images, 300))
+    return None
 
 
 def _last(uri: str) -> str:
@@ -59,7 +93,7 @@ def to_track(wrapper: dict | None) -> Track | None:
     if not uri.startswith("spotify:track:") or not data.get("name"):
         return None
     album = data.get("albumOfTrack") or {}
-    names = [name for a in (data.get("artists") or {}).get("items") or [] if (name := (a.get("profile") or {}).get("name"))]
+    names = _artist_names(data)
     length = (data.get("trackDuration") or data.get("duration") or {}).get("totalMilliseconds")
     return Track("spotify", _last(uri), data["name"], ", ".join(names), album.get("name") or "",
                  length / 1000 if length else None, thumbnail=_picture((album.get("coverArt") or {}).get("sources")),
@@ -87,6 +121,8 @@ class SpotifySource(Source):
         self._lock = threading.Lock()
         self._one_window = threading.Lock()   # скрытый браузер — один за раз
         self._web: Any = None                 # он же, пока работает
+        self._idle: tuple[Any, dict[str, str]] | None = None   # открытое окно, которое ждёт следующей карточки
+        self._idle_timer: threading.Timer | None = None
         saved = load("matches")
         self._matches: dict[str, dict] = saved if isinstance(saved, dict) else {}
 
@@ -238,18 +274,73 @@ class SpotifySource(Source):
 
     @contextmanager
     def _browser(self, cookies: dict[str, str]):
-        with self._one_window, self._open_web(cookies) as web:
+        with self._one_window:
+            self._close_idle()
+            with self._open_web(cookies) as web:
+                self._web = web
+                try:
+                    yield web
+                finally:
+                    self._web = None
+
+    def _read(self, job: Callable[[Any], Any]) -> Any:
+        """Прочитать что-то одно (главную, альбом) — в ещё открытом окне, если оно есть.
+        Окно запускается секунд восемь, а карточки с главной открывают одну за другой."""
+        with self._lock:
+            cookies = {} if self._dead else dict(self._cookies)
+        with self._one_window:
+            if self._idle_timer:
+                self._idle_timer.cancel()
+            if self._idle and self._idle[1] == cookies:
+                self._web = self._idle[0]
+                try:
+                    result = job(self._web)
+                except Exception as err:   # окно могло закрыться, а ключ — устареть: ещё раз в новом
+                    print(f"Spotify: в открытом окне не вышло ({type(err).__name__}: {err}), открываю заново")
+                else:
+                    self._keep_idle()
+                    return result
+                finally:
+                    self._web = None
+            self._close_idle()
+            web = self._open_web(cookies)
+            web.__enter__()
             self._web = web
             try:
-                yield web
+                result = job(web)
+            except BaseException:
+                web.__exit__(None, None, None)
+                raise
             finally:
                 self._web = None
+            self._idle = (web, cookies)
+            self._keep_idle()
+            return result
+
+    def _keep_idle(self) -> None:
+        self._idle_timer = threading.Timer(KEEP_OPEN, self._idle_ended)
+        self._idle_timer.daemon = True
+        self._idle_timer.start()
+
+    def _idle_ended(self) -> None:
+        timer = threading.current_thread()
+        with self._one_window:
+            if timer is self._idle_timer:   # пока ждали очереди, окном не воспользовались снова
+                self._close_idle()
+
+    def _close_idle(self) -> None:
+        if self._idle_timer:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        idle, self._idle = self._idle, None
+        if idle:
+            idle[0].__exit__(None, None, None)
 
     def stop(self) -> None:
         """Плеер закрывают: недочитанное бросить, чтобы выход не ждал браузер."""
-        web = self._web
-        if web is not None:
-            web.stop()
+        for web in (self._web, (self._idle or [None])[0]):
+            if web is not None:
+                web.stop()
 
     # --- Плейлисты -------------------------------------------------------------------------------
 
@@ -291,9 +382,10 @@ class SpotifySource(Source):
         return result, failed
 
     @staticmethod
-    def _pages(web, name: str, variables: dict, pick: Callable[[dict], dict]) -> tuple[dict, list[dict]]:
+    def _pages(web, name: str, variables: dict, pick: Callable[[dict], dict],
+               size: int = PAGE) -> tuple[dict, list[dict]]:
         """Весь список по страницам: (первый ответ целиком, строки). pick находит в ответе {items, totalCount}."""
-        first = web.query(name, **variables, offset=0, limit=PAGE)
+        first = web.query(name, **variables, offset=0, limit=size)
         page = pick(first)
         items = list(page.get("items") or [])
         step = len(items)   # Spotify может отдавать меньше, чем просили
@@ -301,7 +393,7 @@ class SpotifySource(Source):
         if total and not step:   # не принять сбой за пустой плейлист: песни стёрлись бы и у нас
             raise ValueError(f"в списке {total} песен, но Spotify не прислал ни одной")
         if total > step:
-            rest = [{**variables, "offset": offset, "limit": PAGE} for offset in range(step, total, step)]
+            rest = [{**variables, "offset": offset, "limit": size} for offset in range(step, total, step)]
             for answer in web.query_many(name, rest):
                 items += pick(answer).get("items") or []
         return first, items
@@ -349,19 +441,61 @@ class SpotifySource(Source):
     def open_link(self, url: str) -> Link | None:
         if not re.search(r"(?:^|[/.])spotify\.(?:com|link)/", url):
             return None
-        found = _PLAYLIST.search(url)
-        if not found:
-            raise ValueError("Из Spotify по ссылке открываются только плейлисты")
-        return Link("playlist", self.name, found.group(1))
+        found, album = _PLAYLIST.search(url), _ALBUM.search(url)
+        if not found and not album:
+            raise ValueError("Из Spotify по ссылке открываются только плейлисты и альбомы")
+        return Link("playlist", self.name, found.group(1) if found else ALBUM + album.group(1))
 
     def get_playlist(self, ref: str) -> RemotePlaylist:
-        """Плейлист по ссылке. Открытые читаются и без входа."""
+        """Плейлист или альбом по ссылке. Открытые читаются и без входа."""
+        album = _ALBUM.search(ref)
+        if album:
+            return self._read(lambda web: self._album(web, album.group(1)))
         found = _PLAYLIST.search(ref)
         playlist_id = found.group(1) if found else ref.strip()
         if not _ID.fullmatch(playlist_id):
-            raise ValueError("Это не ссылка на плейлист Spotify (open.spotify.com/playlist/…)")
-        with self._lock:
-            cookies = {} if self._dead else dict(self._cookies)
-        with self._browser(cookies) as web:
-            web.open("/playlist/" + playlist_id)
+            raise ValueError("Это не ссылка на плейлист или альбом Spotify (open.spotify.com/playlist/…)")
+
+        def read(web) -> RemotePlaylist:
+            if not web.wait_for("fetchPlaylist", timeout=0):   # как сайт спрашивает плейлисты, ещё не видели
+                web.open("/playlist/" + playlist_id)
             return self._playlist(web, playlist_id)
+        return self._read(read)
+
+    def _album(self, web, album_id: str) -> RemotePlaylist:
+        if not web.wait_for("getAlbum", timeout=0):
+            web.open("/album/" + album_id)
+        first, items = self._pages(web, "getAlbum", {"uri": f"spotify:album:{album_id}"},
+                                   lambda d: d["albumUnion"].get("tracksV2") or {}, ALBUM_PAGE)
+        album = first["albumUnion"]
+        about = {"name": album.get("name"), "coverArt": album.get("coverArt")}   # у самих песен этого в ответе нет
+        rows = [{"data": {**(i.get("track") or {}), "albumOfTrack": about}} for i in items]
+        return self._remote(ALBUM + album_id, album.get("name") or "Альбом", rows)
+
+    # --- Главная -----------------------------------------------------------------------------------
+
+    def get_home(self, chip: str = "") -> HomePage:
+        """Главная сайта: подборки, новинки, исполнители. Кнопок настроения у Spotify нет."""
+        def read(web) -> dict:
+            if not web.wait_for("home", timeout=0):
+                web.open("/")
+            return web.query("home", sectionItemsLimit=20)
+        with self._lock:
+            personal = bool(self._cookies) and not self._dead
+        try:
+            sections = self._read(read)["home"]["sectionContainer"]["sections"]["items"]
+        except Exception as err:
+            if type(err).__name__ != "SignedOut":
+                raise
+            with self._lock:
+                self._dead = bool(self._cookies)
+            personal = False
+            sections = self._read(read)["home"]["sectionContainer"]["sections"]["items"]   # теперь — как гость
+        rows = []
+        for section in sections:
+            title = ((section.get("data") or {}).get("title") or {}).get("transformedLabel") or "Подборка"
+            items = unique_items(home_item((i.get("content") or {}).get("data"))
+                                 for i in (section.get("sectionItems") or {}).get("items") or [])
+            if items:
+                rows.append(HomeRow(title, items))
+        return HomePage(self.name, rows, [], personal)

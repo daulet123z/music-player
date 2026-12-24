@@ -50,7 +50,8 @@ class Web:
         if not self.signed_in:
             raise sw.SignedOut("Вход в Spotify больше не действует — войди заново")
         opened = any(p.startswith("/playlist/") for p in self.log)
-        here = {"libraryV3", "profileAttributes", *(["fetchLibraryTracks"] if self.old else ["fetchPlaylist"]),
+        here = {"libraryV3", "profileAttributes", *(["home"] if "/" in self.log else []),
+                *(["getAlbum"] if any(p.startswith("/album/") for p in self.log) else []), *(["fetchLibraryTracks"] if self.old else ["fetchPlaylist"]),
                 *(["fetchPlaylist"] if opened else [])}
         return next((n for n in names if n in here), "")
 
@@ -68,6 +69,11 @@ class Web:
 
         def page(rows):
             return {"items": rows[offset:offset + min(limit, self.cap)], "totalCount": len(rows)}
+        if name == "home":
+            return {"home": {"sectionContainer": {"sections": {"items": HOME}}}}
+        if name == "getAlbum":
+            songs = [{"track": {k: x for k, x in song(n).items() if k != "albumOfTrack"}} for n in range(60)]
+            return {"albumUnion": {"name": "Альбом", "coverArt": {"sources": [{"url": "обложка", "width": 640}]}, "tracksV2": page(songs)}}
         if name == "profileAttributes":
             return {"me": {"profile": {"name": "Даулет", "username": "u"}}}
         if name == "fetchLibraryTracks":
@@ -83,6 +89,23 @@ class Web:
             raise sw.SpotifyWebError("ошибка 500")
         title, songs = {**self.library, sid(999): ("Liked Songs", self.liked)}[playlist_id]
         return {"playlistV2": {"name": title, "content": page([{"itemV2": {"data": s}} for s in songs])}}
+
+
+def section(title, *items):
+    return {"data": {"title": {"transformedLabel": title}}, "sectionItems": {"items": [{"content": {"data": i}} for i in items]}}
+
+
+HOME = [
+    section("Новинки", {"__typename": "Album", "uri": "spotify:album:" + sid(1), "name": "Пластинка", "albumType": "SINGLE",
+                        "artists": {"items": [{"profile": {"name": "MACAN"}}]},
+                        "coverArt": {"sources": [{"url": "640", "width": 640}, {"url": "64", "width": 64}, {"url": "300", "width": 300}]}},
+            {"__typename": "Podcast", "uri": "spotify:show:" + sid(2), "name": "Подкаст"}),
+    section("Недавние", {"__typename": "List", "uri": "spotify:list:recents:main"}),       # пустой ряд не показываем
+    section("Для тебя", {"__typename": "Playlist", "uri": "spotify:playlist:" + sid(3), "name": "Микс",
+                         "description": 'Тут <a href="x">Шиза</a> &amp; другие', "images": {"items": [{"sources": [{"url": "м", "width": None}]}]}},
+            {"__typename": "Artist", "uri": "spotify:artist:" + sid(4), "profile": {"name": "Шиза"},
+             "visuals": {"avatarImage": {"sources": [{"url": "а", "width": 320}]}}}, None),
+]
 
 
 class Sound(Source):
@@ -227,6 +250,68 @@ def test_playlist_by_link(spotify):
     assert web.given == {}
     with pytest.raises(ValueError, match="не ссылка"):
         source.get_playlist("https://open.spotify.com/track/" + A)
+
+
+# --- Главная ---
+
+def test_home_rows(spotify):
+    source, web, *_ = spotify
+    page = source.get_home()
+    assert page.personal and page.chips == [] and [r.title for r in page.rows] == ["Новинки", "Для тебя"]
+    album, mix, artist = *page.rows[0].items, *page.rows[1].items
+    assert (album.kind, album.id, album.subtitle, album.thumbnail) == ("album", "album:" + sid(1), "Сингл • MACAN", "300")
+    assert (mix.kind, mix.id, mix.subtitle, mix.thumbnail) == ("playlist", sid(3), "Тут Шиза & другие", "м")
+    assert (artist.kind, artist.title, artist.thumbnail) == ("artist", "Шиза", "а")
+    source._close_idle()
+
+
+def test_home_window_waits_for_next_card(spotify, monkeypatch):
+    source, web, *_ = spotify
+    source.get_home()
+    album = source.get_playlist("album:" + sid(1))
+    assert (album.id, album.title, len(album.tracks), album.editable) == ("album:" + sid(1), "Альбом", 60, False)
+    assert album.tracks[0].album == "Альбом" and album.tracks[0].thumbnail == "обложка"
+    assert source.get_playlist(f"https://open.spotify.com/intl-ru/album/{sid(1)}?si=2").title == "Альбом"
+    source.get_home()
+    assert web.log == ["/", "/album/" + sid(1)]                    # одно окно и по одному переходу
+    source.get_account_playlists()                                  # синхронизации нужно своё
+    assert web.log[2:] == ["закрыт", "/collection/tracks", "закрыт"] and source._idle is None
+    monkeypatch.setattr("player.sources.spotify.KEEP_OPEN", 0.05)
+    source.get_home()
+    time.sleep(0.4)
+    assert web.log[-1] == "закрыт" and source._idle is None         # никто не пришёл — закрыли сами
+
+
+def test_broken_idle_window_is_replaced(spotify):
+    source, web, *_ = spotify
+    source.get_home()
+    query, web.query = web.query, lambda *a, **k: 1 / 0
+    original = web.__class__.__enter__
+    try:
+        web.__class__.__enter__ = lambda self: setattr(self, "query", query) or self   # новое окно — исправное
+        assert source.get_home().rows
+    finally:
+        web.__class__.__enter__ = original
+    assert web.log.count("закрыт") == 1
+    source._close_idle()
+
+
+def test_home_of_guest_and_after_dead_login(spotify):
+    source, web, *_ = spotify
+    source.logout()
+    assert source.get_home().rows and not source.get_home().personal and web.given == {}
+    source._close_idle()
+    source.restore_login({"cookies": {"sp_dc": "старый"}, "account": "Я"})
+    wait = web.wait_for
+
+    def dead(*names, **k):
+        if web.given:
+            raise sw.SignedOut("войди заново")
+        return wait(*names, **k)
+    web.wait_for = dead
+    page = source.get_home()
+    assert page.rows and not page.personal and source.login_dead    # общая главная вместо ошибки
+    source._close_idle()
 
 
 # --- Звук ---
@@ -466,7 +551,8 @@ def test_links_and_qr(spotify):
     source, *_ = spotify
     link = open_link(f"Послушай open.spotify.com/playlist/{A}?si=1", {"spotify": source})
     assert (link.kind, link.source, link.id) == ("playlist", "spotify", A)
-    with pytest.raises(ValueError, match="только плейлисты"):
+    assert open_link(f"https://open.spotify.com/album/{A}", {"spotify": source}).id == "album:" + A
+    with pytest.raises(ValueError, match="только плейлисты и альбомы"):
         open_link(f"https://open.spotify.com/track/{A}", {"spotify": source})
     with pytest.raises(LinkError):
         open_link("https://example.com/spotify", {"spotify": source})

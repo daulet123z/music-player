@@ -64,7 +64,11 @@ class SearchState {
     var pages by mutableStateOf<List<Page>>(emptyList())
 }
 
+/** Где ищем. У Spotify поиска нет: его песни играют отсюда же. */
 val SOURCES = listOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud")
+
+/** Чьи главные показываем. */
+val HOME_SOURCES = SOURCES + ("spotify" to "Spotify")
 
 @Composable
 fun SearchScreen(state: SearchState) {
