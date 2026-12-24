@@ -1,0 +1,78 @@
+# Сборка для iPhone: Mac у нас нет, поэтому собирает сервер GitHub.
+# Результат — во вкладке Actions: файл .ipa без подписи (подпишет программа
+# установки) и снимок приложения, запущенного в симуляторе.
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0          # номер версии — число коммитов, как у ПК и Android
+          persist-credentials: false
+
+      - name: Проект Xcode
+        run: |
+          brew install --quiet xcodegen
+          xcodegen generate
+          N=$(git rev-list --count HEAD)
+          echo "VERSION=MARKETING_VERSION=0.12.$N CURRENT_PROJECT_VERSION=$N" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Сборка для симулятора
+        run: |
+          xcodebuild -project MusicPlayer.xcodeproj -scheme MusicPlayer -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim \
+            -quiet CODE_SIGNING_ALLOWED=NO $VERSION build
+
+      - name: Запуск и снимок
+        run: |
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          found = [d for r, ds in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in ds if d['name'].startswith('iPhone')]
+          print(found[-1]['udid'])")
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" build/sim/Build/Products/Debug-iphonesimulator/MusicPlayer.app
+          xcrun simctl launch "$DEVICE" io.github.daulet123z.musicplayer
+          sleep 8
+          xcrun simctl io "$DEVICE" screenshot build/screen.png
+          # Упало сразу после запуска — это видно здесь, а не только на снимке.
+          xcrun simctl spawn "$DEVICE" launchctl list | grep io.github.daulet123z.musicplayer
+
+      - name: Сборка для iPhone (.ipa без подписи)
+        run: |
+          xcodebuild -project MusicPlayer.xcodeproj -scheme MusicPlayer -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/dev \
+            -quiet CODE_SIGNING_ALLOWED=NO $VERSION build
+          mkdir -p build/Payload
+          cp -R build/dev/Build/Products/Release-iphoneos/MusicPlayer.app build/Payload/
+          (cd build && zip -qry MusicPlayer.ipa Payload)
+          ls -la build/MusicPlayer.ipa
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ios
+          path: |
+            ios/build/MusicPlayer.ipa
+            ios/build/screen.png
+          if-no-files-found: warn
+          retention-days: 14

@@ -15,3 +15,7 @@ android/.idea/
 *.apk
 # Cloudflare: рабочие файлы wrangler
 .wrangler/
+# iOS: создаётся при сборке на сервере
+ios/*.xcodeproj/
+ios/MusicPlayer/Info.plist
+*.ipa
