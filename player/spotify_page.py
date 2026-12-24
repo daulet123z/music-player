@@ -15,6 +15,7 @@ from typing import Any
 SITE = "https://open.spotify.com"
 PAGE_TIMEOUT = 40.0    # сайт открылся и спросил то, что нам нужно
 QUERY_TIMEOUT = 40.0
+STUCK_AFTER = 18.0     # обычно вопрос приходит за 5–10 с
 AT_ONCE = 3            # запросов одновременно: сайт и сам шлёт по несколько
 RETRY_AFTER = (3.0, 8.0, 20.0)   # «слишком часто» — подождать и повторить
 CHANGED = "Сайт Spotify отвечает не так, как раньше: плееру нужно обновление"
@@ -92,6 +93,16 @@ class SpotifyPage:
                 raise SpotifyWebError("Остановлено")
             self._listen(min(left, 1.0))
         return found
+
+    def visit(self, path: str, name: str) -> None:
+        """Открыть страницу и дождаться её вопроса name. Бывает, что сайт замирает на полпути
+        (сеть моргнула) и вопроса не задаёт никогда — тогда открываем ещё раз."""
+        self.open(path)
+        if self.wait_for(name, timeout=STUCK_AFTER):
+            return
+        print(f"Spotify: страница замерла, открываю ещё раз; {self.describe()}")
+        self.open(path)
+        self.wait_for(name)   # не дождались и теперь — скажет query
 
     def query(self, name: str, **variables) -> dict:
         return self.query_many(name, [variables])[0]

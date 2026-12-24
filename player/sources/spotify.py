@@ -351,7 +351,7 @@ class SpotifySource(Source):
             return [], 0
         try:
             with self._browser(cookies) as web:
-                web.open("/collection/tracks")
+                web.visit("/collection/tracks", "libraryV3")
                 playlists, failed = self._own_playlists(web), 0
                 liked = self._liked(web, {playlist_id for playlist_id, _ in playlists})
                 result = [liked] if liked else []
@@ -458,13 +458,13 @@ class SpotifySource(Source):
 
         def read(web) -> RemotePlaylist:
             if not web.wait_for("fetchPlaylist", timeout=0):   # как сайт спрашивает плейлисты, ещё не видели
-                web.open("/playlist/" + playlist_id)
+                web.visit("/playlist/" + playlist_id, "fetchPlaylist")
             return self._playlist(web, playlist_id)
         return self._read(read)
 
     def _album(self, web, album_id: str) -> RemotePlaylist:
         if not web.wait_for("getAlbum", timeout=0):
-            web.open("/album/" + album_id)
+            web.visit("/album/" + album_id, "getAlbum")
         first, items = self._pages(web, "getAlbum", {"uri": f"spotify:album:{album_id}"},
                                    lambda d: d["albumUnion"].get("tracksV2") or {}, ALBUM_PAGE)
         album = first["albumUnion"]
@@ -478,7 +478,7 @@ class SpotifySource(Source):
         """Главная сайта: подборки, новинки, исполнители. Кнопок настроения у Spotify нет."""
         def read(web) -> dict:
             if not web.wait_for("home", timeout=0):
-                web.open("/")
+                web.visit("/", "home")
             return web.query("home", sectionItemsLimit=20)
         with self._lock:
             personal = bool(self._cookies) and not self._dead

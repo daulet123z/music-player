@@ -46,6 +46,10 @@ class Web:
     def open(self, path):
         self.log.append(path)
 
+    def visit(self, path, name):
+        self.open(path)
+        self.wait_for(name)
+
     def wait_for(self, *names, timeout=0):
         if not self.signed_in:
             raise sw.SignedOut("Вход в Spotify больше не действует — войди заново")
@@ -535,6 +539,16 @@ def test_phone_page(monkeypatch):
             page.query("libraryV3")
     assert window.log[0] == ("start", {"sp_dc": "старый"}) and window.log[-1] == "закрыто"
     assert '[{"offset": 50}]' in window.log[3]                       # повторили только неудавшийся
+
+
+def test_stuck_page_is_opened_again(monkeypatch, capsys):
+    monkeypatch.setattr(sp, "STUCK_AFTER", 0.5)
+    monkeypatch.setattr(sp, "PAGE_TIMEOUT", 0.5)
+    window = PhoneWindow([[["profileAttributes"], False]])
+    window.open = lambda url: (window.log.append(url), window.log.count(url) == 2 and window.states.insert(0, [["home"], False]))
+    with sp.PhonePage(window, {}) as page:
+        page.visit("/", "home")
+    assert window.log.count(sp.SITE + "/") == 2 and "замерла" in capsys.readouterr().out
 
 
 def test_phone_page_signed_out():
