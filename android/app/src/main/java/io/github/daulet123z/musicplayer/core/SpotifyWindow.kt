@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -68,6 +69,7 @@ class SpotifyWindow(context: Context) {
             val density = context.resources.displayMetrics.density
             val width = (1280 * density).toInt()
             val height = (900 * density).toInt()
+            view.layoutParams = ViewGroup.LayoutParams(width, height)
             view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                          View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
             view.layout(0, 0, width, height)

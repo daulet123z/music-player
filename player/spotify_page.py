@@ -50,6 +50,10 @@ class SpotifyPage:
         """Те же cookie, что нам дали, — в нынешнем виде: сайт их иногда продлевает."""
         raise NotImplementedError
 
+    def describe(self) -> str:
+        """Что с сайтом — одной строкой в журнал, без данных человека."""
+        return str(sorted(self._names()))
+
     def asked(self, name: str) -> dict:
         """С какими значениями сайт задал этот вопрос последний раз."""
         raise NotImplementedError
@@ -95,7 +99,7 @@ class SpotifyPage:
     def query_many(self, name: str, variables: list[dict]) -> list[dict]:
         """Повторить запрос сайта с другими значениями. Ответы — в том же порядке."""
         if not self.wait_for(name):
-            print(f"Spotify: сайт не прислал запрос {name}; видели: {sorted(self._names())}")   # в журнал — для починки
+            print(f"Spotify: сайт не прислал запрос {name}; {self.describe()}")   # в журнал — для починки
             raise SpotifyWebError(CHANGED)
         result: list[dict] = []
         for start in range(0, len(variables), AT_ONCE):
@@ -226,6 +230,10 @@ class PhonePage(SpotifyPage):
             self._seen = state[0]
             if state[1] is not None:
                 self._signed_in = not state[1]
+
+    def describe(self) -> str:
+        return str(self._run("[location.pathname, innerWidth, innerHeight, document.visibilityState, document.readyState, "
+                             "__mp.guest, Object.keys(__mp.q)]", 5))
 
     def asked(self, name: str) -> dict:
         return self._run(f"(__mp.q[{json.dumps(name)}] || {{b: {{}}}}).b.variables || {{}}", 10) or {}

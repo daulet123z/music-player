@@ -211,10 +211,12 @@ class SpotifySource(Source):
         cookies = parse_cookies(text)
         with self._browser(cookies) as web:
             web.open("/collection/tracks")
-            if not web.wait_for("libraryV3"):   # «Моя медиатека»; гостю её не откроют — будет SignedOut
-                raise LoginError("Spotify не отвечает. Попробуй ещё раз")
+            # Гостю сайт этого не спросит, а скажет, что он гость, — будет SignedOut. Молчит —
+            # вход всё равно сохраняем: sp_dc ставят только вошедшим, а плейлисты дочитает синхронизация.
             name = "аккаунт"
-            if web.wait_for("profileAttributes", timeout=3):
+            if not web.wait_for("profileAttributes"):
+                print(f"Spotify: вход не проверить: {web.describe()}")
+            else:
                 profile = (web.query("profileAttributes").get("me") or {}).get("profile") or {}
                 name = profile.get("name") or profile.get("username") or name
             cookies = web.cookies()

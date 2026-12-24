@@ -190,6 +190,12 @@ def test_login(spotify):
         parse_cookies("sp_key=k")
 
 
+def test_login_is_kept_when_site_is_silent(spotify):
+    source, web, *_ = spotify
+    web.wait_for, web.describe = lambda *names, **k: "", lambda: "тишина"
+    assert source.login("sp_dc=x")["account"] == "аккаунт" and source.account
+
+
 def test_dead_login_is_said(spotify):
     source, web, *_ = spotify
     web.signed_in = False
