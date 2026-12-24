@@ -2,6 +2,7 @@ package io.github.daulet123z.musicplayer.ui
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
@@ -132,6 +133,9 @@ fun WebLogin(site: LoginSite, onDone: (List<Account>) -> Unit, onCancel: () -> U
         Box(Modifier.fillMaxSize()) {
             AndroidView(factory = { context ->
                 WebView(context).apply {
+                    // Без явного размера окно сообщает сайту нулевую высоту: страница «во весь
+                    // экран» (Spotify) схлопывается и остаётся пустой, хотя загружена.
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     settings.javaScriptEnabled = true  // сайты без JS не работают
                     settings.domStorageEnabled = true
                     webViewClient = object : WebViewClient() {
