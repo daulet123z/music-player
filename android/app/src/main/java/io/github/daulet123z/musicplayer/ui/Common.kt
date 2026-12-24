@@ -39,7 +39,8 @@ import io.github.daulet123z.musicplayer.core.Track
 
 /** Обложка; пока грузится или её нет — серый квадрат с нотой. */
 @Composable
-fun Cover(url: String, size: Dp, corner: Dp = 4.dp, modifier: Modifier = Modifier) {
+fun Cover(address: String, size: Dp, corner: Dp = 4.dp, modifier: Modifier = Modifier) {
+    val url = if (size <= 132.dp) smallCover(address) else address
     Box(
         modifier.size(size).clip(RoundedCornerShape(corner)).background(Palette.Surface),
         contentAlignment = Alignment.Center,
@@ -50,6 +51,9 @@ fun Cover(url: String, size: Dp, corner: Dp = 4.dp, modifier: Modifier = Modifie
         }
     }
 }
+
+/** Обложка Spotify приходит 640×640 — для строк списка берём 300×300: их бывает под тысячу. */
+private fun smallCover(url: String) = url.replace("/ab67616d0000b273", "/ab67616d00001e02")
 
 private val YOUTUBE_FRAME = Regex("""^https?://i\.ytimg\.com/vi(?:_webp)?/([\w-]+)/""")
 private val GOOGLE_SIZE = Regex("""=w\d+-h\d+""")

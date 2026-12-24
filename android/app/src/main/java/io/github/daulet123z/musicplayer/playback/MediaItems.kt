@@ -53,6 +53,16 @@ object MediaItems {
             .setUri(uri.buildUpon().appendQueryParameter("p", "1").build()).build()
     }
 
+    /**
+     * Наоборот: песня Spotify, для которой нашлась запись в SoundCloud, — это HLS.
+     * Заранее не узнать: запись подбирается, когда песню открывают.
+     */
+    fun hls(item: MediaItem): MediaItem {
+        val uri = item.localConfiguration?.uri ?: return item
+        return item.buildUpon().setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setUri(uri.buildUpon().appendQueryParameter("h", "1").build()).build()
+    }
+
     /** Элемент от экрана (у него только mediaId) -> полный элемент. */
     fun complete(item: MediaItem): MediaItem = build(track(item))
 

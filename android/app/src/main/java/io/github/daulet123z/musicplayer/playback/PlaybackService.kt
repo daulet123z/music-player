@@ -137,7 +137,8 @@ class PlaybackService : MediaSessionService() {
     /**
      * Что делать при ошибке:
      *  - ссылка протухла (403/404/410) — забыть её и открыть трек заново (один раз);
-     *  - SoundCloud прислал не HLS, а обычный файл — переоткрыть как файл;
+     *  - SoundCloud прислал не HLS, а обычный файл — переоткрыть как файл; песня
+     *    Spotify нашлась в SoundCloud — наоборот, как HLS;
      *  - нет сети — остаться на этой песне и продолжить, когда сеть появится
      *    (не позже чем через 10 минут: музыка не должна внезапно заиграть через час);
      *  - остальное (трек недоступен) — перейти к следующему, но не больше трёх подряд.
@@ -167,6 +168,12 @@ class PlaybackService : MediaSessionService() {
                 http == null && !network.online() -> waitForNetwork(item)
                 error.errorCode in PARSE_ERRORS && item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8 -> {
                     player.replaceMediaItem(index, MediaItems.progressive(item))
+                    player.seekTo(index, position)
+                    player.prepare()
+                }
+                error.errorCode in PARSE_ERRORS && item.localConfiguration?.mimeType == null
+                    && MediaItems.track(item).source == "spotify" -> {
+                    player.replaceMediaItem(index, MediaItems.hls(item))
                     player.seekTo(index, position)
                     player.prepare()
                 }

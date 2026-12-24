@@ -16,7 +16,7 @@ from .sources import Link, Source
 # Ссылка целиком (до пробела) или адрес без https:// — его тоже иногда копируют.
 _URL = re.compile(
     r"https?://\S+"
-    r"|(?:(?:www|m|music|on)\.)?(?:youtube\.com|youtu\.be|soundcloud\.com)/\S*",
+    r"|(?:(?:www|m|music|on)\.)?(?:youtube\.com|youtu\.be|soundcloud\.com|open\.spotify\.com)/\S*",
     re.IGNORECASE,
 )
 
@@ -43,4 +43,4 @@ def open_link(text: str, sources: Mapping[str, Source]) -> Link:
         link = source.open_link(url)
         if link is not None:
             return link
-    raise LinkError("Это не ссылка YouTube Music или SoundCloud")
+    raise LinkError("Это не ссылка YouTube Music, SoundCloud или Spotify")

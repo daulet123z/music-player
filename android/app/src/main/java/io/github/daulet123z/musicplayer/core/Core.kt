@@ -32,7 +32,7 @@ object Core {
         call {
             if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
             py = Python.getInstance().getModule("core")
-            accounts(py.callAttr("start", context.filesDir.absolutePath, KeystoreCipher()).toString())
+            accounts(py.callAttr("start", context.filesDir.absolutePath, KeystoreCipher(), null, SpotifyWindow(context)).toString())
         }
     }
 
@@ -100,6 +100,15 @@ object Core {
     /** Страница трека на площадке ("" — нет) — открыть в её приложении. */
     suspend fun trackUrl(track: Track): String = call { py.callAttr("track_url", track.toJson().toString()).toString() }
 
+    /** Из чего выбрать запись для песни Spotify; второе — «площадка:id» той, что играет сейчас ("" — нет). */
+    suspend fun recordings(track: Track, query: String): Pair<List<Track>, String> = call {
+        val o = JSONObject(py.callAttr("recordings", track.toJson().toString(), query).toString())
+        Track.list(o.getJSONArray("tracks").toString()) to o.getString("current")
+    }
+
+    suspend fun chooseRecording(track: Track, chosen: Track) =
+        call { py.callAttr("choose_recording", track.toJson().toString(), chosen.toJson().toString()); Unit }
+
     /** Ссылка протухла — следующий resolve возьмёт свежую. */
     suspend fun forget(track: Track) = call { py.callAttr("forget", track.toJson().toString()); Unit }
 
@@ -133,7 +142,7 @@ object Core {
             p as JSONObject
             Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"),
                      if (p.isNull("synced")) null else p.getString("synced"), p.optBoolean("remote"),
-                     p.optBoolean("editable", true), p.optBoolean("pinned"))
+                     p.optBoolean("editable", true), p.optBoolean("pinned"), p.optString("cover"))
         }
     }
 

@@ -75,6 +75,8 @@ dependencies {
     // Сканер тянет старый Fragment, с которым запросы разрешений работают с ошибками.
     constraints { implementation("androidx.fragment:fragment:1.8.9") }
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
+    // Невидимое окно с сайтом Spotify: скрипт до загрузки страницы и свои cookie
+    implementation("androidx.webkit:webkit:1.18.0")
     // Синхронизация плейлистов раз в 3 часа, даже когда приложение закрыто
     implementation("androidx.work:work-runtime-ktx:2.12.0")
 }

@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from player import spotify_web as sw
+from player import spotify_page as sp, spotify_web as sw
 from player.sources import Source, Stream, Track
 from player.sources.spotify import LIKED_ID, LoginError, NotFound, SpotifySource, parse_cookies, to_track
 
@@ -350,7 +350,7 @@ def page_request(name, **variables):
 
 @pytest.fixture
 def web(monkeypatch):
-    monkeypatch.setattr(sw, "RETRY_AFTER", (0.0, 0.0))
+    monkeypatch.setattr(sp, "RETRY_AFTER", (0.0, 0.0))
 
     def make(answers, cookies=None):
         browser = sw.SpotifyWeb(cookies or {})
@@ -392,7 +392,7 @@ def test_guest_page_means_signed_out(web):
 
 
 def test_stop_ends_waiting(web, monkeypatch):
-    monkeypatch.setattr(sw, "RETRY_AFTER", (30.0,))
+    monkeypatch.setattr(sp, "RETRY_AFTER", (30.0,))
     browser, socket = web([(429, "")])
     socket.queue.append(page_request("q"))
     threading.Timer(0.1, browser.stop).start()
@@ -400,6 +400,72 @@ def test_stop_ends_waiting(web, monkeypatch):
     with pytest.raises(sw.SpotifyWebError):
         browser.query("q")
     assert time.monotonic() - began < 5
+
+
+# --- Окно на телефоне ---
+
+class PhoneWindow:
+    """Вместо core/SpotifyWindow.kt: state — что видит скрипт на странице по очереди опросов."""
+
+    def __init__(self, states, answers=()):
+        self.states, self.answers, self.log = list(states), list(answers), []
+
+    def start(self, cookies, script, blocked):
+        assert "__mp" in script and __import__("re").search(blocked, "https://i.scdn.co/image/x")
+        assert not __import__("re").search(blocked, "https://api-partner.spotify.com/pathfinder/v2/query")
+        self.log.append(("start", json.loads(cookies)))
+
+    def open(self, url):
+        self.log.append(("open", url))
+
+    def run(self, code, ms):
+        if code.startswith("__mp.ask("):
+            self.log.append(code)
+            return json.dumps(self.answers.pop(0)) if self.answers else ""
+        return json.dumps(self.states.pop(0) if len(self.states) > 1 else self.states[0])
+
+    def cookies(self):
+        return json.dumps({"sp_dc": "новый", "чужое": "x"})
+
+    def close(self):
+        self.log.append("закрыто")
+
+
+def test_phone_page(monkeypatch):
+    monkeypatch.setattr(sp, "RETRY_AFTER", (0.0,))
+    ok = [200, '{"data": {"n": 1}}']
+    window = PhoneWindow([None, [[], None], [["libraryV3"], False]], [[ok, [429, ""]], [ok]])
+    with sp.PhonePage(window, {"sp_dc": "старый"}) as page:
+        page.open("/collection/tracks")
+        assert page.wait_for("нет", "libraryV3", timeout=5) == "libraryV3"
+        assert page.query_many("libraryV3", [{"offset": 0}, {"offset": 50}]) == [{"n": 1}] * 2
+        assert page.cookies() == {"sp_dc": "новый"}
+        with pytest.raises(sp.SpotifyWebError):                      # окно не ответило
+            page.query("libraryV3")
+    assert window.log[0] == ("start", {"sp_dc": "старый"}) and window.log[-1] == "закрыто"
+    assert '[{"offset": 50}]' in window.log[3]                       # повторили только неудавшийся
+
+
+def test_phone_page_signed_out():
+    window = PhoneWindow([[[], True]])
+    with pytest.raises(sp.SignedOut):
+        with sp.PhonePage(window, {"sp_dc": "старый"}) as page:
+            page.wait_for("libraryV3", timeout=5)
+    assert window.log[-1] == "закрыто"
+
+
+def test_links_and_qr(spotify):
+    from player.links import LinkError, open_link
+    from player.login_transfer import spotify_login_text
+    source, *_ = spotify
+    link = open_link(f"Послушай open.spotify.com/playlist/{A}?si=1", {"spotify": source})
+    assert (link.kind, link.source, link.id) == ("playlist", "spotify", A)
+    with pytest.raises(ValueError, match="только плейлисты"):
+        open_link(f"https://open.spotify.com/track/{A}", {"spotify": source})
+    with pytest.raises(LinkError):
+        open_link("https://example.com/spotify", {"spotify": source})
+    secret = {"cookies": {"sp_dc": "AQ=x", "sp_key": "k"}, "account": "Я"}
+    assert parse_cookies(spotify_login_text(secret)) == secret["cookies"]
 
 
 # --- Окно ---
@@ -440,7 +506,7 @@ def test_window_syncs_and_waits_between(window):
     w._sync_all()
     assert [(n, c) for _, n, c in w.library.playlists()] == [("Любимые треки", 7), ("Первый", 120), ("Второй", 1)]
     card = w.connections_page.cards["spotify"]
-    assert "Подключено: Я" in card.status.text() and card.phone_btn.isHidden()
+    assert "Подключено: Я" in card.status.text() and not card.phone_btn.isHidden()
     web.log.clear()
     w._sync_all()
     assert web.log == []                                   # три часа не прошли

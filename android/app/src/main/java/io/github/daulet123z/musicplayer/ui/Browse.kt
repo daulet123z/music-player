@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -139,13 +140,17 @@ private fun CollectionContent(item: BrowseItem, playlist: RemotePlaylist) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Cover(item.thumbnail, 200.dp, corner = 8.dp)
+                // Открыли по ссылке — обложки у карточки нет, берём у первой песни.
+                Cover(item.thumbnail.ifEmpty { tracks.firstOrNull { it.thumbnail.isNotEmpty() }?.thumbnail.orEmpty() }, 200.dp, corner = 8.dp)
                 Spacer(Modifier.height(12.dp))
                 Text(playlist.title.ifEmpty { item.title }, color = Palette.Text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(listOf(item.subtitle, "${tracks.size} треков").filter { it.isNotEmpty() }.joinToString(" • "),
+                // Подпись карточки часто уже со счётом («1 320 треков») — второй раз не пишем.
+                Text(listOf(item.subtitle, if ("трек" in item.subtitle) "" else "${tracks.size} ${tracksWord(tracks.size)}")
+                         .filter { it.isNotEmpty() }.joinToString(" • "),
                      color = Palette.Text2, fontSize = 14.sp)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("Слушать", AppIcons.Play) { if (tracks.isNotEmpty()) NowPlaying.play(tracks, 0) }
                     PillButton("Вперемешку", AppIcons.Shuffle, primary = false) {
                         if (tracks.isNotEmpty()) NowPlaying.play(tracks.shuffled(), 0)

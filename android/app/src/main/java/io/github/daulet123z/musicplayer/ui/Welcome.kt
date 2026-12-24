@@ -44,7 +44,7 @@ suspend fun needsWelcome(): Boolean {
     return newcomer
 }
 
-/** Первый запуск: подключить YouTube Music и SoundCloud или пропустить. onDone(true) — что-то подключили. */
+/** Первый запуск: подключить YouTube Music, SoundCloud, Spotify или пропустить. onDone(true) — что-то подключили. */
 @Composable
 fun WelcomeScreen(onDone: (connected: Boolean) -> Unit) {
     val state = remember { AccountsState() }
@@ -73,7 +73,7 @@ fun WelcomeScreen(onDone: (connected: Boolean) -> Unit) {
         Spacer(Modifier.height(16.dp))
         Text("Подключи свою музыку", color = Palette.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text("Твои плейлисты появятся здесь сами. Можно подключить один аккаунт или оба.",
+        Text("Твои плейлисты появятся здесь сами. Можно подключить один аккаунт или несколько.",
              color = Palette.Text2, fontSize = 15.sp, textAlign = TextAlign.Center,
              modifier = Modifier.padding(horizontal = 32.dp))
         Spacer(Modifier.height(20.dp))
@@ -114,4 +114,5 @@ fun WelcomeScreen(onDone: (connected: Boolean) -> Unit) {
 private val WELCOME_HINTS = mapOf(
     "ytmusic" to "Вход на странице Google. Пароль приложение не видит.",
     "soundcloud" to "Вход на сайте SoundCloud. Надёжнее по почте и паролю: через Google может не пустить.",
+    "spotify" to "Вход на сайте Spotify. Premium не нужен: песни играют из YouTube Music и SoundCloud.",
 )

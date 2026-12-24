@@ -118,7 +118,7 @@ data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: S
 data class Playlist(
     val id: Int, val name: String, val count: Int, val synced: String?,
     val remote: Boolean = false, val editable: Boolean = true,
-    val pinned: Boolean = false,
+    val pinned: Boolean = false, val cover: String = "",
 ) {
     /** Свой — его можно переименовать, менять песни, удалить. */
     val own get() = synced == null

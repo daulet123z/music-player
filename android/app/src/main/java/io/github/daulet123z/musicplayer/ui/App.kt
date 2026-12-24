@@ -155,6 +155,7 @@ fun App(startTab: Int = HOME_TAB) {
             FullPlayer(onClose = { fullPlayer = false })
         }
         TrackMenuSheet()
+        RecordingSheet()
         UpdateDialog()
         if (!Updates.asking) ReportNewsDialog()  // два окна сразу — путаница
     }

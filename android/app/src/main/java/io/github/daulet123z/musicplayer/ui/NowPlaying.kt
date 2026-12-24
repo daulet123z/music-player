@@ -155,6 +155,19 @@ object NowPlaying {
         c.addMediaItem(item(track))
     }
 
+    /** Песне Spotify выбрали другую запись: играет — открыть заново, уже её. */
+    fun reload(changed: Track) {
+        val c = controller ?: return
+        if (track != changed) return
+        val i = c.currentMediaItemIndex
+        // Новый элемент рядом, а не замена: на том же адресе плеер доиграл бы прежнюю запись.
+        c.addMediaItem(i + 1, item(changed))
+        c.seekTo(i + 1, 0)
+        c.removeMediaItem(i)
+        c.wake()
+        c.play()
+    }
+
     fun toggle() {
         val c = controller ?: return
         if (c.isPlaying) c.pause()

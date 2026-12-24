@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..matching import DOUBT, GOOD, SURE, VERSION, best, queries
-from .base import RemotePlaylist, Source, Stream, Track
+from .base import Link, RemotePlaylist, Source, Stream, Track
 
 LIKED_ID = "liked"
 LIKED_TITLE = "Любимые треки"
@@ -343,6 +343,14 @@ class SpotifySource(Source):
     def _remote(playlist_id: str, title: str, rows: list) -> RemotePlaylist:
         tracks = [t for t in map(to_track, rows) if t]
         return RemotePlaylist("spotify", playlist_id, title, tracks, len(rows) - len(tracks), editable=False)
+
+    def open_link(self, url: str) -> Link | None:
+        if not re.search(r"(?:^|[/.])spotify\.(?:com|link)/", url):
+            return None
+        found = _PLAYLIST.search(url)
+        if not found:
+            raise ValueError("Из Spotify по ссылке открываются только плейлисты")
+        return Link("playlist", self.name, found.group(1))
 
     def get_playlist(self, ref: str) -> RemotePlaylist:
         """Плейлист по ссылке. Открытые читаются и без входа."""

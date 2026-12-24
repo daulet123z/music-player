@@ -264,6 +264,8 @@ fun ConnectionsScreen() {
 private val HINTS = mapOf(
     "ytmusic" to "«Войти» — вход на странице Google. Если Google не пускает — «QR с ПК»: Music Player на ПК → Подключения → «QR для телефона».",
     "soundcloud" to "«Войти» — вход на сайте SoundCloud. Если входишь через Google и он не пускает — «QR с ПК».",
+    "spotify" to "Плейлисты и любимые треки. Premium не нужен: песни играют из YouTube Music и SoundCloud. " +
+        "Входишь в Spotify через Google — надёжнее «QR с ПК».",
 )
 
 /**

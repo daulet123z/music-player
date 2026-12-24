@@ -18,7 +18,6 @@ import json
 import os
 import subprocess
 import tempfile
-import threading
 import time
 from ctypes import wintypes
 from typing import Any
@@ -26,37 +25,25 @@ from typing import Any
 import requests
 
 from .browser_login import _free_port, _remove, _remove_old_profiles, find_browser
+from .spotify_page import PAGE_TIMEOUT, QUERY_TIMEOUT, SITE, SignedOut, SpotifyPage, SpotifyWebError  # noqa: F401
 
-SITE = "https://open.spotify.com"
 PROFILE_PREFIX = "musicplayer-web-"
 START_TIMEOUT = 20.0   # запуск браузера
-PAGE_TIMEOUT = 40.0    # сайт открылся и спросил то, что нам нужно
-QUERY_TIMEOUT = 40.0
-AT_ONCE = 3            # запросов одновременно: сайт и сам шлёт по несколько
-RETRY_AFTER = (3.0, 8.0, 20.0)   # «слишком часто» — подождать и повторить
-# Картинки и шрифты не нужны. dealer и track-playback — то, чем сайт объявляет себя
-# ещё одним проигрывателем: без них в приложении Spotify не появится лишнее устройство.
+# Картинки и шрифты не нужны. Через track-playback сайт объявляет себя ещё одним
+# проигрывателем: без него в приложении Spotify не появится лишнее устройство.
 BLOCKED = ["*i.scdn.co*", "*.woff2*", "*.png*", "*.jpg*", "*.mp4*", "*dealer*", "*track-playback*", "*/service-worker.js*",
            "*googletagmanager*", "*google-analytics*", "*doubleclick*"]
 _HEADERS = {"accept", "accept-language", "app-platform", "authorization", "client-token", "content-type",
             "spotify-app-version"}
 
 
-class SpotifyWebError(Exception):
-    """Текст — для человека."""
-
-
-class SignedOut(SpotifyWebError):
-    """Сайт открылся как для гостя: сохранённый вход больше не действует."""
-
-
-class SpotifyWeb:
+class SpotifyWeb(SpotifyPage):
     """with SpotifyWeb(cookies) as web: web.open("/collection/tracks"); web.query("libraryV3", offset=50)
 
     Медленно (браузер запускается несколько секунд) — только из фона и из одного потока."""
 
     def __init__(self, cookies: dict[str, str]) -> None:
-        self._cookies = cookies
+        super().__init__(cookies)
         self._process: subprocess.Popen | None = None
         self._job: Any = None
         self._ws: Any = None
@@ -65,8 +52,6 @@ class SpotifyWeb:
         self._requests: dict[str, dict] = {}   # имя запроса сайта -> сам запрос (последний)
         self._answers: dict[int, dict] = {}    # ответы браузера, пришедшие раньше, чем их ждали
         self._token_request = ""               # запрос сайта за доступом: в ответе видно, гость ли мы
-        self._signed_in: bool | None = None
-        self._stopped = threading.Event()
 
     # --- Браузер -----------------------------------------------------------------------
 
@@ -77,9 +62,6 @@ class SpotifyWeb:
             self.close()
             raise
         return self
-
-    def __exit__(self, *_) -> None:
-        self.close()
 
     def _start(self) -> None:
         from websockets.sync.client import connect
@@ -120,7 +102,7 @@ class SpotifyWeb:
 
     def stop(self) -> None:
         """Бросить работу — из любого потока. Разговор с браузером оборвётся, with закончится ошибкой."""
-        self._stopped.set()
+        super().stop()
         process = self._process
         if process is not None:
             process.terminate()
@@ -214,56 +196,17 @@ class SpotifyWeb:
     def open(self, path: str) -> None:
         self._ask("Page.navigate", timeout=PAGE_TIMEOUT, url=SITE + path)
 
-    def wait_for(self, *names: str, timeout: float = PAGE_TIMEOUT) -> str:
-        """Дождаться, пока сайт сам задаст Spotify один из этих вопросов, и сказать какой. "" — не задал."""
-        end = time.monotonic() + timeout
-        while not (found := next((n for n in names if n in self._requests), "")):
-            if self._signed_in is False and self._cookies:
-                raise SignedOut("Вход в Spotify больше не действует — войди заново")
-            left = end - time.monotonic()
-            if left <= 0:
-                return ""
-            self._receive(min(left, 1.0))
-        return found
-
     def asked(self, name: str) -> dict:
-        """С какими значениями сайт задал этот вопрос последний раз."""
         return dict(self._requests[name]["body"].get("variables") or {})
 
-    def query(self, name: str, **variables) -> dict:
-        return self.query_many(name, [variables])[0]
+    def _names(self) -> dict:
+        return self._requests
 
-    def query_many(self, name: str, variables: list[dict]) -> list[dict]:
-        """Повторить запрос сайта с другими значениями. Ответы — в том же порядке."""
-        if name not in self._requests and not self.wait_for(name):
-            print(f"Spotify: сайт не прислал запрос {name}; видели: {sorted(self._requests)}")   # в журнал — для починки
-            raise SpotifyWebError("Сайт Spotify отвечает не так, как раньше: плееру нужно обновление")
-        result: list[dict] = []
-        for start in range(0, len(variables), AT_ONCE):
-            result += self._batch(name, variables[start:start + AT_ONCE])
-        return result
+    def _listen(self, timeout: float) -> None:
+        self._receive(timeout)
 
-    def _batch(self, name: str, variables: list[dict]) -> list[dict]:
-        done: dict[int, dict] = {}
-        for pause in (*RETRY_AFTER, None):
-            left = [i for i in range(len(variables)) if i not in done]
-            sent = {i: self._fetch(name, variables[i]) for i in left}
-            status = 0
-            for i, number in sent.items():
-                status_i, text = self._fetched(number)
-                if status_i == 200:
-                    done[i] = _data(name, text)
-                else:
-                    status = status_i
-            if len(done) == len(variables):
-                return [done[i] for i in range(len(variables))]
-            if status not in (429, 500, 502, 503, 504) or pause is None:
-                break
-            if self._stopped.wait(pause):
-                raise SpotifyWebError("Остановлено")
-        if status == 429:
-            raise SpotifyWebError("Spotify просит подождать: слишком много запросов. Попробуй через час")
-        raise SpotifyWebError(f"Spotify не отдал список (ошибка {status}). Попробуй позже")
+    def _ask_all(self, name: str, variables: list[dict]) -> list[tuple[int, str]]:
+        return [self._fetched(number) for number in [self._fetch(name, v) for v in variables]]
 
     def _fetch(self, name: str, variables: dict) -> int:
         request = self._requests[name]
@@ -283,19 +226,6 @@ class SpotifyWeb:
         """Те же cookie, что нам дали, — в нынешнем виде: сайт их иногда продлевает."""
         found = {c["name"]: c["value"] for c in self._ask("Network.getCookies", urls=[SITE]).get("cookies") or []}
         return {name: found.get(name) or value for name, value in self._cookies.items()}
-
-
-def _data(name: str, text: str) -> dict:
-    try:
-        answer = json.loads(text)
-    except ValueError:
-        answer = {}
-    data = answer.get("data")
-    if not isinstance(data, dict):
-        errors = [str(e.get("message"))[:120] for e in answer.get("errors") or [] if isinstance(e, dict)]
-        print(f"Spotify: {name} без данных: {errors}")
-        raise SpotifyWebError("Сайт Spotify отвечает не так, как раньше: плееру нужно обновление")
-    return data
 
 
 # --- Чтобы невидимый браузер не остался без хозяина ---------------------------------------

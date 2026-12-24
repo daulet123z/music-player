@@ -40,6 +40,11 @@ def parse_payload(payload: str) -> tuple[str, str]:
         raise TransferError("QR прочитался не полностью — попробуй ещё раз") from err
 
 
+def spotify_login_text(secret: dict) -> str:
+    """Сохранённый вход Spotify -> текст входа. Вход не одноразовый: ПК и телефон живут с одним."""
+    return "; ".join(f"{name}={value}" for name, value in secret["cookies"].items())
+
+
 def ytmusic_login_text(secret: dict) -> str:
     """Сохранённый вход YouTube Music -> текст входа. Подпись authorization
     ytmusicapi считает сам, поэтому хватает cookie и номера аккаунта."""

@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,7 +77,15 @@ object LibraryStore {
     fun changed() { version++ }
 }
 
-private val SOURCE_TITLES = mapOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud")
+private val SOURCE_TITLES = mapOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud", "spotify" to "Spotify")
+private val SOURCE_COLORS = mapOf("ytmusic" to Color(0xFFFF0033), "soundcloud" to Color(0xFFFF5500), "spotify" to Color(0xFF1ED760))
+
+/** 1 трек, 2 трека, 5 треков. */
+fun tracksWord(n: Int) = when {
+    n % 10 == 1 && n % 100 != 11 -> "трек"
+    n % 10 in 2..4 && n % 100 !in 12..14 -> "трека"
+    else -> "треков"
+}
 
 private sealed interface Opened {
     data object Liked : Opened
@@ -129,11 +138,17 @@ fun LibraryScreen() {
             Spacer(Modifier.height(8.dp))
         }
         item {
-            likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it треков") { opened = Opened.Liked } }
+            likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it ${tracksWord(it)}") { opened = Opened.Liked } }
         }
-        items(playlists, key = { it.id }) { p ->
-            LibraryRow(AppIcons.Playlist, p.name, "${p.count} треков • ${kindTitle(p)}", p.pinned,
-                       onPin = { setPinned(p) }) { opened = Opened.List(p) }
+        // Закреплённые и свои — сразу, дальше по площадкам: у каждой заголовок с её цветом.
+        val groups = playlists.groupBy { if (it.pinned) null else it.synced }
+        (listOf(null) + groups.keys.filterNotNull()).forEach { source ->
+            val group = groups[source] ?: return@forEach
+            if (source != null) item(key = "title:$source") { PlatformTitle(source, group.size) }
+            items(group, key = { it.id }) { p ->
+                LibraryRow(AppIcons.Playlist, p.name, "${p.count} ${tracksWord(p.count)} • ${kindTitle(p)}", p.pinned, p.cover,
+                           onPin = { setPinned(p) }) { opened = Opened.List(p) }
+            }
         }
         if (playlists.isEmpty()) item {
             Text("Создай свой плейлист или подключи аккаунты — их плейлисты появятся здесь сами.",
@@ -170,16 +185,30 @@ private fun setPinned(p: Playlist) = LibraryStore.scope.launch {
     LibraryStore.changed()
 }
 
+/** Заголовок площадки в библиотеке: цветная метка, название и сколько плейлистов — как в меню на ПК. */
+@Composable
+private fun PlatformTitle(source: String, count: Int) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(4.dp, 20.dp).clip(RoundedCornerShape(2.dp)).background(SOURCE_COLORS[source] ?: Palette.Text2))
+        Spacer(Modifier.width(10.dp))
+        Text(SOURCE_TITLES[source] ?: source, color = Palette.Text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+             modifier = Modifier.weight(1f))
+        Text("$count", color = Palette.Text2, fontSize = 14.sp)
+    }
+}
+
 /** onPin — плейлист можно закрепить: долгое нажатие открывает меню. */
 @Composable
-private fun LibraryRow(icon: ImageVector, title: String, subtitle: String, pinned: Boolean = false,
+private fun LibraryRow(icon: ImageVector, title: String, subtitle: String, pinned: Boolean = false, cover: String = "",
                        onPin: (() -> Unit)? = null, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth()
             .combinedClickable(onLongClick = if (onPin != null) ({ menu = true }) else null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(56.dp).clip(RoundedCornerShape(4.dp)).background(Palette.Surface), contentAlignment = Alignment.Center) {
+        if (cover.isNotEmpty()) Cover(cover, 56.dp)
+        else Box(Modifier.size(56.dp).clip(RoundedCornerShape(4.dp)).background(Palette.Surface), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = Palette.Text, modifier = Modifier.size(26.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -231,10 +260,11 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
             item {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text(playlist?.name ?: "Понравившиеся", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    Text(listOfNotNull("${list.size} треков", playlist?.let { kindTitle(it) }).joinToString(" • "),
+                    Text(listOfNotNull("${list.size} ${tracksWord(list.size)}", playlist?.let { kindTitle(it) }).joinToString(" • "),
                          color = Palette.Text2, fontSize = 14.sp)
                     if (playlist?.synced != null) {
                         Text(if (playlist.editable && playlist.synced == "soundcloud") "Плейлист аккаунта: меняется в SoundCloud, сюда приходит сам."
+                             else if (playlist.synced == "spotify") "Меняется в Spotify, сюда приходит сам. Песни играют из YouTube Music и SoundCloud."
                              else if (playlist.editable) "Плейлист аккаунта: добавленное здесь появится и в ${SOURCE_TITLES[playlist.synced]}."
                              else "Чужой плейлист из ${SOURCE_TITLES[playlist.synced]}: менять его может только автор.",
                              color = Palette.Text3, fontSize = 12.sp)
@@ -354,7 +384,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onDone: (io.github.daulet123z.mu
         title = { Text("Плейлист по ссылке") },
         text = {
             Column {
-                Text("Ссылка на плейлист или альбом YouTube Music или SoundCloud.", color = Palette.Text2, fontSize = 13.sp)
+                Text("Ссылка на плейлист или альбом YouTube Music, SoundCloud или плейлист Spotify.", color = Palette.Text2, fontSize = 13.sp)
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(text, { text = it; error = "" }, placeholder = { Text("https://…") },
                                   modifier = Modifier.heightIn(max = 140.dp), colors = fieldColors())
@@ -470,6 +500,9 @@ fun TrackMenuSheet() {
                 MenuItem(AppIcons.Person, "Исполнитель: ${link.first}") { ArtistLink.open(track.source, link); TrackMenu.close() }
             }
             if (track.source == "soundcloud") MenuItem(AppIcons.Link, "Открыть в SoundCloud") { openInSoundCloud() }
+            if (track.source == "spotify") MenuItem(AppIcons.Refresh, "Выбрать другую запись", "Если играет не та песня") {
+                RecordingPicker.track = track; TrackMenu.close()
+            }
             val key = Downloads.key(track)
             when {
                 key in Downloads.done -> MenuItem(AppIcons.Clear, "Удалить скачанное") {

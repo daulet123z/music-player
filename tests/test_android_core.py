@@ -132,6 +132,60 @@ def test_resolve(core):
     assert stream == {"uri": "https://cdn/v1", "headers": {"User-Agent": "x"}, "offline": False}
 
 
+class Spotify(FakeSource):
+    """Как SpotifySource: песни подбираются, исполнители — у другой площадки."""
+    name, title = "spotify", "Spotify"
+    artist_source = "fake"
+    sync_pause = 3 * 3600
+    known = None
+
+    def candidates(self, query):
+        return [Track("ytmusic", query, "Май")]
+
+    def known_match(self, track):
+        return self.known
+
+    def set_match(self, track, chosen):
+        self.known = chosen
+
+
+def test_choose_recording_for_spotify_song(core):
+    core._sources["spotify"] = src = Spotify()
+    song = json.dumps(core._track_dict(Track("spotify", "s1", "Май", "MACAN")))
+    answer = json.loads(core.recordings(song, "запрос"))
+    assert [t["id"] for t in answer["tracks"]] == ["запрос"] and answer["current"] == ""
+    core.lyrics(song)                                       # текст прежней записи уже в базе
+    core.choose_recording(song, json.dumps(answer["tracks"][0]))
+    assert src.known == Track("ytmusic", "запрос", "Май")
+    assert json.loads(core.recordings(song, "x"))["current"] == "ytmusic:запрос"
+    assert core._db(lambda: core._library.cached_lyrics(Track("spotify", "s1", "Май"))) == (False, None)
+
+
+def test_spotify_artist_is_looked_up_elsewhere(core):
+    from player.sources import ArtistPage
+    core._sources["spotify"] = Spotify()
+    core.fake.find_artist = lambda name: "UC-" + name
+    core.fake.get_artist = lambda artist_id, name="": ArtistPage("fake", artist_id, name)
+    page = json.loads(core.get_artist("spotify", "id-у-spotify", "MACAN"))
+    assert (page["source"], page["id"]) == ("fake", "UC-MACAN")
+
+
+def test_spotify_is_not_synced_on_every_start(core, monkeypatch):
+    core._sources["spotify"] = src = Spotify()
+    src._account = core.fake._account = "Я"
+    assert set(json.loads(core.sync_all(1800))) == {"fake", "spotify"}
+    later = core.time.time() + 3600
+    monkeypatch.setattr(core.time, "time", lambda: later)
+    assert set(json.loads(core.sync_all(1800))) == {"fake"}             # час спустя Spotify не трогаем
+    assert set(json.loads(core.sync_all(0))) == {"fake", "spotify"}     # а кнопкой — да
+
+
+def test_playlists_have_covers(core):
+    core.fake._account = "Я"
+    core.sync("fake")
+    assert [p["cover"] for p in json.loads(core.playlists())] == [SONG.thumbnail]
+
+
 def test_unknown_source(core):
     with pytest.raises(ValueError, match="Неизвестная площадка"):
         core.search("nope", "x")
@@ -164,7 +218,7 @@ def test_playlists_and_queue(core):
     pid = core.create_playlist("Дорога")
     core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False,
-                                                "editable": True, "pinned": False}]
+                                                "editable": True, "pinned": False, "cover": SONG.thumbnail}]
     assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
     core.save_queue(json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.load_queue())[0]["id"] == "v1"

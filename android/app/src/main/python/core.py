@@ -48,10 +48,11 @@ _login_changes: dict[str, int] = {}  # площадка -> сколько раз
 
 # --- Запуск -----------------------------------------------------------------
 
-def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = None) -> str:
+def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = None, web: Any = None) -> str:
     """Открыть базу и хранилище в папке приложения, восстановить входы.
 
     sources — только для тестов (подменные площадки); в приложении None.
+    web — невидимое окно с сайтом Spotify (core/SpotifyWindow.kt).
     Повторный вызов (Activity пересоздали) ничего не делает.
     """
     global _vault, _library, _home, _downloads_dir, _engine_dir
@@ -71,8 +72,14 @@ def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = Non
     _vault = Vault(data / "accounts", cipher)
     if sources is None:
         from player.sources.soundcloud import SoundCloudSource
+        from player.sources.spotify import SpotifySource
         from player.sources.ytmusic import YouTubeMusicSource
-        sources = {"ytmusic": YouTubeMusicSource(), "soundcloud": SoundCloudSource()}
+        from player.spotify_page import PhonePage
+        matches = JsonStore(data / "spotify.json")   # какая запись подошла песне Spotify
+        youtube, soundcloud = YouTubeMusicSource(), SoundCloudSource()
+        sources = {"ytmusic": youtube, "soundcloud": soundcloud,
+                   "spotify": SpotifySource(youtube, lambda cookies: PhonePage(web, cookies), matches.get, matches.set,
+                                            spare=soundcloud)}
     _sources.update(sources)
     for name, source in _sources.items():
         # Токены, обновлённые площадкой сами (SoundCloud — раз в сутки), сразу
@@ -160,12 +167,18 @@ def get_playlist(source: str, ref: str) -> str:
     return _dumps(_playlist_dict(_source(source).get_playlist(ref)))
 
 
-def get_artist(source: str, artist_id: str, name: str = "") -> str:
+def _artist_page(source: str, artist_id: str, name: str) -> ArtistPage:
     src = _source(source)
+    if src.artist_source:  # своих страниц у площадки нет (Spotify) — ищем по имени там, откуда играем
+        src, artist_id = _source(src.artist_source), ""
     artist_id = artist_id or src.find_artist(name)  # у старых записей сохранено только имя
     if not artist_id:
         raise LookupError(f"Не нашёл исполнителя «{name}»")
-    page: ArtistPage = src.get_artist(artist_id, name)
+    return src.get_artist(artist_id, name)
+
+
+def get_artist(source: str, artist_id: str, name: str = "") -> str:
+    page = _artist_page(source, artist_id, name)
     return _dumps({
         "source": page.source, "id": page.id, "name": page.name, "thumbnail": page.thumbnail,
         "about": page.about, "kind": page.kind, "radio_id": page.radio_id,
@@ -182,8 +195,8 @@ def radio(track_json: str) -> str:
 
 def artist_radio(source: str, artist_id: str, name: str = "") -> str:
     """Радио исполнителя (как кнопка «Радио» на его странице на ПК)."""
-    src = _source(source)
-    return _tracks(src.get_artist_radio(src.get_artist(artist_id, name)))
+    page = _artist_page(source, artist_id, name)
+    return _tracks(_source(page.source).get_artist_radio(page))
 
 
 def related(track_json: str) -> str:
@@ -262,6 +275,11 @@ def delete_download(track_json: str) -> None:
     path = _db(lambda: _library.forget_download(track))
     if path:
         path.unlink(missing_ok=True)
+        if path.parent != _downloads_dir:   # у песен Spotify — своя папка на каждую
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass  # в ней ещё что-то есть
 
 
 def delete_all_downloads() -> int:
@@ -269,7 +287,7 @@ def delete_all_downloads() -> int:
     for track in tracks:
         delete_download(json.dumps(_track_dict(track)))
     # Хвосты оборванных загрузок (*.part) тоже убрать.
-    for part in (_downloads_dir.glob("*.part") if _downloads_dir and _downloads_dir.is_dir() else []):
+    for part in (_downloads_dir.rglob("*.part") if _downloads_dir and _downloads_dir.is_dir() else []):
         part.unlink(missing_ok=True)
     return len(tracks)
 
@@ -278,6 +296,21 @@ def track_url(track_json: str) -> str:
     """Страница трека на площадке ("" — нет): открыть в её приложении."""
     track = track_from_json(track_json)
     return _source(track.source).track_url(track)
+
+
+def recordings(track_json: str, query: str) -> str:
+    """Из чего выбрать запись для песни Spotify: {tracks, current} (current — «площадка:id» нынешней или "")."""
+    track = track_from_json(track_json)
+    src = _source(track.source)
+    known = src.known_match(track)
+    return _dumps({"tracks": [_track_dict(t) for t in src.candidates(query)], "current": _key(known) if known else ""})
+
+
+def choose_recording(track_json: str, chosen_json: str) -> None:
+    """Человек выбрал, какой записью играть песню Spotify, — запомнить навсегда."""
+    track = track_from_json(track_json)
+    _source(track.source).set_match(track, track_from_json(chosen_json))
+    _db(lambda: _library.forget_lyrics(track))
 
 
 def forget(track_json: str) -> None:
@@ -328,12 +361,12 @@ def playlists() -> str:
     """synced — плейлист аккаунта (его ведёт площадка, обновляется сам);
     remote — импортирован по ссылке (можно обновить с площадки);
     editable — можно добавлять и убирать песни (чужой сохранённый — нельзя);
-    pinned — закреплён (такие идут первыми)."""
+    pinned — закреплён (такие идут первыми); cover — обложка (первой песни)."""
     def collect():
-        pinned = _library.pinned_playlists()
+        pinned, covers = _library.pinned_playlists(), _library.playlist_covers()
         return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid),
                  "remote": _library.playlist_remote(pid) is not None,
-                 "editable": _library.playlist_editable(pid), "pinned": pid in pinned}
+                 "editable": _library.playlist_editable(pid), "pinned": pid in pinned, "cover": covers.get(pid, "")}
                 for pid, name, count in _library.playlists()]
     return _dumps(_db(collect))
 
@@ -730,7 +763,7 @@ def sync_all(max_age: float = 0) -> str:
         if not getattr(src, "supports_account", False) or not src.account:
             continue
         last = _db(lambda: _library.get_setting(f"last_sync_{name}")) or 0
-        if max_age and now - last < max_age:
+        if max_age and now - last < max(max_age, src.sync_pause - 600):  # Spotify — не при каждом открытии
             continue
         try:
             report[name] = json.loads(sync(name))

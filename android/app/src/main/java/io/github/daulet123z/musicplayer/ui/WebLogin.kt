@@ -74,6 +74,12 @@ val LOGIN_SITES = listOf(
         read = { soundCloudTokens() },
         passing = setOf("soundcloud.com", "m.soundcloud.com"),  // несколько секунд — почти пустая страница
     ),
+    LoginSite(
+        source = "spotify", title = "Вход в Spotify",
+        startUrl = "https://accounts.spotify.com/login?continue=" + Uri.encode("https://open.spotify.com/"),
+        read = ::spotifyCookie,
+        failure = "Spotify не подтвердил вход. Проверь интернет и войди ещё раз",
+    ),
 ).associateBy { it.source }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -149,6 +155,14 @@ private fun youTubeCookie(page: Uri): String? {
     val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com") ?: return null
     val names = cookiesAt("https://music.youtube.com").filterValues { it.isNotBlank() }.keys
     return cookie.takeIf { "__Secure-3PAPISID" in names && "__Secure-3PSID" in names }
+}
+
+/** sp_dc сайт ставит только вошедшим; берём ровно то, по чему он узнаёт аккаунт. */
+private fun spotifyCookie(page: Uri): String? {
+    if (page.scheme != "https" || page.host?.endsWith("spotify.com") != true) return null
+    val cookies = cookiesAt("https://open.spotify.com")
+    val login = cookies["sp_dc"]?.takeIf { it.isNotBlank() } ?: return null
+    return listOfNotNull("sp_dc=$login", cookies["sp_key"]?.takeIf { it.isNotBlank() }?.let { "sp_key=$it" }).joinToString("; ")
 }
 
 /** Адреса, cookie которых смотрим: мобильный сайт живёт на m.soundcloud.com, вход — на secure. */
