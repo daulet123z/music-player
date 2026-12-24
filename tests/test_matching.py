@@ -22,6 +22,10 @@ def yt(title, artist, duration=200.0, kind="song", id="y"):
     (sp("Get Lucky (feat. Pharrell Williams) - Radio Edit", "Daft Punk", 248), yt("Get Lucky", "Daft Punk", 249)),
     (sp("Пачка сигарет", "Виктор Цой", 270), yt("Виктор Цой - Пачка Сигарет", "foleywarlocks", 278, "video")),
     (sp("Metamorphosis - Slowed", "INTERWORLD", 170), yt("METAMORPHOSIS (Slowed)", "INTERWORLD", 171)),
+    (sp("Песенка о медведях - Где-то на белом свете", "Аида Ведищева", 178), yt("Песенка о медведях (Где-то на белом свете)", "Аида Ведищева", 179)),
+    (sp("Vibes - TikTok Edition", "Meedas", 115), yt("Vibes (TikTok Edition)", "Meedas", 116)),
+    (sp("Guts Rage - Super Slowed", "Osaphio", 196), yt("Guts Rage (super s𝐥𝐨𝐰𝐞𝐝)", "Osaphio", 197, "video")),
+    (sp("Danza Kuduro", "Don Omar", 199, "Lucenzo"), yt("Don Omar, Lucenzo - Danza Kuduro", "LatinHype", 199, "video")),
     (sp("HUMBLE.", "Kendrick Lamar", 177), yt("HUMBLE.", "Kendrick Lamar", None)),
 ])
 def test_same_recording(wanted, found):
@@ -35,10 +39,24 @@ def test_same_recording(wanted, found):
     (sp("Another Love", "Tom Odell", 244), yt("Another Love", "MLRX", 174)),          # чужой ремейк
     (sp("Another Love", "Tom Odell", 244), yt("Another Love (Tiësto Remix)", "Tom Odell", 244)),
     (sp("Скучаю", "Dequine", 180), yt("Шрамы", "Dequine", 97)),
+    # Подделки: настоящий исполнитель — только в названии.
+    (sp("Danza Kuduro", "Don Omar", 199, "Lucenzo"), yt("Danza Kuduro (8-Bit Don Omar & Lucenzo Emulation)", "8-Bit Arcade", 210)),
+    (sp("Danza Kuduro", "Don Omar", 199, "Lucenzo"), yt("Danza Kuduro", "Don Lore V", 195)),
+    (sp("I'm Still Standing", "Elton John", 183), yt("I'm Still Standing (Originally Performed By Elton John)", "Paris Music", 190)),
+    (sp("Sway", "Michael Bublé", 188), yt("Sway (Made Famous by Michael Bublé)", "Adult Pop All-Stars", 191)),
     (sp("Forever", "Drake", 357), yt("Forever", "Drake", 60)),                          # отрывок
 ])
 def test_another_recording(wanted, found):
     assert score(wanted, found) < GOOD
+
+
+def test_original_beats_look_alikes():
+    wanted = sp("Sway", "Michael Bublé", 188)
+    fake, real = yt("Sway", "Micheal Bubble", 188, id="fake"), yt("Sway", "Michael Bublé", 189, "video", "real")
+    assert best(wanted, [fake, real])[0].id == "real"
+    remix = Track("ytmusic", "remix", "Danza Kuduro", "Don Omar", "Danza Kuduro (Luigi Ramirez Remix)", 199)
+    plain = Track("ytmusic", "plain", "Danza Kuduro", "Don Omar", "Meet The Orphans", 204)
+    assert best(sp("Danza Kuduro", "Don Omar", 199), [remix, plain])[0].id == "plain"
 
 
 def test_best_prefers_song_then_order():

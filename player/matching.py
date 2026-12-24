@@ -15,6 +15,8 @@ from difflib import SequenceMatcher
 from .sources.base import Track
 
 GOOD = 0.72   # от этой оценки считаем, что песня та самая
+VERSION = 2   # правила подбора поменялись так, что старые ответы могут быть неверны, — +1
+SURE = 0.93   # а от этой — и искать дальше незачем
 
 # Приписки, которые меняют саму запись. Слева — как ищем, справа — чем считаем.
 _VERSIONS = {
@@ -22,7 +24,13 @@ _VERSIONS = {
     "sped": r"sped\s*up|speed\s*up|nightcore|ускорен\w*", "cover": r"cover|кавер", "karaoke": r"karaoke|караоке",
     "instrumental": r"instrumental|инструментал\w*|минус|минусовка", "acoustic": r"acoustic|unplugged|акусти\w*", "8d": r"8d", "demo": r"demo|демо",
     "acapella": r"a\s?cappella|acapella|акапелла", "reverb": r"reverb",
+    "copy": r"8[\s-]?bit|chiptune|emulation|tribute|made (?:popular|famous) by|originally performed|in the style of|"
+            r"lullaby|music box|chipmunks?|workout|mashup|мэшап|reaction|parody|пародия",
 }
+# Слова, которые в названии ничего не меняют.
+_NEUTRAL = set("""the a an and feat ft featuring with prod by from remaster remastered version edit mix single album original
+radio stereo mono deluxe bonus track official video audio music lyric lyrics clip hd hq 4k visualizer visualiser full song
+explicit clean текст ofitsialnyi video klip audio premera premiera klipa tekst pesni ofitsialnoe i s feat""".split())
 # «Original Mix», «Radio Mix», «Extended Mix» — не ремикс чужой рукой, а та же песня.
 _SAME_MIX = re.compile(r"\b(?:original|radio|album|single|main|stereo|mono)\s+(?:mix|edit|version)\b", re.IGNORECASE)
 _BRACKETS = re.compile(r"\s*[(\[][^()\[\]]*[)\]]")
@@ -33,10 +41,12 @@ _FEAT = re.compile(r"\s+(?:feat|ft|featuring|при\s+уч)\b\.?.*$", re.IGNOREC
 _LATIN = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюяәғқңөұүһі",
                   ("a b v g d e e zh z i i k l m n o p r s t u f h ts ch sh sh _ y _ e yu ya a g k n o u u h i").split()))
 
+_LETTERS = str.maketrans({"ø": "o", "ł": "l", "đ": "d", "æ": "ae", "œ": "oe", "ı": "i"})   # NFKD их не раскладывает
+
 
 def _plain(text: str) -> str:
     """Нижний регистр, без ударений, кириллица — латиницей: «Кино» == «Kino»."""
-    text = "".join(_LATIN.get(c, c) for c in text.casefold()).replace("_", "")
+    text = "".join(_LATIN.get(c, c) for c in text.casefold()).replace("_", "").translate(_LETTERS)
     text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
     return re.sub(r"[\W_]+", " ", text.replace("&", " and ").replace("'", "").replace("’", "").replace("$", "s")).strip()
 
@@ -48,7 +58,7 @@ def _title(text: str) -> str:
 
 
 def _versions(text: str) -> set[str]:
-    text = _SAME_MIX.sub(" ", text)
+    text = _SAME_MIX.sub(" ", unicodedata.normalize("NFKC", text))   # NFKC: «𝐬𝐥𝐨𝐰𝐞𝐝» — тоже slowed
     return {name for name, pattern in _VERSIONS.items() if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", text, re.IGNORECASE)}
 
 
@@ -68,18 +78,48 @@ def _names(track: Track) -> list[str]:
     return [n for n in ({_plain(x): 1 for x in names if x.strip()}) if n]
 
 
+def _cyrillic(track: Track) -> bool:
+    return bool(re.search("[а-яё]", track.artist, re.IGNORECASE))
+
+
+def _artist(wanted: Track, found: Track) -> float:
+    """Есть ли среди исполнителей общий. «Don Lore V» — не «Don Omar»: чужие перепевки
+    любят похожие имена, поэтому строго. Мягче — только между кириллицей и латиницей."""
+    close = 0.6 if _cyrillic(wanted) != _cyrillic(found) else 0.85
+    value = 0.0
+    for a in _names(wanted):
+        for b in _names(found):
+            one, two = set(a.split()), set(b.split())
+            if a == b or a.replace(" ", "") == b.replace(" ", ""):
+                return 1.0
+            if one <= two or two <= one:   # «The Weeknd» и «Weeknd», «Queen Official»
+                value = max(value, 0.95)
+            else:
+                ratio = _alike(a, b)
+                # Почти то же имя («Micheal Bubble») — может быть и подделка: пусть настоящий, если есть, победит.
+                value = max(value, 0.7 if ratio >= close else 0.0)
+    return value
+
+
+def _extra(title: str, known: str) -> int:
+    """Сколько в названии слов, которых нет среди известных: «(8-Bit … Emulation)», «(Festival Extended)»."""
+    familiar = set(known.split()) | _NEUTRAL
+    return sum(1 for word in set(_plain(title).split()) if word not in familiar)
+
+
 def score(wanted: Track, found: Track) -> float:
     """0…1: насколько found — та же запись, что wanted."""
-    title = _alike(_title(wanted.title), _title(found.title))
-    names, theirs = _names(wanted), _names(found)
-    artist = max((_alike(a, b) for a in names for b in theirs), default=0.0)
-    whole = _plain(found.title)
-    if artist < 0.8 and names and any(f" {n} " in f" {whole} " for n in names):
-        # Видео с канала-перезаливщика: «Исполнитель - Песня», а исполнитель — канал.
-        artist = 0.9
-        core = _title(wanted.title)
-        title = max(title, 1.0 if core and f" {core} " in f" {whole} " else 0.0)
-    if title < 0.87 or artist < 0.6:   # строго: «Sen emes» и «Men emes» — разные песни (0.86)
+    # И без приписок, и целиком: «Песенка - Уточнение» и «Песенка (Уточнение)» — одно и то же.
+    title = max(_alike(_title(wanted.title), _title(found.title)), _alike(_plain(wanted.title), _plain(found.title)))
+    artist = _artist(wanted, found)
+    names = _names(wanted)
+    if found.kind == "video" and artist < 0.85:
+        # Перезалив: «Исполнитель - Песня» на чужом канале. Только у видео: у «песен» чужой
+        # исполнитель с именем настоящего в названии — это караоке, 8-бит или трибьют.
+        whole, core = f" {_plain(found.title)} ", _title(wanted.title)
+        if core and f" {core} " in whole and any(f" {n} " in whole for n in names):
+            title, artist = 1.0, 0.9
+    if title < 0.87 or not artist:   # строго: «Sen emes» и «Men emes» — разные песни (0.86)
         return min(title, artist) * 0.7   # другая песня или другой исполнитель — длина не спасёт
     if wanted.duration and found.duration:
         gap = abs(wanted.duration - found.duration)
@@ -89,7 +129,21 @@ def score(wanted: Track, found: Track) -> float:
     result = 0.45 * title + 0.35 * artist + 0.2 * length
     if _versions(wanted.title) != _versions(found.title):
         result -= 0.3
+    elif _versions(f"{wanted.title} {wanted.album}") != _versions(f"{found.title} {found.album}"):
+        result -= 0.12   # сама песня без приписки, но она с альбома ремиксов или с концерта
+    ours = " ".join((_plain(wanted.title), _plain(wanted.artist), _plain(found.artist)))
+    theirs = " ".join((_plain(found.title), _plain(found.artist), _plain(wanted.artist)))
+    result -= min(0.2, 0.04 * (_extra(found.title, ours) + _extra(wanted.title, theirs)))
+    if wanted.album and _plain(wanted.album) == _plain(found.album):
+        result += 0.02
     return max(0.0, result - (0.03 if found.kind == "video" else 0.0))   # при равных — запись, а не клип
+
+
+def queries(track: Track) -> list[str]:
+    """Чем искать: сначала как есть; не нашлось — короче (длинный запрос сбивает поиск), потом одним названием."""
+    first = track.artists[0][0] if track.artists else track.artist
+    core = _FEAT.sub("", _AFTER_DASH.sub("", _BRACKETS.sub("", track.title))).strip() or track.title
+    return list(dict.fromkeys((f"{track.artist} {track.title}".strip(), f"{first} {core}".strip(), track.title)))
 
 
 def best(wanted: Track, candidates: list[Track]) -> tuple[Track | None, float]:

@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -246,11 +247,30 @@ def test_not_found_and_own_choice(spotify):
     sound.songs = [WRONG]
     with pytest.raises(NotFound, match="Выбрать другую запись"):
         source.resolve(WANTED)
-    assert [k for k, _ in sound.asked] == ["songs", "videos"] and store == {}
+    assert [k for k, _ in sound.asked] == ["songs", "videos"] * 2 and store == {}   # «MACAN Май» и просто «Май»
     source.set_match(WANTED, WRONG)
     assert source.resolve(WANTED).uri.endswith("wrong")
     source._remember(WANTED, RIGHT, by_hand=False)                # запоздавший подбор выбор не отменяет
     assert source.known_match(WANTED).id == "wrong"
+
+
+def test_old_rules_are_forgotten_but_own_choice_is_kept(spotify):
+    source, _web, sound, store = spotify
+    source._remember(WANTED, WRONG, by_hand=False)
+    source.set_match(replace(WANTED, id=sid(2)), WRONG)
+    for m in store["matches"].values():
+        del m["rules"]                                            # записано прошлой версией плеера
+    again = SpotifySource(sound, None, store.get, store.__setitem__)
+    sound.songs = [RIGHT]
+    assert again.known_match(WANTED) is None and again.match(WANTED).id == "right"
+    assert again.known_match(replace(WANTED, id=sid(2))).id == "wrong"
+
+
+def test_doubtful_first_answer_is_not_final(spotify):
+    source, _web, sound, _ = spotify
+    clip, exact = Track("ytmusic", "clip", "Май (отрывок)", "MACAN", duration=170.0), RIGHT
+    sound.find = lambda query, kind: [exact] if query == "Май" and kind == "songs" else [clip]
+    assert source.match(WANTED).id == "right"
 
 
 # --- Скрытый браузер ---

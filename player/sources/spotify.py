@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from ..matching import GOOD, best
+from ..matching import GOOD, SURE, VERSION, best, queries
 from .base import RemotePlaylist, Source, Stream, Track
 
 LIKED_ID = "liked"
@@ -93,7 +93,8 @@ class SpotifySource(Source):
         """Уже подобранная песня (без сети) или None."""
         with self._lock:
             m = self._matches.get(track.id)
-        if not m:
+        # Подобранное прежними правилами подбираем заново; выбранное человеком — навсегда.
+        if not m or not m.get("by_hand") and m.get("rules") != VERSION:
             return None
         return Track(self._sound.name, m["id"], m.get("title") or track.title, m.get("artist") or track.artist,
                      duration=m.get("duration"), kind=m.get("kind") or "song", thumbnail=m.get("thumbnail") or "")
@@ -102,13 +103,18 @@ class SpotifySource(Source):
         known = self.known_match(track)
         if known:
             return known
-        # Сначала среди песен; видео — только если песни нет: там клипы со вступлениями и перезаливы.
-        query = f"{track.artist} {track.title}".strip()
-        for kind in ("songs", "videos"):
-            found, value = best(track, self._sound.find(query, kind))
-            if found is not None and value >= GOOD:
-                self._remember(track, found, by_hand=False)
-                return found
+        # Сначала среди песен. Видео (клипы со вступлениями, перезаливы) и другие запросы —
+        # пока не нашлась та, в которой нет сомнений. Не нашлась — лучшая из похожих.
+        tracks: list[Track] = []
+        found, value = None, 0.0
+        for query, kind in ((q, k) for q in queries(track) for k in ("songs", "videos")):
+            tracks += self._sound.find(query, kind)
+            found, value = best(track, tracks)
+            if value >= SURE:
+                break
+        if found is not None and value >= GOOD:
+            self._remember(track, found, by_hand=False)
+            return found
         raise NotFound(f"Не нашёл «{track.title}» в YouTube Music. Правый клик по песне → «Выбрать другую запись»")
 
     def set_match(self, track: Track, found: Track) -> None:
@@ -125,7 +131,7 @@ class SpotifySource(Source):
                 return   # пока искали, человек выбрал сам
             self._matches[track.id] = {"id": found.id, "title": found.title, "artist": found.artist,
                                        "duration": found.duration, "kind": found.kind, "thumbnail": found.thumbnail,
-                                       "by_hand": by_hand}
+                                       "by_hand": by_hand, "rules": VERSION}
             self._save("matches", dict(self._matches))
 
     # --- Звук и всё, что к нему относится — у YouTube Music ----------------------------------------
