@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 SERVER = "https://music-player-feedback.jarvis-telegram-worker.workers.dev"
-RELEASE_API = "https://api.github.com/repos/daulet123z/music-player/releases/latest"
-RELEASE_FILES = "https://github.com/daulet123z/music-player/releases/download/"
+REPO = "daulet123z/music-player"
+RELEASE_FILES = f"https://github.com/{REPO}/releases/download/"
 
 STAGES = ["new", "progress", "review", "done"]
 NEWS = {"progress": "🔧 Взяли в работу", "review": "🧪 Исправлено, изменения придут с обновлением плеера",
@@ -52,6 +52,24 @@ def redact(text: str) -> str:
     for pattern, replacement in _PRIVATE:
         text = pattern.sub(replacement, text)
     return text
+
+
+def latest_tag(repo: str) -> str:
+    """Тег последнего релиза: страница releases/latest сама пересылает на него.
+
+    Не через API: тот отвечает 60 раз в час на один интернет-адрес, а за одним
+    адресом бывает целое общежитие — тогда о новой версии никто не узнавал."""
+    import requests
+    answer = requests.get(f"https://github.com/{repo}/releases/latest", timeout=15, allow_redirects=False)
+    answer.raise_for_status()
+    found = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/releases/tag/([\w.\-]+)", answer.headers.get("Location") or "")
+    if not found:
+        raise ValueError("GitHub не сказал, какая версия последняя")
+    return found.group(1)
+
+
+def _changes(lines: list[str]) -> str:
+    return "\n".join(f"• {line}" for line in lines)[:1500]
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -86,6 +104,37 @@ class JsonStore:
             tmp = self._path.with_suffix(".tmp")   # сначала рядом: сбой на середине не испортит файл
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, self._path)
+
+
+def _notes_from_feed(feed: bytes, tag: str) -> str:
+    """Список изменений релиза из ленты GitHub (Atom): там описание — кусок HTML."""
+    from html.parser import HTMLParser
+    from xml.etree import ElementTree
+    atom = "{http://www.w3.org/2005/Atom}"
+    content = next((e.findtext(atom + "content") or "" for e in ElementTree.fromstring(feed).iter(atom + "entry")
+                    if (e.findtext(atom + "id") or "").endswith("/" + tag)), "")
+
+    class Items(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.items: list[str] = []
+            self.inside = False
+
+        def handle_starttag(self, name, attrs) -> None:
+            if name == "li":
+                self.items.append("")
+                self.inside = True
+
+        def handle_endtag(self, name) -> None:
+            if name == "li":
+                self.inside = False
+
+        def handle_data(self, data) -> None:
+            if self.inside:
+                self.items[-1] += data
+    parser = Items()
+    parser.feed(content)
+    return _changes([" ".join(item.split()) for item in parser.items if item.strip()])
 
 
 class Support:
@@ -172,8 +221,31 @@ class Support:
     # --- Новая версия --------------------------------------------------------------
 
     def _fetch_release(self) -> dict:
+        try:
+            return self._release_from_site()
+        except Exception as err:   # поменяли сайт или он не ответил — спросим API
+            print(f"Новая версия: сайт GitHub не помог ({type(err).__name__}: {err})")
+            return self._release_from_api()
+
+    def _release_from_site(self) -> dict:
         import requests
-        answer = requests.get(RELEASE_API, timeout=15, headers={"Accept": "application/vnd.github+json"})
+        tag = latest_tag(REPO)
+        url = f"{RELEASE_FILES}{tag}/{self._asset}"
+        found = requests.head(url, timeout=15, allow_redirects=False).status_code   # файл есть — перешлёт на него
+        if found != 404 and found >= 400:
+            raise ValueError(f"файл релиза: ответ {found}")
+        try:   # что нового — из ленты релизов; не вышло — предложим и без списка
+            feed = requests.get(f"https://github.com/{REPO}/releases.atom", timeout=15)
+            feed.raise_for_status()
+            notes = _notes_from_feed(feed.content, tag)
+        except Exception as err:
+            print(f"Новая версия: описание не загрузилось ({type(err).__name__}: {err})")
+            notes = ""
+        return {"version": tag.removeprefix("v"), "url": "" if found == 404 else url, "notes": notes}
+
+    def _release_from_api(self) -> dict:
+        import requests
+        answer = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", timeout=15, headers={"Accept": "application/vnd.github+json"})
         answer.raise_for_status()
         release = answer.json()
         url = next((a.get("browser_download_url") or "" for a in release.get("assets") or []
@@ -183,7 +255,7 @@ class Support:
                  if line.strip().startswith(("- ", "* "))]
         return {"version": str(release.get("tag_name") or "").strip().removeprefix("v"),
                 "url": url if url.startswith(RELEASE_FILES) else "",
-                "notes": "\n".join(f"• {n}" for n in notes)[:1500]}
+                "notes": _changes(notes)}
 
     def update(self, current: str, force: bool = False) -> dict | None:
         """Новая версия: {version, url, notes, remind} или None.
@@ -199,7 +271,9 @@ class Support:
                 self._set("app_update", saved)
             except Exception as err:
                 if force:
-                    raise RuntimeError("Не получилось проверить обновление — нет сети?") from err
+                    from .net import online
+                    raise RuntimeError("Не получилось проверить обновление — " + (
+                        "GitHub не отвечает, попробуй позже" if online() else "нет интернета")) from err
         version = str(saved.get("version") or "")
         if not saved.get("url") or version_key(version) <= version_key(current):
             return None

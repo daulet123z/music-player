@@ -28,7 +28,7 @@ from player.home import FRESH, HomeCache, page_dict
 from player.library import Library
 from player.lyrics import find_lyrics
 from player.sources import ArtistPage, BrowseItem, RemotePlaylist, Source, Track
-from player.support import JsonStore, Support
+from player.support import JsonStore, Support, latest_tag
 from player.vault import Cipher, Vault
 
 _sources: dict[str, Source] = {}
@@ -497,7 +497,7 @@ def set_setting(key: str, value_json: str) -> None:
 # (один zip-файл чистого Python), сверяет контрольную сумму из того же релиза
 # и кладёт в папку приложения. Python берёт модули оттуда раньше встроенных.
 
-_ENGINE_API = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+_ENGINE_REPO = "yt-dlp/yt-dlp"
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -547,21 +547,16 @@ def engine_info() -> str:
 def update_engine() -> str:
     """Скачать свежий yt-dlp, если он новее. Ответ: {version, updated}."""
     import requests
-    release = requests.get(_ENGINE_API, timeout=20, headers={"Accept": "application/vnd.github+json"})
-    release.raise_for_status()
-    release = release.json()
-    latest = str(release.get("tag_name") or "").strip()
+    latest = latest_tag(_ENGINE_REPO)
     current = json.loads(engine_info())["version"]
     if not latest or _version_key(latest) <= _version_key(current):
         return _dumps({"version": current, "updated": False})
-    assets = {a.get("name"): a.get("browser_download_url") for a in release.get("assets") or []}
-    if not assets.get("yt-dlp") or not assets.get("SHA2-256SUMS"):
-        raise RuntimeError("В релизе yt-dlp нет нужных файлов — попробуй позже")
-    sums = requests.get(assets["SHA2-256SUMS"], timeout=20)
+    files = f"https://github.com/{_ENGINE_REPO}/releases/download/{latest}/"
+    sums = requests.get(files + "SHA2-256SUMS", timeout=20)
     sums.raise_for_status()
     expected = next((line.split()[0] for line in sums.text.splitlines()
                      if line.split()[-1:] == ["yt-dlp"]), "")
-    blob = requests.get(assets["yt-dlp"], timeout=120)
+    blob = requests.get(files + "yt-dlp", timeout=120)
     blob.raise_for_status()
     if not expected or hashlib.sha256(blob.content).hexdigest() != expected.lower():
         raise RuntimeError("Файл yt-dlp не совпал с контрольной суммой — не ставлю")

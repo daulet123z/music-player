@@ -396,17 +396,16 @@ def test_update_engine(core, monkeypatch):
 
     class Resp:
         def __init__(self, data=b"", js=None):
-            self.content, self.text, self._js = data, data.decode("latin-1"), js
+            self.content, self.text, self.headers = data, data.decode("latin-1"), js or {}
         def raise_for_status(self): pass
-        def json(self): return self._js
 
     state = {"sum": hashlib.sha256(blob).hexdigest(), "tag": "2099.01.02"}
     def fake_get(url, **kw):
-        if url == core._ENGINE_API:
-            return Resp(js={"tag_name": state["tag"], "assets": [
-                {"name": "yt-dlp", "browser_download_url": "u/yt-dlp"},
-                {"name": "SHA2-256SUMS", "browser_download_url": "u/sums"}]})
-        if url == "u/sums":
+        site = "https://github.com/yt-dlp/yt-dlp/releases/"
+        if url == site + "latest":
+            return Resp(js={"Location": site + "tag/" + state["tag"]})
+        assert url.startswith(site + f"download/{state['tag']}/")
+        if url.endswith("/SHA2-256SUMS"):
             return Resp(f"{state['sum']}  yt-dlp\n0000  yt-dlp.exe\n".encode())
         return Resp(blob)
     monkeypatch.setattr(requests, "get", fake_get)
@@ -542,31 +541,59 @@ RELEASE = {
 }
 
 
+FEED = """<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">
+<entry><id>tag:github.com,2008:Repository/1/v0.12.79</id><content type="html">&lt;li&gt;Старое&lt;/li&gt;</content></entry>
+<entry><id>tag:github.com,2008:Repository/1/%s</id><content type="html">&lt;p&gt;&lt;strong&gt;Что нового&lt;/strong&gt;&lt;/p&gt;
+&lt;ul&gt;&lt;li&gt;Первое &amp;amp; &lt;strong&gt;главное&lt;/strong&gt;&lt;/li&gt;&lt;li&gt;Второе&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;Скачай файл&lt;/p&gt;</content></entry></feed>"""
+
+
 @pytest.fixture
 def github(monkeypatch):
-    """Подменный GitHub: calls — сколько раз спросили, release — что ответит (None — сети нет)."""
+    """Подменный GitHub: calls — сколько раз спросили, release — что ответит (None — сети нет);
+    site — работает ли страница релизов, feed — лента, file — есть ли в релизе наш файл."""
+    class Answer:
+        def __init__(self, status=200, location="", content=b"", data=None):
+            self.status_code, self.headers, self.content, self.data = status, {"Location": location}, content, data
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise OSError(self.status_code)
+
+        def json(self): return self.data
+
     class GitHub:
-        calls, release = 0, RELEASE
+        calls, api_calls, release, site, feed, file, connected = 0, 0, RELEASE, True, FEED, True, False
 
         def get(self, url, **kwargs):
-            assert url.endswith("/daulet123z/music-player/releases/latest")
-            self.calls += 1
+            repo = "daulet123z/music-player/releases"
             if self.release is None:
                 raise ConnectionError("нет сети")
-            return self
+            tag = self.release["tag_name"]
+            if url == f"https://github.com/{repo}/latest":
+                self.calls += 1
+                assert kwargs["allow_redirects"] is False
+                return Answer(302, f"https://github.com/{repo}/tag/{tag}") if self.site else Answer(500)
+            if url == f"https://github.com/{repo}.atom":
+                return Answer(content=(self.feed % tag).encode()) if self.feed else Answer(500)
+            assert url == f"https://api.github.com/repos/{repo}/latest"
+            self.api_calls += 1
+            return Answer(data=self.release)
 
-        def raise_for_status(self): pass
-
-        def json(self): return self.release
+        def head(self, url, **kwargs):
+            assert url.endswith(f"/releases/download/{self.release['tag_name']}/MusicPlayer.apk")
+            return Answer(302 if self.file else 404)
     fake = GitHub()
     monkeypatch.setattr("requests.get", fake.get)
+    monkeypatch.setattr("requests.head", fake.head)
+    monkeypatch.setattr("player.net.online", lambda: fake.connected)
     return fake
 
 
 def test_app_update_found_once_a_day(core, github):
     update = json.loads(core.app_update("0.12.75"))
     assert update["version"] == "0.12.80" and update["url"].endswith("/MusicPlayer.apk") and update["remind"]
-    assert update["notes"] == "• Первое\n• Второе"          # без «как поставить»
+    assert update["notes"] == "• Первое & главное\n• Второе"   # без «как поставить», прошлых версий и HTML
+    assert github.api_calls == 0                              # у API лимит на весь интернет-адрес
     assert json.loads(core.app_update("0.12.75")) and github.calls == 1  # второй раз — из памяти
     assert core.app_update("0.12.80") == "null"               # поставили — больше не предлагаем
     assert core.app_update("0.12.100") == "null"              # 100 новее 80: сравниваем числа, не буквы
@@ -589,10 +616,24 @@ def test_app_update_later(core, github, monkeypatch):
 def test_app_update_without_network_or_file(core, github):
     github.release = None
     assert core.app_update("0.12.75") == "null"
-    with pytest.raises(RuntimeError, match="нет сети"):
+    with pytest.raises(RuntimeError, match="нет интернета"):
         core.app_update("0.12.75", True)
+    github.connected = True
+    with pytest.raises(RuntimeError, match="GitHub не отвечает"):
+        core.app_update("0.12.75", True)
+    github.release, github.file = RELEASE, False
+    assert core.app_update("0.12.75", True) == "null"         # в релизе нет файла для этой версии плеера
+
+
+def test_app_update_spare_ways(core, github):
+    github.feed = ""
+    update = json.loads(core.app_update("0.12.75", True))
+    assert update["version"] == "0.12.80" and update["notes"] == ""   # без описания, но предлагаем
+    github.site = False
+    update = json.loads(core.app_update("0.12.75", True))
+    assert update["notes"] == "• Первое\n• Второе" and github.api_calls == 1
     github.release = {**RELEASE, "assets": [{"name": "MusicPlayer.apk", "browser_download_url": "https://evil.example/x.apk"}]}
-    assert core.app_update("0.12.75") == "null"  # чужой адрес не предлагаем
+    assert core.app_update("0.12.75", True) == "null"  # чужой адрес не предлагаем
 
 
 @pytest.fixture
