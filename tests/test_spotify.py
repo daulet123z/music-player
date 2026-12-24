@@ -27,10 +27,10 @@ def song(n, title="Песня", artist="Кто-то", ms=200_000, **extra):
 
 class Web:
     """Подменный сайт. library — {id: (название, [песни])}; отдаёт не больше cap строк за раз."""
-    signed_in, broken, renewed, cap = True, (), {}, 50
+    signed_in, broken, renewed, cap, old = True, (), {}, 50, False   # old — «Любимые» отдельным списком
 
     def __init__(self, library, liked):
-        self.library, self.liked, self.log = library, liked, []
+        self.library, self.liked, self.log, self.liked_id = library, liked, [], sid(999)
 
     def __call__(self, cookies):
         self.given = cookies
@@ -45,10 +45,16 @@ class Web:
     def open(self, path):
         self.log.append(path)
 
-    def wait_for(self, name, timeout=0):
+    def wait_for(self, *names, timeout=0):
         if not self.signed_in:
             raise sw.SignedOut("Вход в Spotify больше не действует — войди заново")
-        return True
+        opened = any(p.startswith("/playlist/") for p in self.log)
+        here = {"libraryV3", "profileAttributes", *(["fetchLibraryTracks"] if self.old else ["fetchPlaylist"]),
+                *(["fetchPlaylist"] if opened else [])}
+        return next((n for n in names if n in here), "")
+
+    def asked(self, name):
+        return {"uri": f"spotify:playlist:{self.liked_id}"}
 
     def cookies(self):
         return {**self.given, **self.renewed}
@@ -57,7 +63,7 @@ class Web:
         return [self.query(name, **v) for v in variables]
 
     def query(self, name, offset=0, limit=100, **v):
-        self.wait_for(name)
+        assert self.wait_for(name), f"сайт не задавал {name}"
 
         def page(rows):
             return {"items": rows[offset:offset + min(limit, self.cap)], "totalCount": len(rows)}
@@ -73,7 +79,7 @@ class Web:
         playlist_id = v["uri"].rsplit(":", 1)[-1]
         if playlist_id in self.broken:
             raise sw.SpotifyWebError("ошибка 500")
-        title, songs = self.library[playlist_id]
+        title, songs = {**self.library, sid(999): ("Liked Songs", self.liked)}[playlist_id]
         return {"playlistV2": {"name": title, "content": page([{"itemV2": {"data": s}} for s in songs])}}
 
 
@@ -129,13 +135,23 @@ def test_track_is_read():
     assert to_track(None) is None and to_track({"data": {"uri": "spotify:local:x", "name": "файл"}}) is None
 
 
-def test_whole_library_by_pages(spotify):
+@pytest.mark.parametrize("old", [False, True])
+def test_whole_library_by_pages(spotify, old):
     source, web, *_ = spotify
+    web.old = old
     playlists, failed = source.get_account_playlists()
     assert failed == 0 and [(p.id, p.title, len(p.tracks), p.skipped) for p in playlists] == [
         (LIKED_ID, "Любимые треки", 7, 0), (A, "Первый", 120, 0), (B, "Второй", 1, 2)]
     assert [t.id for t in playlists[1].tracks] == [sid(n) for n in range(120)]      # порядок и без дыр
-    assert not any(p.editable for p in playlists) and web.log == ["/collection/tracks", "/playlist/" + A, "закрыт"]
+    assert not any(p.editable for p in playlists) and web.log == [
+        "/collection/tracks", *(["/playlist/" + A] if old else []), "закрыт"]
+
+
+def test_strange_liked_page_is_not_taken_for_liked(spotify):
+    source, web, *_ = spotify
+    web.liked_id = A                                       # страница спросила обычный плейлист
+    playlists, failed = source.get_account_playlists()
+    assert failed == 1 and [p.id for p in playlists] == [A, B]   # не полностью: из базы ничего не удалят
 
 
 def test_one_broken_playlist_does_not_stop_the_rest(spotify):
@@ -143,6 +159,14 @@ def test_one_broken_playlist_does_not_stop_the_rest(spotify):
     web.broken = (A,)
     playlists, failed = source.get_account_playlists()
     assert failed == 1 and [p.id for p in playlists] == [LIKED_ID, B]
+
+
+def test_missing_songs_are_not_an_empty_playlist(spotify):
+    source, web, *_ = spotify
+    web.cap = 0
+    web.library, web.liked = {}, [song(1)]
+    with pytest.raises(ValueError, match="ни одной"):
+        source.get_account_playlists()
 
 
 def test_empty_account(spotify):
@@ -277,7 +301,7 @@ OK = (200, '{"data": {"n": 1}}')
 def test_page_request_is_repeated(web):
     browser, socket = web([OK, (429, ""), OK])
     socket.queue.append(page_request("fetchPlaylist", uri="a", offset=0, extra=True))
-    assert browser.query("fetchPlaylist", offset=50) == {"n": 1}
+    assert browser.query("fetchPlaylist", offset=50) == {"n": 1} and browser.asked("fetchPlaylist")["uri"] == "a"
     code = socket.sent[0]["params"]["expression"]
     assert '\\"offset\\": 50' in code and '\\"extra\\": true' in code and "ua" not in code.split("headers:")[1].split("body:")[0]
     assert browser.query("fetchPlaylist") == {"n": 1} and len(socket.sent) == 3        # 429 — повторили
@@ -300,7 +324,7 @@ def test_guest_page_means_signed_out(web):
         "url": sw.SITE + "/api/token?x=1", "method": "GET", "headers": {}}}},
         {"method": "Network.loadingFinished", "params": {"requestId": "7"}}]
     with pytest.raises(sw.SignedOut):
-        browser.wait_for("fetchLibraryTracks", 2)
+        browser.wait_for("libraryV3", timeout=2)
 
 
 def test_stop_ends_waiting(web, monkeypatch):

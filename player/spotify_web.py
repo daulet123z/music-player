@@ -51,7 +51,7 @@ class SignedOut(SpotifyWebError):
 
 
 class SpotifyWeb:
-    """with SpotifyWeb(cookies) as web: web.open("/collection/tracks"); web.query("fetchLibraryTracks", offset=50)
+    """with SpotifyWeb(cookies) as web: web.open("/collection/tracks"); web.query("libraryV3", offset=50)
 
     Медленно (браузер запускается несколько секунд) — только из фона и из одного потока."""
 
@@ -214,17 +214,21 @@ class SpotifyWeb:
     def open(self, path: str) -> None:
         self._ask("Page.navigate", timeout=PAGE_TIMEOUT, url=SITE + path)
 
-    def wait_for(self, name: str, timeout: float = PAGE_TIMEOUT) -> bool:
-        """Дождаться, пока сайт сам задаст Spotify такой вопрос. False — не задал."""
+    def wait_for(self, *names: str, timeout: float = PAGE_TIMEOUT) -> str:
+        """Дождаться, пока сайт сам задаст Spotify один из этих вопросов, и сказать какой. "" — не задал."""
         end = time.monotonic() + timeout
-        while name not in self._requests:
+        while not (found := next((n for n in names if n in self._requests), "")):
             if self._signed_in is False and self._cookies:
                 raise SignedOut("Вход в Spotify больше не действует — войди заново")
             left = end - time.monotonic()
             if left <= 0:
-                return False
+                return ""
             self._receive(min(left, 1.0))
-        return True
+        return found
+
+    def asked(self, name: str) -> dict:
+        """С какими значениями сайт задал этот вопрос последний раз."""
+        return dict(self._requests[name]["body"].get("variables") or {})
 
     def query(self, name: str, **variables) -> dict:
         return self.query_many(name, [variables])[0]

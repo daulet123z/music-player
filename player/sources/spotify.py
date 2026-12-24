@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -178,9 +179,10 @@ class SpotifySource(Source):
         cookies = parse_cookies(text)
         with self._browser(cookies) as web:
             web.open("/collection/tracks")
-            web.wait_for("fetchLibraryTracks")   # гостю сайт её не откроет — будет SignedOut
+            if not web.wait_for("libraryV3"):   # «Моя медиатека»; гостю её не откроют — будет SignedOut
+                raise LoginError("Spotify не отвечает. Попробуй ещё раз")
             name = "аккаунт"
-            if web.wait_for("profileAttributes", 3):
+            if web.wait_for("profileAttributes", timeout=3):
                 profile = (web.query("profileAttributes").get("me") or {}).get("profile") or {}
                 name = profile.get("name") or profile.get("username") or name
             cookies = web.cookies()
@@ -225,9 +227,12 @@ class SpotifySource(Source):
         try:
             with self._browser(cookies) as web:
                 web.open("/collection/tracks")
-                result = [self._liked(web)]
                 playlists, failed = self._own_playlists(web), 0
-                if playlists:   # как сайт спрашивает плейлист, узнаём, открыв первый из них
+                liked = self._liked(web, {playlist_id for playlist_id, _ in playlists})
+                result = [liked] if liked else []
+                failed += liked is None
+                if playlists and not web.wait_for("fetchPlaylist", timeout=0):
+                    # Как сайт спрашивает плейлист, узнаём, открыв первый из них.
                     web.open("/playlist/" + playlists[0][0])
                 for playlist_id, title in playlists:
                     try:
@@ -259,15 +264,29 @@ class SpotifySource(Source):
         items = list(page.get("items") or [])
         step = len(items)   # Spotify может отдавать меньше, чем просили
         total = page.get("totalCount") or 0
-        if step and total > step:
+        if total and not step:   # не принять сбой за пустой плейлист: песни стёрлись бы и у нас
+            raise ValueError(f"в списке {total} песен, но Spotify не прислал ни одной")
+        if total > step:
             rest = [{**variables, "offset": offset, "limit": PAGE} for offset in range(step, total, step)]
             for answer in web.query_many(name, rest):
                 items += pick(answer).get("items") or []
         return first, items
 
-    def _liked(self, web) -> RemotePlaylist:
-        _, items = self._pages(web, "fetchLibraryTracks", {}, lambda d: d["me"]["library"]["tracks"])
-        return self._remote(LIKED_ID, LIKED_TITLE, [i.get("track") for i in items])
+    def _liked(self, web, own: set[str]) -> RemotePlaylist | None:
+        """«Любимые треки» — открыта их страница. None — прочитать не вышло.
+
+        С декабря 2026 это у Spotify обычный плейлист с личным id: какой он, видно из
+        вопроса, который задаёт сама страница. Раньше был отдельный список — вдруг
+        у кого-то он ещё остался, понимаем оба."""
+        way = web.wait_for("fetchLibraryTracks", "fetchPlaylist", timeout=20)
+        if way == "fetchLibraryTracks":
+            _, items = self._pages(web, way, {}, lambda d: d["me"]["library"]["tracks"])
+            return self._remote(LIKED_ID, LIKED_TITLE, [i.get("track") for i in items])
+        playlist_id = _last(web.asked(way).get("uri") or "") if way else ""
+        if not playlist_id or playlist_id in own:
+            print(f"Spotify: не понял, откуда страница берёт любимые треки ({way or 'запроса нет'})")
+            return None
+        return replace(self._playlist(web, playlist_id), id=LIKED_ID, title=LIKED_TITLE)
 
     def _own_playlists(self, web) -> list[tuple[str, str]]:
         """[(id, название)] — всё, что в «Моей медиатеке», и из папок тоже, в её порядке."""
