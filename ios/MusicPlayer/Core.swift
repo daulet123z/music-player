@@ -6,26 +6,6 @@ struct CoreError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Трек — тот же, что Track в player/sources/base.py.
-struct Track: Codable, Hashable {
-    var source: String
-    var id: String
-    var title: String
-    var artist = ""
-    var album = ""
-    var duration: Double?
-    var kind = "song"
-    var thumbnail = ""
-    var artists: [[String]] = []
-}
-
-/// Прямая ссылка на звук и заголовки, с которыми её отдают.
-struct SoundStream: Codable {
-    var uri: String
-    var headers: [String: String]
-    var offline: Bool
-}
-
 /// Общий код на Python (core.py): всё, что умеет Android-версия, — через него.
 enum Core {
     /// Запустить Python, открыть базу. Ответ — версия Python.
@@ -39,11 +19,44 @@ enum Core {
         }
     }
 
+    // MARK: - Поиск и просмотр
+
     static func search(_ source: String, _ query: String) async throws -> [Track] { try await json("search", [source, query]) }
 
-    static func resolve(_ track: Track) async throws -> SoundStream {
-        try await json("resolve", [try text(track)])
+    /// Исполнители и альбомы — карточки над найденными песнями.
+    static func searchCards(_ source: String, _ query: String) async throws -> [BrowseItem] {
+        try await json("search_collections", [source, query])
     }
+
+    /// Фильтры поиска площадки: [вид, название кнопки].
+    static func searchKinds(_ source: String) async throws -> [[String]] { try await json("search_kinds", [source]) }
+
+    static func search(_ source: String, _ query: String, kind: String) async throws -> Found {
+        try await json("search_kind", [source, query, kind])
+    }
+
+    static func playlist(_ source: String, _ id: String) async throws -> RemotePlaylist { try await json("get_playlist", [source, id]) }
+
+    static func addToLibrary(_ playlist: RemotePlaylist) async throws {
+        try await run("add_to_library", [playlist.source, playlist.id])
+    }
+
+    static func artist(_ source: String, _ id: String, _ name: String) async throws -> ArtistPage {
+        try await json("get_artist", [source, id, name])
+    }
+
+    static func artistRadio(_ source: String, _ id: String, _ name: String) async throws -> [Track] {
+        try await json("artist_radio", [source, id, name])
+    }
+
+    /// Прошлая главная — сразу, без сети; nil — ещё не загружали.
+    static func homeSaved(_ source: String) async throws -> HomePage? { try await jsonOrNil("home_saved", [source]) }
+
+    static func home(_ source: String, chip: String) async throws -> HomePage { try await json("home", [source, chip]) }
+
+    // MARK: - Песня
+
+    static func resolve(_ track: Track) async throws -> SoundStream { try await json("resolve", [try text(track)]) }
 
     /// Похожие на песню — для автоплея.
     static func related(_ track: Track) async throws -> [Track] { try await json("related", [try text(track)]) }
@@ -54,7 +67,21 @@ enum Core {
     /// Песню послушали, а не пролистнули, — в историю.
     static func addPlay(_ track: Track) async throws { try await run("add_play", [try text(track)]) }
 
+    /// nil — у песни текста нет.
+    static func lyrics(_ track: Track) async throws -> Lyrics? { try await jsonOrNil("lyrics", [try text(track)]) }
+
+    static func setLyricsShift(_ track: Track, _ shift: Double) async throws { try await run("set_lyrics_shift", [try text(track), shift]) }
+
+    static func liked() async throws -> [Track] { try await json("liked", []) }
+
+    static func setLiked(_ track: Track, _ liked: Bool) async throws { try await run("set_liked", [try text(track), liked]) }
+
+    // MARK: - Настройки и проверка
+
+    /// Значение настройки как JSON-текст; "null" — не задана.
     static func setting(_ key: String) async throws -> String { try await onPythonThread { try answer("get_setting", [key]) } }
+
+    static func setSetting(_ key: String, _ json: String) async throws { try await run("set_setting", [key, json]) }
 
     /// Записать пробный вход, прочитать и удалить. true — шифр работает.
     static func vaultWorks() async throws -> Bool {
@@ -63,18 +90,26 @@ enum Core {
         return check.ok
     }
 
+    // MARK: - Как это устроено
+
     private static func text(_ track: Track) throws -> String { String(decoding: try JSONEncoder().encode(track), as: UTF8.self) }
 
-    /// Функция core, которая ничего не отвечает.
+    /// Функция core, ответ которой не нужен.
     private static func run(_ function: String, _ arguments: [Any]) async throws {
         let _: Any = try await onPythonThread { try answer(function, arguments) }
     }
 
     /// Функция core, которая отвечает строкой JSON.
     private static func json<T: Decodable>(_ function: String, _ arguments: [Any]) async throws -> T {
+        guard let value: T = try await jsonOrNil(function, arguments) else { throw CoreError(message: "Пустой ответ \(function)") }
+        return value
+    }
+
+    /// То же, но вместо ответа может прийти null.
+    private static func jsonOrNil<T: Decodable>(_ function: String, _ arguments: [Any]) async throws -> T? {
         try await onPythonThread {
             let text: String = try answer(function, arguments)
-            return try JSONDecoder().decode(T.self, from: Data(text.utf8))
+            return try text == "null" ? nil : JSONDecoder().decode(T.self, from: Data(text.utf8))
         }
     }
 

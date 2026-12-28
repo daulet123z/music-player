@@ -3,6 +3,13 @@ import Combine
 import MediaPlayer
 import UIKit
 
+/// Место в песне — отдельно от Player: меняется четыре раза в секунду, и перерисовывать
+/// из-за этого все списки, которые смотрят на Player, незачем.
+@MainActor
+final class PlayClock: ObservableObject {
+    @Published fileprivate(set) var position = 0.0
+}
+
 /// Проигрыватель: очередь, игра с выключенным экраном, экран блокировки и наушники.
 /// Правила — как на Android (PlaybackService.kt): автоплей, повтор после протухшей
 /// ссылки, пропуск не больше трёх песен подряд, запись в историю.
@@ -14,13 +21,18 @@ final class Player: ObservableObject {
     @Published private(set) var index = -1
     @Published private(set) var playing = false
     @Published private(set) var loading = false
-    @Published private(set) var position = 0.0
     @Published private(set) var error = ""
     @Published var repeatMode = Repeat.off
+    @Published private(set) var autoplay = true
     @Published private(set) var shuffled = false
 
     var track: Track? { queue.indices.contains(index) ? queue[index] : nil }
     var duration: Double { track?.duration ?? itemDuration }
+    let clock = PlayClock()
+    private(set) var position: Double {
+        get { clock.position }
+        set { clock.position = newValue }
+    }
 
     /// Откуда брать ссылку на звук; самопроверка подставляет свой файл.
     var resolve: (Track) async throws -> SoundStream = Core.resolve
@@ -41,7 +53,7 @@ final class Player: ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = true
         player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.statusChanged($0) }.store(in: &watching)
-        player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] time in
+        player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time.seconds) }
         }
         let center = NotificationCenter.default
@@ -89,6 +101,37 @@ final class Player: ObservableObject {
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in self?.showNowPlaying() }
         }
+    }
+
+    /// Сразу после текущей. Очередь пуста — просто сыграть.
+    func playNext(_ track: Track) { insert(track, at: index + 1) }
+
+    /// В конец очереди.
+    func addToQueue(_ track: Track) { insert(track, at: queue.count) }
+
+    private func insert(_ track: Track, at place: Int) {
+        guard self.track != nil else { play([track], at: 0); return }
+        queue.insert(track, at: place)
+        if shuffled { original.append(track) }
+        if place == index + 1 { prepareNext() }
+    }
+
+    /// Песня очереди по номеру.
+    func skip(to i: Int) {
+        guard queue.indices.contains(i) else { return }
+        skipped = 0
+        open(i)
+    }
+
+    /// Повтор: выкл -> вся очередь -> одна песня -> выкл.
+    func cycleRepeat() { repeatMode = repeatMode == .off ? .all : repeatMode == .all ? .one : .off }
+
+    func loadSettings() async { autoplay = (try? await Core.setting("autoplay")) != "false" }
+
+    func setAutoplay(_ on: Bool) {
+        autoplay = on
+        Task { try? await Core.setSetting("autoplay", on ? "true" : "false") }
+        if on, playing { seed = nil; prepareNext() }
     }
 
     /// Вперемешку: играющая остаётся на месте, перемешивается то, что после неё.
@@ -217,14 +260,15 @@ final class Player: ObservableObject {
         if index + 1 < queue.count {
             let next = queue[index + 1]
             Task { _ = try? await resolve(next) }
-        } else if repeatMode == .off, seed != track {
+        } else if repeatMode == .off, autoplay, seed != track {
             seed = track
             Task {
-                if (try? await Core.setting("autoplay")) == "false" { return }
                 let found = (try? await Core.related(track)) ?? []
                 guard self.track == track, index == queue.count - 1 else { return }  // очередь тем временем сменили
                 let known = Set(queue.map { $0.source + $0.id })
-                queue += found.filter { !known.contains($0.source + $0.id) }
+                let fresh = found.filter { !known.contains($0.source + $0.id) }
+                queue += fresh
+                if shuffled { original += fresh }
                 if index + 1 < queue.count { _ = try? await resolve(queue[index + 1]) }
             }
         }
