@@ -21,6 +21,7 @@ final class Player: ObservableObject {
     @Published private(set) var index = -1
     @Published private(set) var playing = false
     @Published private(set) var loading = false
+    @Published private(set) var buffering = false     // AVPlayer ждёт данных: песня начинается или связь медленная
     @Published private(set) var wantsToPlay = false   // человек хочет слушать: загрузится, вернётся сеть, кончится звонок — играем
     @Published private(set) var error = ""
     @Published private(set) var repeatMode = Repeat.off
@@ -29,6 +30,8 @@ final class Player: ObservableObject {
     @Published private var stream: SoundStream?       // что сейчас в AVPlayer; nil — ссылка ещё ищется
 
     var track: Track? { queue.indices.contains(index) ? queue[index] : nil }
+    /// Играет или вот-вот заиграет: кнопка — «пауза», а не «играть».
+    var active: Bool { wantsToPlay && (playing || loading || buffering) }
     /// Длина самой записи: у песни Spotify она бывает не такой, как написано в Spotify.
     var duration: Double { (stream == nil ? track?.duration : stream?.duration) ?? itemDuration }
     let clock = PlayClock()
@@ -52,6 +55,9 @@ final class Player: ObservableObject {
     private var original: [Track] = [] // порядок до «вперемешку»
     private var order: [Int] = []      // пока вперемешку: какое место в original у каждой песни очереди
     private var waiting: Task<Void, Never>?      // ждём возвращения сети
+    private var watchdog: Task<Void, Never>?     // не застряла ли подгрузка
+    private var failedRequest = -1     // о неудаче этого запуска уже знаем: AVPlayer сообщает о ней и дважды
+    private var silentSince = Date()   // когда замолчал звук или человек что-то нажал
     private var opening: BackgroundTime?         // песня открывается: звука ещё нет, а засыпать нельзя
     private var artwork: (url: String, image: MPMediaItemArtwork)?
     private var artworkAsked = ""
@@ -72,6 +78,16 @@ final class Player: ObservableObject {
                 guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
                 self.finished()
             }.store(in: &watching)
+        center.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification).receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                self.failed(item.error?.localizedDescription ?? "Звук оборвался")
+            }.store(in: &watching)
+        center.publisher(for: UIApplication.willEnterForegroundNotification).receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.wantsToPlay, !self.playing, self.tooLate { self.pause() }
+            }.store(in: &watching)
         center.publisher(for: AVAudioSession.interruptionNotification).receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.interrupted($0) }.store(in: &watching)
         center.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)
@@ -85,20 +101,23 @@ final class Player: ObservableObject {
     func play(_ tracks: [Track], at start: Int) {
         guard tracks.indices.contains(start) else { return }
         (queue, original, order, shuffled, seed, skipped) = (tracks, [], [], false, nil, 0)
+        silentSince = Date()
         open(start)
     }
 
-    func toggle() { wantsToPlay && (playing || loading) ? pause() : resume() }
+    func toggle() { active ? pause() : resume() }
 
     func pause() {
         (wantsToPlay, ended) = (false, false)
+        if waiting != nil { stopWaiting(); error = "" }
         player.pause()
         settled()
+        showNowPlaying()
     }
 
     func resume() {
         guard track != nil else { return }
-        (wantsToPlay, ended) = (true, false)
+        (wantsToPlay, ended, silentSince) = (true, false, Date())
         if loading {   // ссылка ещё ищется — песню запустит load(); уже в плеере — пускаем сами
             if stream != nil { startSound() }
         } else if stream == nil || !error.isEmpty {
@@ -108,11 +127,11 @@ final class Player: ObservableObject {
         }
     }
 
-    func next() { if let i = following(auto: false) { skipped = 0; open(i) } }
+    func next() { if let i = following(auto: false) { skip(to: i) } }
 
     /// Как на ПК: в начале песни — к предыдущей, дальше 3 с — в начало этой.
     func previous() {
-        if position > 3 || index <= 0 { seek(0) } else { skipped = 0; open(index - 1) }
+        if position > 3 || index <= 0 { seek(0) } else { skip(to: index - 1) }
     }
 
     /// Пока песня грузится, запоминаем место: load() начнёт с него.
@@ -144,16 +163,14 @@ final class Player: ObservableObject {
     /// Песне Spotify выбрали другую запись: если это она — дальше играть новую.
     func reload(_ track: Track) {
         guard self.track == track else { return }
-        if wantsToPlay { open(index) } else {
-            unload()
-            position = 0
-        }
+        (retriedAt, silentSince) = (nil, Date())
+        open(index, again: true)   // стояла на паузе — откроется, но сама не заиграет
     }
 
     /// Песня очереди по номеру.
     func skip(to i: Int) {
         guard queue.indices.contains(i) else { return }
-        skipped = 0
+        (skipped, silentSince) = (0, Date())
         open(i)
     }
 
@@ -229,7 +246,7 @@ final class Player: ObservableObject {
         request += 1
         let mine = request
         let track = queue[i]
-        waiting?.cancel()
+        stopWaiting()
         unload()   // иначе ▶ с экрана блокировки включила бы прежнюю песню под названием новой
         if !again { (wantsToPlay, retriedAt) = (true, nil) }
         if start == 0 { noted = false }
@@ -265,10 +282,17 @@ final class Player: ObservableObject {
         self.stream = stream
         player.replaceCurrentItem(with: item)
         if position > 0 { player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }  // перемотать могли, пока грузилась
-        if wantsToPlay { startSound() }  // пока грузилась, могли нажать паузу
+        if tooLate { wantsToPlay = false }
+        if wantsToPlay { startSound() } else { settled() }  // пока грузилась, могли нажать паузу
     }
 
+    /// Больше десяти минут тишины: нас усыпляли или долго не было сети. Сама музыка уже не включится —
+    /// она заиграла бы внезапно, когда человек просто открыл плеер.
+    private var tooLate: Bool { Date().timeIntervalSince(silentSince) > 600 }
+
     private func unload() {
+        if playing { silentSince = Date() }
+        watchdog?.cancel()
         player.pause()
         itemWatch = nil
         stream = nil
@@ -304,7 +328,8 @@ final class Player: ObservableObject {
 
     private func failed(_ message: String) {
         print("Песня не открылась: \(message)")
-        guard let track else { return }
+        guard let track, failedRequest != request else { return }
+        failedRequest = request
         let (mine, place, local) = (request, position, stream?.offline == true)
         loading = true
         if opening?.expired != false { opening = BackgroundTime() }   // звук оборвался — не дать нас усыпить раньше времени
@@ -331,23 +356,46 @@ final class Player: ObservableObject {
     }
 
     /// Метро, лифт: та же песня с того же места, как только связь вернётся (ждём не дольше 10 минут).
-    /// С выключенным экраном iOS может нас усыпить — тогда продолжим, когда плеер откроют.
+    /// С выключенным экраном iOS может нас усыпить — тогда ждать продолжим, когда плеер откроют.
     private func waitForInternet() {
-        (loading, error) = (false, "Нет интернета — продолжу, когда появится")
+        (loading, error) = (false, "Нет интернета, жду связь")
         unload()
         showNowPlaying()
-        let (mine, until) = (request, Date().addingTimeInterval(600))
         waiting = Task {
-            while wantsToPlay, Date() < until {
+            while wantsToPlay, !tooLate {
                 try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, mine == request else { return }
+                guard !Task.isCancelled else { return }
                 let works = await Internet.shared.works()
-                guard !Task.isCancelled, mine == request else { return }
-                if works, wantsToPlay { open(index, from: position); return }
+                guard !Task.isCancelled else { return }
+                if works, wantsToPlay, !tooLate { open(index, from: position); return }
             }
+            (waiting, wantsToPlay, error) = (nil, false, "Нет интернета")
             settled()
         }
     }
+
+    private func stopWaiting() {
+        waiting?.cancel()
+        waiting = nil
+    }
+
+    /// Связь оборвалась, а AVPlayer об этом молчит и ждёт данных вечно. Раз в 20 с смотрим,
+    /// прибавилось ли загруженного: медленно, но едет — не мешаем.
+    private func watchBuffering() {
+        watchdog?.cancel()
+        guard buffering, wantsToPlay else { return }
+        watchdog = Task {
+            var had = loadedEnd
+            while true {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, buffering, wantsToPlay else { return }
+                if loadedEnd <= had { failed("Звук не приходит"); return }
+                had = loadedEnd
+            }
+        }
+    }
+
+    private var loadedEnd: Double { player.currentItem?.loadedTimeRanges.last?.timeRangeValue.end.seconds ?? 0 }
 
     private func finished() {
         if let i = following(auto: true) { open(i); return }
@@ -370,12 +418,19 @@ final class Player: ObservableObject {
 
     /// Смотрим на то, что сейчас, а не на пришедшее значение: оно могло быть ещё от прежней песни.
     private func statusChanged() {
-        playing = player.timeControlStatus == .playing
+        let status = player.timeControlStatus
+        if playing, status != .playing { silentSince = Date() }
+        playing = status == .playing
+        let waits = stream != nil && status == .waitingToPlayAtSpecifiedRate
+        if waits != buffering {
+            buffering = waits
+            watchBuffering()
+        }
         if playing {
             (loading, error, skipped) = (false, "", 0)
             settled()
             prepareNext()
-        } else if player.timeControlStatus == .paused { remember() }
+        } else if status == .paused { remember() }
         showNowPlaying()
     }
 
@@ -474,7 +529,7 @@ final class Player: ObservableObject {
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: active ? 1.0 : 0.0,   // по ней iOS рисует ⏸ или ▶
         ]
         if let artwork, artwork.url == track.thumbnail { info[MPMediaItemPropertyArtwork] = artwork.image }
         else { loadArtwork(track.thumbnail) }

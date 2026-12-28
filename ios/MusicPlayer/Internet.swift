@@ -8,7 +8,7 @@ final class Internet: ObservableObject {
     static let shared = Internet()
 
     @Published private(set) var online = true      // пока система не ответила — считаем, что есть
-    @Published private(set) var metered = false    // мобильный или раздача с телефона
+    @Published private(set) var metered = true     // мобильный или раздача с телефона; пока не ответила — бережём трафик
 
     /// Для самопроверки: false — как будто сети нет.
     var pretend: Bool? { didSet { online = pretend ?? seen } }

@@ -88,9 +88,10 @@ def spotify_window_check() -> str:
     """Для самопроверки сборки: открыть сайт Spotify гостем и посмотреть, видны ли его вопросы. Вход не нужен."""
     from player.spotify_page import PhonePage
     with PhonePage(SpotifyWindow(), {}) as page:
-        page.open("/search/hello")   # на главной сайт гостя ни о чём не спрашивает
-        page.wait_for("searchDesktop", "searchModalResults", "searchTopResultsList", timeout=40)
-        return page.describe()
+        page.open("/album/4aawyAB9vmqN3uQ7FjRGTy")   # на главной сайт гостя ни о чём не спрашивает
+        page.wait_for("getAlbum", timeout=40)
+        sent = page._run("performance.getEntriesByType('resource').filter(e => e.name.includes('/pathfinder/')).length", 5)
+        return f"{page.describe()}, отправлено вопросов: {sent}"
 
 
 _OWN = {f.__name__: f for f in (start, download, download_progress, online, spotify_window_check)}   # остальное — в core.py

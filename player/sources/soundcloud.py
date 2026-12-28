@@ -16,6 +16,7 @@ mpv играет HLS сам; скачивание — через yt-dlp, он с
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import re
 import threading
@@ -492,10 +493,23 @@ class SoundCloudSource(Source):
             "quiet": True, "no_warnings": True, "noprogress": True, "fixup": "never",
             # Иначе при обрыве связи yt-dlp пропускает недокачанные кусочки и отдаёт полпесни как готовую.
             "skip_unavailable_fragments": False,
+            "retries": 10, "fragment_retries": 10,   # сеть моргнула; сам yt-dlp без этого не повторяет
         }
+        # Недокачанное без записи о том, сколько его: yt-dlp дописал бы песню к нему ещё раз целиком.
+        for part in folder.glob(f"sc-{track.id}.*.part"):
+            if not part.with_name(part.name.removesuffix(".part") + ".ytdl").exists():
+                part.unlink(missing_ok=True)
         from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"https://api.soundcloud.com/tracks/{track.id}", download=True)
+        problem = ""
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://api.soundcloud.com/tracks/{track.id}", download=True)
+        except Exception as err:
+            problem = str(err) or type(err).__name__
+        if problem:
+            # Исключение yt-dlp держит недокачанный файл открытым, и Windows не дала бы следующей попытке его тронуть.
+            gc.collect()
+            raise RuntimeError(problem)
         downloads = info.get("requested_downloads") or [{}]
         path = Path(downloads[0].get("filepath") or ydl.prepare_filename(info))
         if not path.is_file():

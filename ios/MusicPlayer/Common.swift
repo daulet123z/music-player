@@ -43,7 +43,7 @@ enum Covers {
 
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 600
+        cache.totalCostLimit = 100 << 20   // байты распакованных картинок
         return cache
     }()
 
@@ -52,17 +52,24 @@ enum Covers {
     /// pixels — сколько точек нужно по меньшей стороне: крупные уменьшаем, чтобы не держать их в памяти.
     static func load(_ address: String, _ pixels: CGFloat) async -> UIImage? {
         if let ready = cached(address, pixels) { return ready }
-        // Spotify присылает только крупную, 640 точек; для строки списка хватит 300.
-        let small = pixels <= 200 ? address.replacingOccurrences(of: "/ab67616d0000b273", with: "/ab67616d00001e02") : address
-        guard let url = URL(string: small), let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode ?? 200 < 400, let image = UIImage(data: data) else { return nil }
+        guard let data = await data(address, pixels), let image = UIImage(data: data) else { return nil }
         let scale = pixels / max(1, min(image.size.width, image.size.height))
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         var ready = image
         if scale < 1 { ready = await image.byPreparingThumbnail(ofSize: size) ?? image }
         else { ready = await image.byPreparingForDisplay() ?? image }
-        cache.setObject(ready, forKey: "\(Int(pixels)) \(address)" as NSString)
+        let cost = Int(ready.size.width * ready.size.height * ready.scale * ready.scale) * 4
+        cache.setObject(ready, forKey: "\(Int(pixels)) \(address)" as NSString, cost: cost)
         return ready
+    }
+
+    /// Файл картинки — с диска или из сети (и на диск).
+    private static func data(_ address: String, _ pixels: CGFloat) async -> Data? {
+        // Spotify присылает только крупную, 640 точек; для строки списка хватит 300.
+        let fitting = pixels <= 200 ? address.replacingOccurrences(of: "/ab67616d0000b273", with: "/ab67616d00001e02") : address
+        guard let url = URL(string: fitting), let (data, response) = try? await session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { return nil }
+        return data
     }
 
     /// Крупная обложка — та же, что в большом плеере.
@@ -73,8 +80,8 @@ enum Covers {
 
     /// Положить на диск обе обложки песни: для строки списка и для плеера.
     static func keep(_ address: String) async {
-        _ = await load(address, 144)
-        _ = await loadBig(address)
+        _ = await data(address, 144)
+        for candidate in big(address) { if await data(candidate, 1200) != nil { return } }
     }
 
     /// Адреса крупной обложки, от лучшей к запасной: 1280×720 есть не у каждого видео.

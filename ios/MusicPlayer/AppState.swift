@@ -195,6 +195,7 @@ struct RecordingSheet: View {
     @State private var query = ""
     @State private var found: Recordings?
     @State private var error = ""
+    @State private var request = 0     // ответ на прежний запрос не нужен
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -220,8 +221,15 @@ struct RecordingSheet: View {
     }
 
     private func search() async {
+        request += 1
+        let mine = request
         (found, error) = (nil, "")
-        do { found = try await Core.recordings(track, query) } catch { self.error = error.localizedDescription }
+        do {
+            let answer = try await Core.recordings(track, query)
+            if mine == request { found = answer }
+        } catch {
+            if mine == request { self.error = error.localizedDescription }
+        }
     }
 
     private func row(_ item: Track, _ current: String) -> some View {

@@ -366,6 +366,23 @@ def test_sync_all(core):
     assert json.loads(core.sync_all(max_age=3600)) == {}  # только что синхронизировали
 
 
+def test_new_login_loads_playlists_again(core):
+    """Прежний вход умер, вошли заново (может быть, другим аккаунтом) — плейлисты надо загрузить, не дожидаясь срока."""
+    core.login("fake", "token")
+    core.sync("fake")
+    assert json.loads(core.accounts())[0]["last_sync"]
+    assert json.loads(core.login("fake", "другой"))[0]["last_sync"] is None
+    assert set(json.loads(core.sync_all(max_age=3600))) == {"fake"}
+
+
+def test_sync_starts_with_the_longest_waiting(core):
+    core._sources["spotify"] = Spotify()
+    for name in ("fake", "spotify"):
+        core.login(name, "token")
+    core.sync("fake")
+    assert list(json.loads(core.sync_all())) == ["spotify", "fake"]
+
+
 def test_add_to_account_playlist_goes_to_platform(core):
     core.login("fake", "token")
     core.sync("fake")

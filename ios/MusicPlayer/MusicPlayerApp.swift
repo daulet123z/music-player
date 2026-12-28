@@ -19,6 +19,7 @@ struct RootView: View {
     @State private var error = ""
     @State private var lastSync = Date.distantPast   // когда последний раз пробовали обновить плейлисты
     @State private var wasAway = false
+    @State private var leaves = 0      // сколько раз уходили в фон
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -41,7 +42,7 @@ struct RootView: View {
         .task { await start() }
         .onChange(of: phase) { _, now in
             // Шторка и Пункт управления — тоже «неактивно», а нас интересует настоящий уход в фон.
-            if now == .background { wasAway = true }
+            if now == .background { (wasAway, leaves) = (true, leaves + 1) }
             guard now == .active, wasAway else { return }
             wasAway = false
             Task { await returned() }
@@ -80,9 +81,15 @@ struct RootView: View {
     private func syncAccounts() async {
         guard Date().timeIntervalSince(lastSync) > 30 * 60, await Internet.shared.works() else { return }
         lastSync = Date()
+        let began = leaves
         guard let report = try? await Core.syncAll(maxAge: 30 * 60), !report.isEmpty else { return }
         await app.reloadLibrary()
         await accounts.load()
+        // Свернули посреди обновления, и оно оборвалось, — вход ни при чём, пробуем ещё раз без ожидания.
+        if leaves != began, report.values.contains(where: { $0.error != nil }) {
+            lastSync = .distantPast
+            if !wasAway { await syncAccounts() }
+        }
     }
 
     private var tabs: some View {

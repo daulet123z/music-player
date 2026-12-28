@@ -6,6 +6,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+import yt_dlp
 
 from player.library import Library
 from player.queue import PlayQueue
@@ -91,11 +92,17 @@ class _Response:
         pass
 
 
+class Session:
+    """Вместо YoutubeDL."""
+    def __init__(self, *_):
+        pass
+
+
 def _source(monkeypatch, codes):
     src = object.__new__(ytmusic.YouTubeMusicSource)
     src._lock, src._cache, src._sessions = threading.Lock(), {}, {False: [], True: []}
     sessions = []   # какими сеансами ходили за ссылкой
-    monkeypatch.setattr(src, "_new_session", lambda video: object())
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", Session)
     monkeypatch.setattr(src, "_extract", lambda session, vid, video: (sessions.append(session), (Stream(f"https://x/{len(sessions)}"), 0))[1])
     monkeypatch.setattr(ytmusic.requests, "get", lambda url, **_: _Response(codes[int(url[-1]) - 1]))
     return src, sessions
@@ -103,9 +110,9 @@ def _source(monkeypatch, codes):
 
 def test_refused_link_is_replaced(monkeypatch):
     src, sessions = _source(monkeypatch, [403, 403, 200])
-    src._sessions[False] = ["старый сеанс"]
+    src._sessions[False] = [used := Session()]
     assert src._fetch("v", False)[0].uri == "https://x/3"
-    assert sessions[0] == "старый сеанс" and len(set(sessions)) == 3   # после отказа — каждый раз новый
+    assert sessions[0] is used and len(set(sessions)) == 3   # после отказа — каждый раз новый
     assert src._sessions == {False: [sessions[2]], True: []}   # удачный остался для следующей песни
     monkeypatch.setattr(ytmusic.requests, "get", lambda url, **_: _Response(200))
     src._fetch("w", False)
@@ -118,10 +125,18 @@ def test_broken_session_is_not_reused(monkeypatch):
     def fail(*_):
         raise RuntimeError("обрыв")
     monkeypatch.setattr(src, "_extract", fail)
-    src._sessions[False] = ["сеанс"]
+    src._sessions[False] = [Session()]
     with pytest.raises(RuntimeError):
         src._fetch("v", False)
     assert src._sessions[False] == []
+
+
+def test_sessions_of_the_old_engine_are_dropped(monkeypatch):
+    """«Обновить движок» подменяет yt-dlp на ходу: сеансы прежнего не должны доставать песни дальше."""
+    src, sessions = _source(monkeypatch, [200])
+    src._sessions[False] = ["от прежнего движка"]
+    src._fetch("v", False)
+    assert type(sessions[0]) is Session and src._sessions[False] == sessions
 
 
 def test_refused_links_do_not_loop_forever(monkeypatch):

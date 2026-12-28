@@ -7,6 +7,7 @@ final class AccountsModel: ObservableObject {
     @Published private(set) var syncing: Set<String> = []
     @Published var message = ""
     @Published var site: LoginSite?      // открыт вход на сайте этой площадки
+    @Published var switching = false     // узнаём или меняем аккаунт того же входа
 
     func load() async { if let all = try? await Core.accounts() { accounts = all } }
 
@@ -54,6 +55,7 @@ final class AccountsModel: ObservableObject {
     func act(_ app: AppState, _ begin: String, _ work: @escaping () async throws -> [Account]) {
         message = begin
         Task {
+            defer { switching = false }
             do {
                 let now = try await work()
                 message = ""
@@ -99,7 +101,9 @@ struct ConnectionsScreen: View {
                             titleVisibility: .visible, presenting: choosing) { account in
             ForEach(choices) { choice in
                 Button((choice.current ? "✓ " : "") + choice.label) {
-                    if !choice.current { model.act(app, "Меняю аккаунт…") { try await Core.chooseAccount(account.source, choice.id) } }
+                    guard !choice.current else { return }
+                    model.switching = true
+                    model.act(app, "Меняю аккаунт…") { try await Core.chooseAccount(account.source, choice.id) }
                 }
             }
         }
@@ -130,13 +134,18 @@ struct ConnectionsScreen: View {
         }.padding(.top, 8)
         if account.connected {
             HStack(spacing: 20) {
-                if account.can_switch && !account.dead { Button("Сменить аккаунт") { loadChoices(account) } }
+                if account.can_switch && !account.dead {
+                    Button(model.switching ? "Подожди…" : "Сменить аккаунт") { loadChoices(account) }
+                        .disabled(model.switching || account.syncing || model.syncing.contains(account.source))
+                }
                 Button("Отключить") { leaving = account }
             }.textSize(14).foregroundStyle(Palette.text2).padding(.top, 6)
         }
     }
 
     private func loadChoices(_ account: Account) {
+        guard !model.switching else { return }
+        model.switching = true
         model.message = "Смотрю, какие аккаунты есть в этом входе…"
         Task {
             do {
@@ -144,6 +153,7 @@ struct ConnectionsScreen: View {
                 model.message = choices.count > 1 ? "" : "В этом входе только один аккаунт"
                 if choices.count > 1 { choosing = account }
             } catch { model.message = error.localizedDescription }
+            model.switching = false
         }
     }
 

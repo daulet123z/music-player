@@ -758,8 +758,7 @@ def choose_account(source: str, choice_id: str) -> str:
     try:
         _vault.save(source, src.choose_account(choice_id))
         _login_changed(source)
-        _db(lambda: (_library.remove_synced_playlists(source),
-                     _library.set_setting(f"last_sync_{source}", None)))
+        _db(lambda: _library.remove_synced_playlists(source))
     finally:
         _syncing.discard(source)
     return _accounts_json()
@@ -768,6 +767,7 @@ def choose_account(source: str, choice_id: str) -> str:
 def _login_changed(source: str) -> None:
     _login_changes[source] = _login_changes.get(source, 0) + 1
     _home.drop(source)  # главная была для прежнего входа
+    _db(lambda: _library.set_setting(f"last_sync_{source}", None))  # и плейлисты — тоже: загрузить заново
 
 
 def logout(source: str) -> str:
@@ -775,8 +775,7 @@ def logout(source: str) -> str:
     src.logout()
     _login_changed(source)
     _vault.delete(source)
-    _db(lambda: (_library.remove_synced_playlists(source),
-                 _library.set_setting(f"last_sync_{source}", None)))
+    _db(lambda: _library.remove_synced_playlists(source))
     return _accounts_json()
 
 
@@ -825,10 +824,11 @@ def sync_all(max_age: float = 0) -> str:
     раз в 3 часа и для запуска приложения. Ошибка одного не мешает другим."""
     report = {}
     now = time.time()
-    for name, src in list(_sources.items()):
+    ages = {name: _db(lambda: _library.get_setting(f"last_sync_{name}")) or 0 for name in _sources}
+    for name in sorted(ages, key=ages.get):   # сначала те, что дольше ждут: до последних очередь может не дойти
+        src, last = _sources[name], ages[name]
         if not getattr(src, "supports_account", False) or not src.account:
             continue
-        last = _db(lambda: _library.get_setting(f"last_sync_{name}")) or 0
         if max_age and now - last < max(max_age, src.sync_pause - 600):  # Spotify — не при каждом открытии
             continue
         try:

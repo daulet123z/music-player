@@ -53,7 +53,7 @@ struct PlayIcon: View {
 
     var body: some View {
         // Нажали паузу, пока грузится, — показываем «играть»: песня откроется, но сама не зазвучит.
-        if player.loading && player.wantsToPlay { ProgressView().accessibilityLabel("Загружается") }
+        if player.active && !player.playing { ProgressView().accessibilityLabel("Загружается") }
         else {
             Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.system(size: size))
                 .accessibilityLabel(player.playing ? "Пауза" : "Играть")

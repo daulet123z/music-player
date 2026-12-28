@@ -1082,6 +1082,7 @@ class YouTubeMusicSource(Source):
             "progress_hooks": [hook],
             "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
             "fixup": "never",  # «починки» контейнера требуют ffmpeg, которого нет
+            "retries": 10, "fragment_retries": 10,   # сеть моргнула; сам yt-dlp без этого не повторяет
         }
         from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
         for attempt in range(1, LINK_ATTEMPTS + 1):
@@ -1107,9 +1108,7 @@ class YouTubeMusicSource(Source):
         """Ссылка, которую сервер точно отдаёт. Проверка — ~0,1 с, а без неё
         плеер узнавал бы об отказе сам и терял на этом несколько секунд."""
         for attempt in range(1, LINK_ATTEMPTS + 1):
-            with self._lock:
-                session = self._sessions[video].pop() if self._sessions[video] else None
-            session = session or self._new_session(video)
+            session = self._session(video)
             stream, expires = self._extract(session, video_id, video)
             if attempt == LINK_ATTEMPTS:
                 break
@@ -1163,8 +1162,14 @@ class YouTubeMusicSource(Source):
         with self._lock:
             self._cache[(video_id, True)] = (stream, min(self._expires_at(best["url"]), self._expires_at(audio_url)))
 
-    def _new_session(self, video: bool) -> Any:
+    def _session(self, video: bool) -> Any:
+        """Свободный сеанс или новый. Кто взял, тот и вернёт — если сеанс оказался удачным."""
         from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
+        with self._lock:
+            while self._sessions[video]:
+                session = self._sessions[video].pop()
+                if type(session) is YoutubeDL:   # иначе он от прежнего движка: его тем временем обновили
+                    return session
         return YoutubeDL({"format": VIDEO_FORMAT if video else self.audio_format,
                           "quiet": True, "no_warnings": True, "noplaylist": True})
 
