@@ -195,6 +195,32 @@ def test_home_before_network_and_history(core):
     assert [t.id for t, _at, _n in core._db(lambda: core._library.last_plays("fake"))] == ["v1"]
 
 
+def test_search_kinds(core):
+    from player.sources import BrowseItem
+    core.fake.search_kinds = (("songs", "Композиции"), ("playlists", "Плейлисты"))
+    core.fake.search_kind = lambda query, kind: [SONG] if kind == "songs" else [BrowseItem("playlist", "P", query)]
+    assert json.loads(core.search_kinds("fake")) == [["songs", "Композиции"], ["playlists", "Плейлисты"]]
+    songs = json.loads(core.search_kind("fake", "май", "songs"))
+    assert [t["id"] for t in songs["tracks"]] == ["v1"] and songs["items"] == []
+    cards = json.loads(core.search_kind("fake", "май", "playlists"))
+    assert cards["tracks"] == [] and cards["items"][0]["title"] == "май"
+
+
+def test_add_to_library(core):
+    loads = []
+    get = core.fake.get_playlist
+    core.fake.get_playlist = lambda ref: loads.append(ref) or get(ref)
+    assert json.loads(core.get_playlist("fake", "PL7"))["saved"] is False
+    added = json.loads(core.add_to_library("fake", "PL7"))
+    assert added["created"] and added["count"] == 2 and loads == ["PL7"]        # открытый второй раз не загружаем
+    assert json.loads(core.get_playlist("fake", "PL7"))["saved"] is True
+    core.remove_from_playlist(added["id"], "[0]")
+    again = json.loads(core.add_to_library("fake", "PL7"))
+    assert again["id"] == added["id"] and not again["created"]
+    assert [p["count"] for p in json.loads(core.playlists())] == [1]             # что поменяли — осталось
+    assert json.loads(core.add_to_library("fake", "PL8"))["created"] and loads[-1] == "PL8"
+
+
 def test_playlists_have_covers(core):
     core.fake._account = "Я"
     core.sync("fake")

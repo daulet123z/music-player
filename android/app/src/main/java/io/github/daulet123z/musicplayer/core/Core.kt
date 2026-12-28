@@ -44,6 +44,17 @@ object Core {
     suspend fun searchCollections(source: String, query: String): List<BrowseItem> =
         call { JSONArray(py.callAttr("search_collections", source, query).toString()).objects { BrowseItem.from(it as JSONObject) } }
 
+    /** Фильтры поиска площадки: (вид, название кнопки). */
+    suspend fun searchKinds(source: String): List<Pair<String, String>> = call {
+        JSONArray(py.callAttr("search_kinds", source).toString()).objects { k -> (k as JSONArray).let { it.getString(0) to it.getString(1) } }
+    }
+
+    /** Поиск с фильтром: песни или карточки — смотря по виду. */
+    suspend fun searchKind(source: String, query: String, kind: String): Pair<List<Track>, List<BrowseItem>> = call {
+        val o = JSONObject(py.callAttr("search_kind", source, query, kind).toString())
+        Track.list(o.getJSONArray("tracks").toString()) to o.getJSONArray("items").objects { BrowseItem.from(it as JSONObject) }
+    }
+
     /** Прошлая главная — сразу, без сети; null — ещё не загружали. */
     suspend fun homeSaved(source: String): HomePage? = call {
         py.callAttr("home_saved", source).toString().takeIf { it != "null" }?.let { HomePage.from(JSONObject(it)) }
@@ -56,8 +67,12 @@ object Core {
     suspend fun playlist(source: String, ref: String): RemotePlaylist = call {
         val o = JSONObject(py.callAttr("get_playlist", source, ref).toString())
         RemotePlaylist(o.getString("source"), o.getString("id"), o.getString("title"),
-                       Track.list(o.getJSONArray("tracks").toString()), o.optInt("skipped"))
+                       Track.list(o.getJSONArray("tracks").toString()), o.optInt("skipped"), o.optBoolean("saved"))
     }
+
+    /** Чужой плейлист или альбом — в свою библиотеку. */
+    suspend fun addToLibrary(playlist: RemotePlaylist): ImportResult =
+        call { importResult(py.callAttr("add_to_library", playlist.source, playlist.id).toString()) }
 
     suspend fun artist(source: String, id: String, name: String = ""): ArtistPage = call {
         val o = JSONObject(py.callAttr("get_artist", source, id, name).toString())

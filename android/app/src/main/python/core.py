@@ -28,6 +28,7 @@ from player.home import FRESH, HomeCache, page_dict
 from player.library import Library
 from player.lyrics import find_lyrics
 from player.sources import ArtistPage, BrowseItem, RemotePlaylist, Source, Track
+from player.sources.base import TRACK_KINDS
 from player.support import JsonStore, Support, latest_tag
 from player.vault import Cipher, Vault
 
@@ -40,6 +41,7 @@ _engine_dir: Path | None = None     # свежий yt-dlp, скачанный к
 # SQLite в Python работает только из потока, где база открыта, а Kotlin зовёт
 # нас из разных фоновых потоков. Поэтому вся работа с базой — в одном потоке.
 _db_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library")
+_opened: RemotePlaylist | None = None  # последний открытый чужой плейлист: «В библиотеку» не загружает его ещё раз
 _syncing: set[str] = set()
 _checked_files: set[str] = set()  # скачанное, которое уже проверили mp4fix в этот запуск
 _sync_lock = threading.Lock()
@@ -140,6 +142,19 @@ def search(source: str, query: str) -> str:
     return _tracks(_source(source).search(query))
 
 
+def search_kinds(source: str) -> str:
+    """Фильтры поиска площадки: [[вид, название], …]."""
+    return _dumps(_source(source).search_kinds)
+
+
+def search_kind(source: str, query: str, kind: str) -> str:
+    """Поиск с фильтром: {tracks, items} — песни или карточки, смотря по виду."""
+    found = _source(source).search_kind(query, kind)
+    songs = kind in TRACK_KINDS
+    return _dumps({"tracks": [_track_dict(t) for t in found] if songs else [],
+                   "items": [] if songs else [_item_dict(i) for i in found]})
+
+
 def search_collections(source: str, query: str) -> str:
     return _dumps([_item_dict(i) for i in _source(source).search_collections(query)])
 
@@ -172,7 +187,22 @@ def home(source: str, chip: str = "") -> str:
 
 
 def get_playlist(source: str, ref: str) -> str:
-    return _dumps(_playlist_dict(_source(source).get_playlist(ref)))
+    """Чужой плейлист или альбом; saved — он уже в библиотеке."""
+    global _opened
+    remote = _opened = _source(source).get_playlist(ref)
+    saved = _db(lambda: _library.find_remote_playlist(remote.source, remote.id))
+    return _dumps({**_playlist_dict(remote), "saved": saved is not None})
+
+
+def add_to_library(source: str, ref: str) -> str:
+    """Открытый чужой плейлист — в библиотеку. Уже там — не трогаем: в нём могли что-то поменять."""
+    remote = _opened
+    if remote is None or (remote.source, remote.id) != (source, ref):
+        remote = _source(source).get_playlist(ref)
+    pid = _db(lambda: _library.find_remote_playlist(remote.source, remote.id))
+    if pid is not None:
+        return _dumps({"id": pid, "title": remote.title, "count": len(remote.tracks), "skipped": 0, "created": False})
+    return _dumps(_save_remote(remote))
 
 
 def _artist_page(source: str, artist_id: str, name: str) -> ArtistPage:

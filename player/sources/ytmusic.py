@@ -24,7 +24,7 @@ from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
 from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, \
-    Source, Stream, Track, unique_items
+    Source, Stream, TRACK_KINDS, Track, tracks_word, unique_items
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
 # Видео не выше 720p (экономим трафик: окно клипа обычно небольшое). H.264
@@ -613,18 +613,46 @@ class YouTubeMusicSource(Source):
     def find_artist(self, name: str) -> str | None:
         return self._find_artist(name, exact=False)
 
+    search_kinds = (("songs", "Композиции"), ("videos", "Видео"), ("playlists", "Плейлисты"), ("albums", "Альбомы"),
+                    ("artists", "Исполнители"))
+
+    def search_kind(self, query: str, kind: str) -> list[Track] | list[BrowseItem]:
+        if kind in TRACK_KINDS:
+            return self._to_tracks(self._yt.search(query, filter=kind, limit=40))
+        if kind == "playlists":   # сначала подборки самого YouTube Music, потом плейлисты людей
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ours, people = pool.map(lambda f: self._yt.search(query, filter=f, limit=40),
+                                        ("featured_playlists", "community_playlists"))
+            found = [self._playlist_card(r) for r in ours[:6] + people]
+        elif kind == "albums":
+            found = [self._album_card(r) for r in self._yt.search(query, filter=kind, limit=40)]
+        else:
+            found = [self._artist_card(r) for r in self._yt.search(query, filter="artists", limit=30)]
+        return unique_items(found)
+
+    def _playlist_card(self, r: dict) -> BrowseItem | None:
+        ref = (r.get("browseId") or "").removeprefix("VL")
+        if not ref:
+            return None
+        count = r.get("itemCount")   # бывает числом, бывает «1,2K», а бывает и пусто
+        word = tracks_word(int(count)) if str(count).isdigit() else "треков"
+        parts = (r.get("author") or "", f"{count} {word}" if count else "")
+        return BrowseItem("playlist", ref, r.get("title") or "?", " • ".join(p for p in parts if p), self._best_thumbnail(r))
+
+    def _album_card(self, r: dict) -> BrowseItem | None:
+        return BrowseItem("album", r["browseId"], r.get("title") or "?", album_subtitle(r),
+                          self._best_thumbnail(r)) if r.get("browseId") else None
+
+    def _artist_card(self, r: dict) -> BrowseItem | None:
+        return BrowseItem("artist", r["browseId"], r.get("artist") or r.get("title") or "?", "Исполнитель",
+                          self._best_thumbnail(r)) if r.get("browseId") else None
+
     def search_collections(self, query: str) -> list[BrowseItem]:
         """Исполнители (до 4) и альбомы (до 8). Два запроса параллельно."""
         with ThreadPoolExecutor(max_workers=2) as pool:
             artists, albums = pool.map(lambda f: self._yt.search(query, filter=f, limit=10),
                                        ("artists", "albums"))
-        items = [BrowseItem("artist", r["browseId"], r.get("artist") or r.get("title") or "?",
-                            "Исполнитель", self._best_thumbnail(r))
-                 for r in artists if r.get("browseId")][:4]
-        items += [BrowseItem("album", r["browseId"], r.get("title") or "?", album_subtitle(r),
-                             self._best_thumbnail(r))
-                  for r in albums if r.get("browseId")][:8]
-        return items
+        return [i for i in map(self._artist_card, artists) if i][:4] + [i for i in map(self._album_card, albums) if i][:8]
 
     def artist_face(self, name: str) -> str:
         """Фото исполнителя с точно таким именем; "" — не нашлось."""

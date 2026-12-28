@@ -15,6 +15,7 @@ from PySide6.QtGui import QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from ..sources import Track
+from ..sources.base import tracks_word  # noqa: F401 — им же пользуется окно
 from .images import scaled
 from .track_list import placeholder
 
@@ -37,15 +38,6 @@ def fmt_size(size: int) -> str:
     if size >= 1024 ** 2:
         return f"{size / 1024 ** 2:.0f} МБ"
     return f"{max(size // 1024, 1 if size else 0)} КБ"
-
-
-def tracks_word(n: int) -> str:
-    """1 трек, 2 трека, 5 треков — русские окончания."""
-    if n % 10 == 1 and n % 100 != 11:
-        return "трек"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return "трека"
-    return "треков"
 
 
 def rounded(pixmap: QPixmap, px: int, ratio: float, radius: int = 8) -> QPixmap:

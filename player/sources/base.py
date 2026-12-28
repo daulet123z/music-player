@@ -61,7 +61,11 @@ class HomeRow:
 
 def unique_items(items: Iterable[BrowseItem | None]) -> list[BrowseItem]:
     """Без пустых и без повторов: площадки бывает присылают одну карточку много раз."""
-    return list({(i.kind, i.id): i for i in items if i}.values())
+    found: dict[tuple[str, str], BrowseItem] = {}
+    for item in items:
+        if item:
+            found.setdefault((item.kind, item.id), item)   # первая — обычно самая полная
+    return list(found.values())
 
 
 @dataclass(frozen=True)
@@ -144,6 +148,18 @@ class Link:
     track: Track | None = None  # для kind == "track" — сам трек, сразу можно играть
 
 
+def tracks_word(n: int) -> str:
+    """1 трек, 2 трека, 5 треков — русские окончания."""
+    if n % 10 == 1 and n % 100 != 11:
+        return "трек"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return "трека"
+    return "треков"
+
+
+TRACK_KINDS = ("songs", "videos")   # виды поиска, которые находят песни, а не карточки
+
+
 class Source(ABC):
     name: str  # совпадает с Track.source
 
@@ -202,6 +218,13 @@ class Source(ABC):
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск. Не все источники умеют искать — по умолчанию нет."""
         raise NotImplementedError(f"Источник {self.name} не поддерживает поиск")
+
+    # Фильтры поиска: (вид, название кнопки). Виды из TRACK_KINDS дают песни, остальные — карточки.
+    search_kinds: tuple[tuple[str, str], ...] = ()
+
+    def search_kind(self, query: str, kind: str) -> list[Track] | list[BrowseItem]:
+        """Поиск с фильтром: только композиции, только плейлисты… Сеть — только из фона."""
+        raise NotImplementedError(f"Источник {self.name} не умеет искать по виду")
 
     def search_collections(self, query: str) -> list[BrowseItem]:
         """Исполнители и альбомы по запросу — карточки над найденными треками.

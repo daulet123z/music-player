@@ -61,6 +61,7 @@ from ..net import online
 from ..queue import PlayQueue, Repeat
 from ..sources import (AccountChoice, ArtistPage, BrowseItem, HomePage, LocalFileSource, RemotePlaylist, Source, Stream, Track,
                        split_artist_names)
+from ..sources.base import TRACK_KINDS
 from ..sources.local import AUDIO_EXTENSIONS
 from ..login_transfer import spotify_login_text, ytmusic_login_text
 from ..support import JsonStore, Support
@@ -75,7 +76,7 @@ from .downloads import DownloadManager
 from .labels import ElidedLabel
 from .mini_player import MiniPlayer
 from .equalizer_dialog import EqualizerDialog, SoundOptions
-from .home_view import HomeView
+from .home_view import ChipBar, HomeView
 from .icons import blank_cover, icon, liked_cover, offline_cover
 from .images import ImageLoader, scaled, sized
 from .library_view import LibraryCard, LibraryView
@@ -107,6 +108,7 @@ NOW_PLAYING_ICON = 48  # обложка в панели плеера
 # меню (Главная, Поиск, Библиотека...); остальные открываются из других мест.
 (PAGE_HOME, PAGE_SEARCH, PAGE_LIBRARY, PAGE_DOWNLOADS, PAGE_CONNECTIONS,
  PAGE_PLAYLIST, PAGE_ARTIST, PAGE_NOW, PAGE_LIKED) = range(9)
+ADD_TO_LIBRARY, IN_LIBRARY = "＋ В библиотеку", "✓ В библиотеке"
 LIKED_CARD = "liked"   # карточка «Понравившиеся» в библиотеке; у плейлистов — их номер
 SYNC_INTERVAL_MS = 3 * 3600 * 1000  # плейлисты аккаунтов обновляем раз в 3 часа (и при запуске)
 # Что даёт подключение — подпись на карточке площадки.
@@ -568,6 +570,7 @@ class MainWindow(QMainWindow):
 
     def _home_menu(self, item: BrowseItem) -> None:
         if item.track is None:
+            self._card_menu(item, self._home_source)
             return
         actions = []
         for text, slot in (("Играть следующим", self.queue_insert_next), ("Добавить в конец очереди", self.queue_add)):
@@ -611,17 +614,37 @@ class MainWindow(QMainWindow):
         )
         # Над треками — исполнители и альбомы по запросу (если площадка их нашла).
         self.search_cards = ItemGrid(self.images, cover=SMALL_COVER, single_row=True)
-        self.search_cards.opened.connect(
-            lambda item: self.open_browse_item(item, source_name=self._search_cards_source))
+        # А с фильтром «Плейлисты», «Альбомы», «Исполнители» — только карточки, на всю страницу.
+        self.search_grid = ItemGrid(self.images)
+        for grid in (self.search_cards, self.search_grid):
+            grid.opened.connect(lambda item: self.open_browse_item(item, source_name=self._search_cards_source))
+            grid.menu_requested.connect(lambda item: self._card_menu(item, self._search_cards_source))
         self.search_cards.hide()
         self._search_cards_source = ""
         self._search_request = 0
-        body = QWidget()
-        column = QVBoxLayout(body)
+        self._search_query = ""       # что искали последним; под строкой могли уже начать писать другое
+        self._search_kind = ""        # фильтр: "" — всё вместе
+        self._search_found: dict[tuple[str, str], list] = {}   # (площадка, фильтр) -> найденное по этому запросу
+        self.search_chips = ChipBar()
+        self.search_chips.hide()      # появятся вместе с первым поиском
+        self.search_message = QLabel(objectName="ConnectionAbout", alignment=Qt.AlignmentFlag.AlignCenter)
+        self.search_message.hide()
+        mixed = QWidget()
+        column = QVBoxLayout(mixed)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
         column.addWidget(self.search_cards)
         column.addWidget(self.results_list, stretch=1)
+        self.search_body = QStackedWidget()
+        self.search_body.addWidget(mixed)
+        self.search_body.addWidget(self.search_grid)
+        body = QWidget()
+        column = QVBoxLayout(body)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
+        column.addWidget(self.search_chips)
+        column.addWidget(self.search_message)
+        column.addWidget(self.search_body, stretch=1)
         return self._page(top, body)
 
     def _build_library_page(self) -> QWidget:
@@ -804,7 +827,7 @@ class MainWindow(QMainWindow):
         header = self.artist_header = CollectionHeader()
         header.play_btn.clicked.connect(lambda: self._play_browse(shuffle=False))
         header.shuffle_btn.clicked.connect(lambda: self._play_browse(shuffle=True))
-        self.save_album_btn = header.add_button("＋ В мои плейлисты", "Сохранить в боковое меню")
+        self.save_album_btn = header.add_button(ADD_TO_LIBRARY, "Плейлист появится в «Библиотеке» и в меню слева")
         self.save_album_btn.clicked.connect(self._save_browse_album)
         self.artist_radio_btn = header.add_button("Радио", "Его песни вперемешку с похожими — без конца")
         self.artist_radio_btn.setIcon(icon("radio", 16))
@@ -830,6 +853,7 @@ class MainWindow(QMainWindow):
         )
         self.artist_items = ItemGrid(self.images)
         self.artist_items.opened.connect(self.open_browse_item)
+        self.artist_items.menu_requested.connect(lambda item: self._card_menu(item, self._browse_stack[-1].source))
         self.artist_body = QStackedWidget()
         self.artist_body.addWidget(self.artist_tracks)
         self.artist_body.addWidget(self.artist_items)
@@ -1804,15 +1828,36 @@ class MainWindow(QMainWindow):
         source = self.sources.get(self._search_source)
         if source is None:
             return
-        self.statusBar().showMessage(f"Ищу «{query}» в {source.title}…")
-        self.search_edit.setEnabled(False)  # не даём запустить второй поиск параллельно
-        run_in_background(lambda: source.search(query), self._on_search_done, self._on_search_failed)
-        # Исполнители и альбомы — отдельным запросом: треки не ждут карточек.
-        self._search_request += 1
+        self._search_query, self._search_found = query, {}
+        self._run_search()
+
+    def _run_search(self) -> None:
+        """Показать найденное по _search_query с нынешними площадкой и фильтром."""
+        source, query = self.sources[self._search_source], self._search_query
+        if self._search_kind not in dict(source.search_kinds):
+            self._search_kind = ""    # у этой площадки такого фильтра нет (видео в SoundCloud)
+        kind = self._search_kind
+        self._show_search_chips(source)
+        self._search_request += 1     # ответы на прежние запросы уже не нужны
         request = self._search_request
         self.search_cards.clear()
         self.search_cards.hide()
-        if type(source).search_collections is not Source.search_collections:
+        self.search_message.hide()
+        self.search_body.setCurrentIndex(0 if kind in ("", *TRACK_KINDS) else 1)
+        key = (source.name, kind)
+        if key in self._search_found:  # уже искали: вернулись к прежнему фильтру
+            self._on_search_done(request, key, self._search_found[key])
+        else:
+            self.results_list.set_tracks([])
+            self.search_grid.set_items([])
+            self.search_message.setText("Ищу…")
+            self.search_message.show()
+            self.statusBar().showMessage(f"Ищу «{query}» в {source.title}…")
+            run_in_background(lambda: source.search_kind(query, kind) if kind else source.search(query),
+                              lambda found: self._on_search_done(request, key, found),
+                              lambda error: self._on_search_failed(request, error))
+        # Исполнители и альбомы — отдельным запросом: треки не ждут карточек.
+        if not kind and type(source).search_collections is not Source.search_collections:
             run_in_background(lambda: source.search_collections(query),
                               lambda items: self._on_search_cards(request, source.name, items),
                               lambda error: print(f"Поиск исполнителей/альбомов: {error}"))
@@ -1835,11 +1880,46 @@ class MainWindow(QMainWindow):
         self._search_source = name
         self.search_buttons[name].setChecked(True)
         self.library.set_setting("search_source", name)
-        if changed and self.search_edit.text().strip() and self.search_edit.isEnabled():
-            self.search()  # тот же запрос — уже на другой площадке
+        if changed and self._search_query:
+            self._run_search()  # тот же запрос — уже на другой площадке
 
-    def _on_search_done(self, tracks: list[Track]) -> None:
-        self.search_edit.setEnabled(True)
+    def _show_search_chips(self, source: Source) -> None:
+        kinds = [("", "Все"), *source.search_kinds]
+        if self.search_chips.property("source") != source.name:
+            self.search_chips.setProperty("source", source.name)
+            row = QWidget()
+            layout = QHBoxLayout(row)
+            layout.setContentsMargins(0, 0, 0, 0)
+            for kind, title in kinds:
+                btn = QPushButton(title, objectName="ChoiceButton", checkable=True)
+                btn.setProperty("kind", kind)
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _on, k=kind: self.set_search_kind(k))
+                layout.addWidget(btn)
+            layout.addStretch(1)
+            self.search_chips.setWidget(row)
+            self.search_chips.setFixedHeight(row.sizeHint().height() + 2)
+        for btn in self.search_chips.widget().findChildren(QPushButton):
+            btn.setChecked(btn.property("kind") == self._search_kind)
+        self.search_chips.setVisible(len(kinds) > 1)
+
+    def set_search_kind(self, kind: str) -> None:
+        self._search_kind = kind
+        self._run_search()
+
+    def _on_search_done(self, request: int, key: tuple[str, str], found: list) -> None:
+        if request != self._search_request or self._closing:
+            return
+        self._search_found[key] = found
+        self.search_message.setText("Ничего не нашлось. Попробуй написать иначе.")
+        self.search_message.setVisible(not found)
+        if self.search_body.currentIndex() == 1:
+            self._search_cards_source = key[0]
+            self.search_grid.set_items(found)
+            self.search_grid.scrollToTop()
+            self.statusBar().showMessage(f"Найдено: {len(found)}. Правый клик по карточке — добавить в библиотеку.", 8000)
+            return
+        tracks = found
         self.results_list.set_tracks(tracks)
         self.results_list.scrollToTop()
         self.statusBar().showMessage(
@@ -1849,8 +1929,11 @@ class MainWindow(QMainWindow):
             self.results_list.setFocus()
             self.results_list.setCurrentRow(0)
 
-    def _on_search_failed(self, error: str) -> None:
-        self.search_edit.setEnabled(True)
+    def _on_search_failed(self, request: int, error: str) -> None:
+        if request != self._search_request or self._closing:
+            return
+        self.search_message.setText("Не получилось найти — нет сети? Нажми Enter, чтобы попробовать ещё раз.")
+        self.search_message.show()
         self.statusBar().showMessage(f"Ошибка поиска: {error}")
 
     # =========================================================================
@@ -2159,22 +2242,49 @@ class MainWindow(QMainWindow):
         )
 
     def _on_remote_playlist_loaded(self, remote: RemotePlaylist) -> None:
+        self._playlist_id, message = self._store_remote_playlist(remote)
+        self.pages.setCurrentIndex(PAGE_PLAYLIST)
+        self._refresh_playlists()
+        self.statusBar().showMessage(message, 8000)
+
+    def _store_remote_playlist(self, remote: RemotePlaylist) -> tuple[int, str]:
+        """Плейлист или альбом с площадки — в базу. Ответ: (номер, что сказать человеку)."""
         # Если этот плейлист уже импортировали — обновляем его, а не плодим копии.
         # Название при обновлении не трогаем: вдруг пользователь его переименовал.
         playlist_id = self.library.find_remote_playlist(remote.source, remote.id)
+        verb = "Обновлён"
         if playlist_id is None:
             playlist_id = self.library.create_playlist(remote.title, remote=(remote.source, remote.id))
-            verb = "Импортирован"
-        else:
-            verb = "Обновлён"
+            verb = "Добавлен в библиотеку"
         self.library.replace_playlist_tracks(playlist_id, remote.tracks)
-        self._playlist_id = playlist_id
-        self.pages.setCurrentIndex(PAGE_PLAYLIST)
-        self._refresh_playlists()
-        message = f"{verb} плейлист «{remote.title}»: {len(remote.tracks)} тр."
+        message = f"{verb}: «{remote.title}», {len(remote.tracks)} {tracks_word(len(remote.tracks))}"
         if remote.skipped:
-            message += f" (пропущено недоступных: {remote.skipped})"
+            message += f" (недоступных пропущено: {remote.skipped})"
+        return playlist_id, message
+
+    def _add_to_library(self, remote: RemotePlaylist) -> None:
+        """Добавить и остаться на той же странице: дальше, может, смотрят другие плейлисты."""
+        if self.library.find_remote_playlist(remote.source, remote.id) is not None:
+            self.statusBar().showMessage(f"«{remote.title}» уже в библиотеке", 5000)
+            return   # не обновляем: в нём могли что-то поменять
+        _, message = self._store_remote_playlist(remote)
+        self._refresh_playlists(reload_open=False)
         self.statusBar().showMessage(message, 8000)
+
+    def _card_menu(self, item: BrowseItem, source_name: str) -> None:
+        """Правый клик по карточке чужого плейлиста или альбома."""
+        if item.kind not in ("playlist", "album"):
+            return
+        menu = QMenu(self)
+        menu.addAction("Открыть", lambda: self.open_browse_item(item, source_name=source_name))
+        menu.addAction("Добавить в библиотеку", lambda: self._add_card_to_library(item, source_name))
+        menu.exec(QCursor.pos())
+
+    def _add_card_to_library(self, item: BrowseItem, source_name: str) -> None:
+        self.statusBar().showMessage(f"Добавляю «{item.title}»…")
+        source = self.sources[source_name]
+        run_in_background(lambda: source.get_playlist(item.id), self._add_to_library,
+                          lambda error: self.statusBar().showMessage(f"Не получилось добавить: {error.split(': ', 1)[-1]}", 8000))
 
     # =========================================================================
     # Страница исполнителя
@@ -2330,6 +2440,8 @@ class MainWindow(QMainWindow):
             if not playlist:
                 header.meta.setText(state.error or "Загружаю…")
             self.save_album_btn.setVisible(playlist is not None)
+            saved = playlist and self.library.find_remote_playlist(playlist.source, playlist.id) is not None
+            self.save_album_btn.setText(IN_LIBRARY if saved else ADD_TO_LIBRARY)
             self.artist_sections_widget.hide()
             self.artist_tracks.set_tracks(playlist.tracks if playlist else [])
             self.artist_body.setCurrentWidget(self.artist_tracks)
@@ -2383,8 +2495,14 @@ class MainWindow(QMainWindow):
 
     def _save_browse_album(self) -> None:
         state = self._browse_stack[-1] if self._browse_stack else None
-        if state and state.playlist:
-            self._on_remote_playlist_loaded(state.playlist)
+        if not state or not state.playlist:
+            return
+        saved = self.library.find_remote_playlist(state.playlist.source, state.playlist.id)
+        if saved is not None:   # уже есть — показать его в библиотеке
+            self._open_library_card(str(saved))
+            return
+        self._add_to_library(state.playlist)
+        self.save_album_btn.setText(IN_LIBRARY)
 
     # =========================================================================
     # Подключения: аккаунты площадок и синхронизация их плейлистов

@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from .base import ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track, \
-    unique_items
+    tracks_word, unique_items
 
 API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -171,7 +171,19 @@ def to_item(data: dict) -> BrowseItem | None:
     kind = "album" if data.get("is_album") or data.get("set_type") in ("album", "ep", "single") else "playlist"
     count = data.get("track_count")
     return BrowseItem(kind, str(data["id"]), data.get("title") or "?",
-                      f"{count} треков" if count else "", artwork(data.get("artwork_url") or ""))
+                      f"{count} {tracks_word(count)}" if count else "", artwork(data.get("artwork_url") or ""))
+
+
+def found_card(data: dict) -> BrowseItem | None:
+    """Альбом или плейлист из поиска: подпись — чей он; своей обложки нет — берём у песни внутри."""
+    item = to_item(data)
+    if item is None:
+        return None
+    owner = (data.get("user") or {}).get("username") or ""
+    kind = "Альбом" if item.kind == "album" else ""
+    cover = item.thumbnail or next((artwork(t["artwork_url"]) for t in data.get("tracks") or [] if t.get("artwork_url")), "")
+    return BrowseItem(item.kind, item.id, item.title,
+                      " • ".join(p for p in (kind, owner, "" if kind else item.subtitle) if p), cover)
 
 
 class SoundCloudAPI:
@@ -393,23 +405,30 @@ class SoundCloudSource(Source):
         return unique_items(home_item(c.get("user") or c.get("playlist") or c.get("system_playlist") or {})
                             for c in history.get("collection") or [])
 
+    search_kinds = (("songs", "Композиции"), ("playlists", "Плейлисты"), ("albums", "Альбомы"), ("artists", "Исполнители"))
+
+    def search_kind(self, query: str, kind: str) -> list[Track] | list[BrowseItem]:
+        if kind == "songs":
+            return self.search(query, 40)
+        if kind == "artists":
+            return self._search_users(query, 30)
+        path = "/search/albums" if kind == "albums" else "/search/playlists_without_albums"
+        return unique_items(map(found_card, self.api.get(path, q=query, limit=40).get("collection") or []))
+
+    def _search_users(self, query: str, limit: int) -> list[BrowseItem]:
+        users = self.api.get("/search/users", q=query, limit=limit).get("collection") or []
+        return [BrowseItem("artist", str(u["id"]), u.get("username") or "?",
+                           followers(u.get("followers_count")) or "Автор", artwork(u.get("avatar_url") or ""))
+                for u in users if u.get("id")]
+
     def search_collections(self, query: str) -> list[BrowseItem]:
         """Авторы (до 4) и альбомы (до 8)."""
-        users = self.api.get("/search/users", q=query, limit=4).get("collection") or []
-        items = [BrowseItem("artist", str(u["id"]), u.get("username") or "?",
-                            followers(u.get("followers_count")) or "Автор", artwork(u.get("avatar_url") or ""))
-                 for u in users if u.get("id")]
+        items = self._search_users(query, 4)
         try:
             albums = self.api.get("/search/albums", q=query, limit=8).get("collection") or []
         except Exception:
             albums = []  # без альбомов — не беда, авторы уже есть
-        for data in albums:
-            item = to_item(data)
-            if item:
-                owner = (data.get("user") or {}).get("username") or ""
-                items.append(BrowseItem(item.kind, item.id, item.title,
-                                        " • ".join(p for p in ("Альбом", owner) if p), item.thumbnail))
-        return items
+        return items + [card for card in map(found_card, albums) if card]
 
     def find_artist(self, name: str) -> str | None:
         users = self.api.get("/search/users", q=name, limit=5).get("collection") or []

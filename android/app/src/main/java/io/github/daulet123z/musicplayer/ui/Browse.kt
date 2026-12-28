@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -35,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +46,7 @@ import io.github.daulet123z.musicplayer.core.BrowseItem
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.RemotePlaylist
 import io.github.daulet123z.musicplayer.core.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Страница поверх поиска: альбом/плейлист или исполнитель. «Назад» — к предыдущей. */
@@ -134,6 +137,50 @@ fun PageScreen(page: Page, onBack: () -> Unit, onOpen: (Page) -> Unit) {
     }
 }
 
+/** «В библиотеку» у чужого плейлиста и альбома; уже там — галочка. */
+@Composable
+private fun AddToLibraryButton(playlist: RemotePlaylist) {
+    val context = LocalContext.current
+    var saved by remember(playlist) { mutableStateOf(playlist.saved) }
+    var busy by remember(playlist) { mutableStateOf(false) }
+    PillButton(if (saved) "В библиотеке" else "В библиотеку", if (saved) AppIcons.Check else AppIcons.Add, primary = false) {
+        if (busy) return@PillButton
+        if (saved) {
+            Toast.makeText(context, "Уже в библиотеке. Убрать можно там же", Toast.LENGTH_SHORT).show()
+            return@PillButton
+        }
+        busy = true
+        LibraryStore.scope.launch {  // уйдут со страницы — всё равно добавится
+            try {
+                Core.addToLibrary(playlist)
+                saved = true
+                LibraryStore.changed()
+                Toast.makeText(context, "Добавлено в библиотеку: «${playlist.title}»", Toast.LENGTH_SHORT).show()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                Toast.makeText(context, err.message ?: "Не получилось добавить", Toast.LENGTH_LONG).show()
+            }
+            busy = false
+        }
+    }
+}
+
+/** Карточка строкой — в поиске с фильтром «Плейлисты», «Альбомы», «Исполнители». */
+@Composable
+fun BrowseRow(item: BrowseItem, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Cover(item.thumbnail, 60.dp, corner = if (item.kind == "artist") 30.dp else 4.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(item.title, color = Palette.Text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.subtitle.ifEmpty { KIND_TITLES[item.kind] ?: "" }, color = Palette.Text2, fontSize = 13.sp,
+                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable
 private fun CollectionContent(item: BrowseItem, playlist: RemotePlaylist) {
     val tracks = playlist.tracks
@@ -155,6 +202,7 @@ private fun CollectionContent(item: BrowseItem, playlist: RemotePlaylist) {
                     PillButton("Вперемешку", AppIcons.Shuffle, primary = false) {
                         if (tracks.isNotEmpty()) NowPlaying.play(tracks.shuffled(), 0)
                     }
+                    AddToLibraryButton(playlist)
                     DownloadAllButton(tracks)
                 }
             }

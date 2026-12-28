@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -59,6 +62,13 @@ class SearchState {
     var loading by mutableStateOf(false)
     var error by mutableStateOf("")
     var searched by mutableStateOf(false)
+    /** Фильтры площадки и выбранный: "" — всё вместе. */
+    var kinds by mutableStateOf<List<Pair<String, String>>>(emptyList())
+    var kind by mutableStateOf("")
+    /** Найденное с фильтром «Плейлисты», «Альбомы», «Исполнители». */
+    var items by mutableStateOf<List<io.github.daulet123z.musicplayer.core.BrowseItem>>(emptyList())
+    /** Номер поиска: ответ на прежний, пришедший позже, не нужен. */
+    var request = 0
     var cards by mutableStateOf<List<io.github.daulet123z.musicplayer.core.BrowseItem>>(emptyList())
     /** Открытые поверх поиска страницы (альбом, исполнитель…); последняя — сверху. */
     var pages by mutableStateOf<List<Page>>(emptyList())
@@ -84,20 +94,30 @@ fun SearchScreen(state: SearchState) {
         state.loading = true
         state.error = ""
         val source = state.source
+        val request = ++state.request
         scope.launch {
-            // Карточки (исполнители, альбомы) — отдельно: не ждём их ради треков.
             state.cards = emptyList()
-            launch {
+            state.kinds = runCatching { Core.searchKinds(source) }.getOrDefault(emptyList())
+            if (state.kinds.none { it.first == state.kind }) state.kind = ""  // видео в SoundCloud, например, нет
+            val kind = state.kind
+            // Карточки (исполнители, альбомы) — отдельно: не ждём их ради треков.
+            if (kind.isEmpty()) launch {
                 val cards = runCatching { Core.searchCollections(source, query) }.getOrDefault(emptyList())
-                if (source == state.source && query == state.query.trim()) state.cards = cards
+                if (request == state.request) state.cards = cards
             }
+            var found: Pair<List<Track>, List<io.github.daulet123z.musicplayer.core.BrowseItem>> = emptyList<Track>() to emptyList()
+            var error = ""
             try {
-                val found = Core.search(source, query)
-                if (source == state.source) state.results = found
+                found = if (kind.isEmpty()) Core.search(source, query) to emptyList() else Core.searchKind(source, query, kind)
+            } catch (err: kotlinx.coroutines.CancellationException) {
+                throw err
             } catch (err: Exception) {
-                state.error = err.message ?: "Ошибка поиска"
-                state.results = emptyList()
+                error = err.message ?: "Ошибка поиска"
             }
+            if (request != state.request) return@launch
+            state.results = found.first
+            state.items = found.second
+            state.error = error
             state.searched = true
             state.loading = false
         }
@@ -146,18 +166,36 @@ fun SearchScreen(state: SearchState) {
                 )
             }
         }
+        if (state.searched && state.kinds.isNotEmpty()) {
+            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(listOf("" to "Все") + state.kinds) { (kind, title) ->
+                    FilterChip(
+                        selected = state.kind == kind,
+                        onClick = { if (state.kind != kind) { state.kind = kind; run() } },
+                        label = { Text(title) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Palette.Text, selectedLabelColor = Palette.Bg, labelColor = Palette.Text,
+                        ),
+                    )
+                }
+            }
+        }
         when {
             state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Palette.Text2)
             }
             state.error.isNotEmpty() -> EmptyState(AppIcons.Search, "Не получилось", state.error)
-            state.searched && state.results.isEmpty() -> EmptyState(AppIcons.Search, "Ничего не нашлось", "Попробуй написать иначе")
+            state.searched && state.results.isEmpty() && state.items.isEmpty() -> EmptyState(AppIcons.Search, "Ничего не нашлось", "Попробуй написать иначе")
             !state.searched -> EmptyState(AppIcons.Search, "Что послушаем?", "Ищи на YouTube Music и SoundCloud")
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 if (state.cards.isNotEmpty()) item(key = "cards") {
                     Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
                         CardRow(state.cards) { state.pages = state.pages + pageFor(state.source, it) }
                     }
+                }
+                itemsIndexed(state.items, key = { i, it -> "card$i:${it.id}" }) { _, item ->
+                    BrowseRow(item) { hideKeyboard(); state.pages = state.pages + pageFor(state.source, item) }
                 }
                 itemsIndexed(state.results, key = { i, t -> "$i:${t.id}" }) { i, track ->
                     TrackRow(track, current = NowPlaying.track == track) { hideKeyboard(); NowPlaying.play(state.results, i) }

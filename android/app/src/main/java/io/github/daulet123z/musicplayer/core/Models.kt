@@ -92,7 +92,9 @@ data class HomePage(val source: String, val rows: List<HomeRow>, val chips: List
     }
 }
 
-data class RemotePlaylist(val source: String, val id: String, val title: String, val tracks: List<Track>, val skipped: Int)
+/** saved — уже в библиотеке. */
+data class RemotePlaylist(val source: String, val id: String, val title: String, val tracks: List<Track>, val skipped: Int,
+                          val saved: Boolean = false)
 
 data class ArtistSection(val title: String, val tracks: List<Track>, val items: List<BrowseItem>)
 
