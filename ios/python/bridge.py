@@ -9,13 +9,16 @@ import sys
 import traceback
 
 
-class NoCipher:
-    """Входов на iPhone пока нет (этап I2: ключ будет в Keychain). Ничего секретного без шифра не пишем."""
+class KeychainCipher:
+    """Шифр хранилища входов: AES-GCM, ключ лежит в Keychain (VaultKey.swift). Не вышло — исключение."""
 
     def protect(self, data: bytes) -> bytes:
-        raise RuntimeError("Вход в аккаунты на iPhone ещё не сделан")
+        import _native   # модуль самого приложения, см. PythonBridge.m
+        return _native.protect(data)
 
-    unprotect = protect
+    def unprotect(self, data: bytes) -> bytes:
+        import _native
+        return _native.unprotect(data)
 
 
 def start(data_dir: str) -> str:
@@ -23,7 +26,7 @@ def start(data_dir: str) -> str:
     from player.sources.ytmusic import YouTubeMusicSource
     # AVPlayer не играет WebM/Opus, который YouTube отдаёт первым, — просим AAC в MP4.
     YouTubeMusicSource.audio_format = "bestaudio[ext=m4a]/best[ext=mp4]/bestaudio/best"
-    core.start(data_dir, NoCipher())
+    core.start(data_dir, KeychainCipher())
     return sys.version.split()[0]
 
 

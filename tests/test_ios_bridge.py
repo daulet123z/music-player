@@ -2,6 +2,7 @@
 import importlib
 import json
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,19 @@ def test_call(bridge, tmp_path, monkeypatch):
     assert json.loads(bridge.call("нет_такой", "[]"))["kind"] == "AttributeError"
 
 
-def test_nothing_secret_without_cipher(bridge):
+def test_vault_goes_through_the_app(bridge, tmp_path, monkeypatch):
+    """Шифрует само приложение: в файле — не то, что сохраняли; отказ — вход не записан открыто."""
+    from player.vault import Vault
+    native = types.ModuleType("_native")
+    native.protect = native.unprotect = lambda data: bytes(b ^ 0x5A for b in data)
+    monkeypatch.setitem(sys.modules, "_native", native)
+    vault = Vault(tmp_path, bridge.KeychainCipher())
+    vault.save("x", {"token": "секрет"})
+    assert vault.load("x") == {"token": "секрет"} and "секрет".encode() not in (tmp_path / "x.bin").read_bytes()
+
+    def refuse(data):
+        raise RuntimeError("Keychain не ответил")
+    native.protect = refuse
     with pytest.raises(RuntimeError):
-        bridge.NoCipher().protect(b"x")
+        vault.save("y", {"token": "секрет"})
+    assert not (tmp_path / "y.bin").exists()

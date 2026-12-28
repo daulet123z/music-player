@@ -1,5 +1,38 @@
+#define PY_SSIZE_T_CLEAN
 #import "PythonBridge.h"
 #import <Python/Python.h>
+
+static NSData *(^protectBlock)(NSData *);
+static NSData *(^unprotectBlock)(NSData *);
+
+// --- Модуль _native: что Python может попросить у приложения ---
+
+static PyObject *crypt(PyObject *args, NSData *(^block)(NSData *)) {
+    const char *bytes;
+    Py_ssize_t size;
+    if (!PyArg_ParseTuple(args, "y#", &bytes, &size)) return NULL;
+    NSData *input = [NSData dataWithBytes:bytes length:(NSUInteger)size];
+    NSData *output;
+    Py_BEGIN_ALLOW_THREADS
+    output = block ? block(input) : nil;
+    Py_END_ALLOW_THREADS
+    if (!output) {
+        PyErr_SetString(PyExc_RuntimeError, "Не получилось обратиться к ключу в Keychain");
+        return NULL;
+    }
+    return PyBytes_FromStringAndSize(output.bytes, (Py_ssize_t)output.length);
+}
+
+static PyObject *native_protect(PyObject *self, PyObject *args) { return crypt(args, protectBlock); }
+static PyObject *native_unprotect(PyObject *self, PyObject *args) { return crypt(args, unprotectBlock); }
+
+static PyMethodDef nativeMethods[] = {
+    {"protect", native_protect, METH_VARARGS, NULL},
+    {"unprotect", native_unprotect, METH_VARARGS, NULL},
+    {NULL, NULL, 0, NULL},
+};
+static struct PyModuleDef nativeModule = {PyModuleDef_HEAD_INIT, "_native", NULL, -1, nativeMethods};
+static PyObject *initNative(void) { return PyModule_Create(&nativeModule); }
 
 static NSString *failure(PyConfig *config, PyStatus status, NSString *what) {
     PyConfig_Clear(config);
@@ -7,6 +40,11 @@ static NSString *failure(PyConfig *config, PyStatus status, NSString *what) {
 }
 
 @implementation PythonBridge
+
++ (NSData *(^)(NSData *))protect { return protectBlock; }
++ (void)setProtect:(NSData *(^)(NSData *))block { protectBlock = [block copy]; }
++ (NSData *(^)(NSData *))unprotect { return unprotectBlock; }
++ (void)setUnprotect:(NSData *(^)(NSData *))block { unprotectBlock = [block copy]; }
 
 + (nullable NSString *)start {
     static dispatch_once_t once;
@@ -21,6 +59,7 @@ static NSString *failure(PyConfig *config, PyStatus status, NSString *what) {
     NSString *lib = [home stringByAppendingFormat:@"/lib/python%d.%d", PY_MAJOR_VERSION, PY_MINOR_VERSION];
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
 
+    PyImport_AppendInittab("_native", initNative);
     PyPreConfig pre;
     PyPreConfig_InitIsolatedConfig(&pre);
     pre.utf8_mode = 1;

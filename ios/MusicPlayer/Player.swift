@@ -1,54 +1,292 @@
 import AVFoundation
 import Combine
+import MediaPlayer
+import UIKit
 
-/// Проигрыватель: пока одна песня, без очереди (очередь и экран блокировки — этап I3).
+/// Проигрыватель: очередь, игра с выключенным экраном, экран блокировки и наушники.
+/// Правила — как на Android (PlaybackService.kt): автоплей, повтор после протухшей
+/// ссылки, пропуск не больше трёх песен подряд, запись в историю.
 @MainActor
 final class Player: ObservableObject {
-    @Published private(set) var track: Track?
+    enum Repeat { case off, all, one }
+
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var index = -1
     @Published private(set) var playing = false
     @Published private(set) var loading = false
     @Published private(set) var position = 0.0
     @Published private(set) var error = ""
+    @Published var repeatMode = Repeat.off
+    @Published private(set) var shuffled = false
+
+    var track: Track? { queue.indices.contains(index) ? queue[index] : nil }
+    var duration: Double { track?.duration ?? itemDuration }
+
+    /// Откуда брать ссылку на звук; самопроверка подставляет свой файл.
+    var resolve: (Track) async throws -> SoundStream = Core.resolve
 
     private let player = AVPlayer()
     private var watching: Set<AnyCancellable> = []
-    private var request = 0
+    private var itemWatch: AnyCancellable?
+    private var request = 0            // номер запуска: ответы на прежние не нужны
+    private var retried = false        // этот запуск уже пробовали с новой ссылкой
+    private var skipped = 0            // сколько песен подряд не открылось
+    private var noted = false          // этот запуск уже записан в историю
+    private var wantsToPlay = false    // человек нажал «играть»: после звонка продолжить
+    private var seed: Track?           // для какой песни уже подбирали похожие
+    private var original: [Track] = [] // порядок до «вперемешку»
+    private var artwork: (url: String, image: MPMediaItemArtwork)?
 
     init() {
+        player.automaticallyWaitsToMinimizeStalling = true
         player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.playing = $0 == .playing }.store(in: &watching)
+            .sink { [weak self] in self?.statusChanged($0) }.store(in: &watching)
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.position = time.seconds }
+            MainActor.assumeIsolated { self?.tick(time.seconds) }
+        }
+        let center = NotificationCenter.default
+        center.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
+                self.finished()
+            }.store(in: &watching)
+        center.publisher(for: AVAudioSession.interruptionNotification).receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.interrupted($0) }.store(in: &watching)
+        setUpRemote()
+    }
+
+    // MARK: - Команды
+
+    /// Играть список с песни start; весь список становится очередью.
+    func play(_ tracks: [Track], at start: Int) {
+        guard tracks.indices.contains(start) else { return }
+        (queue, original, shuffled, seed, skipped) = (tracks, [], false, nil, 0)
+        open(start)
+    }
+
+    func toggle() { playing || loading ? pause() : resume() }
+
+    func pause() {
+        wantsToPlay = false
+        player.pause()
+    }
+
+    func resume() {
+        guard track != nil else { return }
+        wantsToPlay = true
+        if player.currentItem == nil || !error.isEmpty { open(index, from: position) } else { player.play() }
+    }
+
+    func next() { if let i = following(auto: false) { skipped = 0; open(i) } }
+
+    /// Как на ПК: в начале песни — к предыдущей, дальше 3 с — в начало этой.
+    func previous() {
+        if position > 3 || index <= 0 { seek(0) } else { skipped = 0; open(index - 1) }
+    }
+
+    func seek(_ seconds: Double) {
+        position = seconds
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.showNowPlaying() }
         }
     }
 
-    func play(_ track: Track) async {
+    /// Вперемешку: играющая остаётся на месте, перемешивается то, что после неё.
+    func toggleShuffle() {
+        guard let current = track else { return }
+        if shuffled {
+            queue = original
+            index = original.firstIndex(of: current) ?? 0
+        } else {
+            original = queue
+            queue = Array(queue[...index]) + queue[(index + 1)...].shuffled()
+        }
+        shuffled.toggle()
+    }
+
+    // MARK: - Запуск песни
+
+    private func open(_ i: Int, from start: Double = 0, again: Bool = false) {
         request += 1
         let mine = request
+        let track = queue[i]
         player.pause()
-        (self.track, error, position, loading) = (track, "", 0, true)
-        do {
-            let stream = try await Core.resolve(track)
-            guard mine == request else { return }  // пока грузилась, включили другую
-            guard let url = stream.offline ? URL(fileURLWithPath: stream.uri) : URL(string: stream.uri) else {
-                throw CoreError(message: "Площадка прислала негодную ссылку")
+        (index, position, loading, error, noted, wantsToPlay) = (i, start, true, "", false, true)
+        if !again { retried = false }
+        showNowPlaying()
+        // Пока ссылка грузится, звука нет — просим iOS не усыплять приложение.
+        let task = UIApplication.shared.beginBackgroundTask()
+        Task {
+            defer { UIApplication.shared.endBackgroundTask(task) }
+            do {
+                let stream = try await resolve(track)
+                guard mine == request else { return }  // пока грузилась, включили другую
+                try load(stream, mine, from: start)
+            } catch {
+                guard mine == request else { return }
+                failed(error.localizedDescription)
             }
-            try AVAudioSession.sharedInstance().setCategory(.playback)
-            try AVAudioSession.sharedInstance().setActive(true)
-            // Без этих заголовков YouTube может отказать.
-            let item = AVPlayerItem(asset: AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]))
-            item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self, weak item] status in
-                guard let self, mine == self.request, status != .unknown else { return }
-                self.loading = false
-                if status == .failed { self.error = item?.error?.localizedDescription ?? "Песня не открылась" }
-            }.store(in: &watching)
-            player.replaceCurrentItem(with: item)
-            player.play()
-        } catch {
-            guard mine == request else { return }
-            (loading, self.error) = (false, error.localizedDescription)
         }
     }
 
-    func toggle() { playing ? player.pause() : player.play() }
+    private func load(_ stream: SoundStream, _ mine: Int, from start: Double) throws {
+        guard let url = stream.offline ? URL(fileURLWithPath: stream.uri) : URL(string: stream.uri) else {
+            throw CoreError(message: "Площадка прислала негодную ссылку")
+        }
+        try AVAudioSession.sharedInstance().setCategory(.playback)
+        try AVAudioSession.sharedInstance().setActive(true)
+        // Без этих заголовков YouTube может отказать.
+        let item = AVPlayerItem(asset: AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": stream.headers]))
+        itemWatch = item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self, weak item] status in
+            guard let self, let item, mine == self.request else { return }
+            if status == .readyToPlay { self.ready(item) }
+            if status == .failed { self.failed(item.error?.localizedDescription ?? "Песня не открылась") }
+        }
+        player.replaceCurrentItem(with: item)
+        if start > 0 { player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) }
+        if wantsToPlay { player.play() }  // пока грузилась, могли нажать паузу
+    }
+
+    private var itemDuration: Double {
+        let seconds = player.currentItem?.duration.seconds ?? 0
+        return seconds.isFinite ? seconds : 0
+    }
+
+    private func ready(_ item: AVPlayerItem) {
+        loading = false
+        // У звука YouTube AVPlayer, бывает, считает длину вдвое больше настоящей и потом
+        // молчит вторую половину. Настоящую длину знает площадка — на ней и заканчиваем.
+        if let real = track?.duration, real > 0, itemDuration > real * 1.5 {
+            item.forwardPlaybackEndTime = CMTime(seconds: real, preferredTimescale: 600)
+        }
+        showNowPlaying()
+    }
+
+    private func failed(_ message: String) {
+        print("Песня не открылась: \(message)")
+        guard let track else { return }
+        if !retried {  // часто виновата протухшая ссылка: берём новую и продолжаем с того же места
+            retried = true
+            let (mine, place) = (request, position)
+            Task {
+                try? await Core.forget(track)
+                if mine == request { open(index, from: place, again: true) }
+            }
+            return
+        }
+        (loading, error) = (false, message)
+        skipped += 1
+        if skipped <= 3, let i = following(auto: true), i != index { open(i) }
+    }
+
+    private func finished() {
+        if let i = following(auto: true) { open(i) } else { wantsToPlay = false; showNowPlaying() }
+    }
+
+    /// Какая песня дальше; auto — эта доиграла сама (тогда «повтор одной» включает её же).
+    private func following(auto: Bool) -> Int? {
+        if auto && repeatMode == .one { return index }
+        if index + 1 < queue.count { return index + 1 }
+        return repeatMode == .all && !queue.isEmpty ? 0 : nil
+    }
+
+    // MARK: - Что происходит, пока играет
+
+    private func statusChanged(_ status: AVPlayer.TimeControlStatus) {
+        playing = status == .playing
+        if playing {
+            (loading, error, skipped) = (false, "", 0)
+            prepareNext()
+        }
+        showNowPlaying()
+    }
+
+    private func tick(_ seconds: Double) {
+        guard !loading, seconds.isFinite else { return }
+        position = seconds
+        // Послушали, а не пролистнули — в историю. То же правило, что в player/history.py.
+        if playing, !noted, let track, seconds >= min(30, duration > 0 ? duration / 2 : 30) {
+            noted = true
+            Task { try? await Core.addPlay(track) }
+        }
+    }
+
+    /// Ссылку на следующую берём заранее — ядро её запомнит; кончается очередь — подбираем похожие.
+    private func prepareNext() {
+        guard let track else { return }
+        if index + 1 < queue.count {
+            let next = queue[index + 1]
+            Task { _ = try? await resolve(next) }
+        } else if repeatMode == .off, seed != track {
+            seed = track
+            Task {
+                if (try? await Core.setting("autoplay")) == "false" { return }
+                let found = (try? await Core.related(track)) ?? []
+                guard self.track == track, index == queue.count - 1 else { return }  // очередь тем временем сменили
+                let known = Set(queue.map { $0.source + $0.id })
+                queue += found.filter { !known.contains($0.source + $0.id) }
+                if index + 1 < queue.count { _ = try? await resolve(queue[index + 1]) }
+            }
+        }
+    }
+
+    /// Звонок или другая программа забрали звук; вернули — продолжаем, если играли.
+    private func interrupted(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+        let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+        if wantsToPlay && options.contains(.shouldResume) { player.play() }
+    }
+
+    // MARK: - Экран блокировки и наушники
+
+    private func setUpRemote() {
+        let remote = MPRemoteCommandCenter.shared()
+        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (Player) -> Void) {
+            command.addTarget { [weak self] _ in
+                MainActor.assumeIsolated { if let self { action(self) } }
+                return .success
+            }
+        }
+        on(remote.playCommand) { $0.resume() }
+        on(remote.pauseCommand) { $0.pause() }
+        on(remote.togglePlayPauseCommand) { $0.toggle() }
+        on(remote.nextTrackCommand) { $0.next() }
+        on(remote.previousTrackCommand) { $0.previous() }
+        remote.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            MainActor.assumeIsolated { self?.seek(event.positionTime) }
+            return .success
+        }
+    }
+
+    private func showNowPlaying() {
+        guard let track else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+        ]
+        if let artwork, artwork.url == track.thumbnail { info[MPMediaItemPropertyArtwork] = artwork.image }
+        else { loadArtwork(track.thumbnail) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func loadArtwork(_ address: String) {
+        guard let url = URL(string: address) else { return }
+        Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data),
+                  track?.thumbnail == address, artwork?.url != address else { return }
+            artwork = (address, Self.artwork(image))
+            showNowPlaying()
+        }
+    }
+
+    /// Не на главном потоке: картинку система просит из своего.
+    private nonisolated static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
 }

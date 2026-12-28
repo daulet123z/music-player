@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Этап I1 из docs/IOS_PLAN.md: поиск и игра через общий код на Python.
+/// Поиск и игра через общий код на Python; остальные экраны — этап I4 из docs/IOS_PLAN.md.
 @main
 struct MusicPlayerApp: App {
     var body: some Scene {
@@ -55,8 +55,8 @@ struct SearchView: View {
             .onChange(of: model.source) { if !Probe.wanted { Task { await model.search() } } }
             if model.busy { ProgressView().padding() }
             if !model.error.isEmpty { Text(model.error).foregroundStyle(.secondary).padding() }
-            List(Array(model.tracks.enumerated()), id: \.offset) { _, track in
-                Button { Task { await player.play(track) } } label: { TrackRow(track: track, current: track == player.track) }
+            List(Array(model.tracks.enumerated()), id: \.offset) { i, track in
+                Button { player.play(model.tracks, at: i) } label: { TrackRow(track: track, current: track == player.track) }
                     .listRowBackground(Color.black)
             }
             .listStyle(.plain)
@@ -102,8 +102,12 @@ struct MiniPlayer: View {
                     .font(.footnote).foregroundStyle(player.error.isEmpty ? Color.secondary : Color.red).lineLimit(2)
             }
             Spacer()
-            if player.loading { ProgressView() }
-            else { Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2) }.tint(.white) }
+            HStack(spacing: 22) {
+                Button { player.previous() } label: { Image(systemName: "backward.fill") }
+                if player.loading { ProgressView() }
+                else { Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2) } }
+                Button { player.next() } label: { Image(systemName: "forward.fill") }
+            }.tint(.white)
         }
         .padding().background(Color(white: 0.13))
     }

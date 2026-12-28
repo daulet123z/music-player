@@ -17,6 +17,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.daulet123z.musicplayer
+        CODE_SIGN_ENTITLEMENTS: MusicPlayer.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: MusicPlayer/Bridging.h
         # Как просит инструкция Python для iOS.
         ENABLE_USER_SCRIPT_SANDBOXING: NO

@@ -31,6 +31,8 @@ enum Core {
     /// Запустить Python, открыть базу. Ответ — версия Python.
     static func start() async throws -> String {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
+        PythonBridge.protect = VaultKey.protect
+        PythonBridge.unprotect = VaultKey.unprotect
         return try await onPythonThread {
             if let error = PythonBridge.start() { throw CoreError(message: error) }
             return try answer("start", [folder])
@@ -40,8 +42,32 @@ enum Core {
     static func search(_ source: String, _ query: String) async throws -> [Track] { try await json("search", [source, query]) }
 
     static func resolve(_ track: Track) async throws -> SoundStream {
-        let text = String(decoding: try JSONEncoder().encode(track), as: UTF8.self)
-        return try await json("resolve", [text])
+        try await json("resolve", [try text(track)])
+    }
+
+    /// Похожие на песню — для автоплея.
+    static func related(_ track: Track) async throws -> [Track] { try await json("related", [try text(track)]) }
+
+    /// Ссылка протухла — следующий resolve возьмёт свежую.
+    static func forget(_ track: Track) async throws { try await run("forget", [try text(track)]) }
+
+    /// Песню послушали, а не пролистнули, — в историю.
+    static func addPlay(_ track: Track) async throws { try await run("add_play", [try text(track)]) }
+
+    static func setting(_ key: String) async throws -> String { try await onPythonThread { try answer("get_setting", [key]) } }
+
+    /// Записать пробный вход, прочитать и удалить. true — шифр работает.
+    static func vaultWorks() async throws -> Bool {
+        struct Check: Decodable { let ok: Bool }
+        let check: Check = try await json("vault_selftest", [])
+        return check.ok
+    }
+
+    private static func text(_ track: Track) throws -> String { String(decoding: try JSONEncoder().encode(track), as: UTF8.self) }
+
+    /// Функция core, которая ничего не отвечает.
+    private static func run(_ function: String, _ arguments: [Any]) async throws {
+        let _: Any = try await onPythonThread { try answer(function, arguments) }
     }
 
     /// Функция core, которая отвечает строкой JSON.
