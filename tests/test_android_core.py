@@ -214,6 +214,7 @@ def test_add_to_library(core):
     added = json.loads(core.add_to_library("fake", "PL7"))
     assert added["created"] and added["count"] == 2 and loads == ["PL7"]        # открытый второй раз не загружаем
     assert json.loads(core.get_playlist("fake", "PL7"))["saved"] is True
+    assert [(p["source"], p["synced"]) for p in json.loads(core.playlists())] == [("fake", None)]   # у своей площадки
     core.remove_from_playlist(added["id"], "[0]")
     again = json.loads(core.add_to_library("fake", "PL7"))
     assert again["id"] == added["id"] and not again["created"]
@@ -259,7 +260,7 @@ def test_playlists_and_queue(core):
     pid = core.create_playlist("Дорога")
     core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False,
-                                                "editable": True, "pinned": False, "cover": SONG.thumbnail}]
+                                                "editable": True, "pinned": False, "cover": SONG.thumbnail, "source": ""}]
     assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
     core.save_queue(json.dumps([core._track_dict(SONG)]))
     assert json.loads(core.load_queue())[0]["id"] == "v1"

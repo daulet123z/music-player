@@ -187,7 +187,7 @@ def test_add_foreign_playlist(window):
     assert w.save_album_btn.text() == mw.ADD_TO_LIBRARY and w.pages.currentIndex() == mw.PAGE_ARTIST
     w.save_album_btn.click()
     assert w.save_album_btn.text() == mw.IN_LIBRARY and w.pages.currentIndex() == mw.PAGE_ARTIST   # остались тут же
-    assert [(n, c) for _, n, c in library.playlists()] == [("Чужой", 2)] and w.playlists_list.count() == 1
+    assert [(n, c) for _, n, c in library.playlists()] == [("Чужой", 2)] and w.playlists_list.count() == 2   # заголовок площадки и он
     w.browse_back()
     assert w.pages.currentIndex() == mw.PAGE_SEARCH and w.search_grid.count() == 2
     pid = library.playlists()[0][0]
@@ -200,3 +200,31 @@ def test_add_foreign_playlist(window):
     assert w.pages.currentIndex() == mw.PAGE_PLAYLIST and w._playlist_id == pid
     w._add_card_to_library(BrowseItem("album", "P2", "Альбом"), "b")
     assert len(library.playlists()) == 2
+
+
+def test_added_playlist_sits_with_its_platform(window):
+    from player.ui.sidebar import GROUP_ROLE
+    w, _a, _b, library, mw, _ = window
+    library.create_playlist("Свой")
+    for name in ("b", "a"):
+        library.sync_playlists(name, [RemotePlaylist(name, "S", f"из аккаунта {name}", [song(1)])])
+    for ref, title in (("P1", "первый"), ("P2", "второй")):
+        w._add_to_library(RemotePlaylist("a", ref, title, [song(2)]))
+    w._add_to_library(RemotePlaylist("c", "P3", "с третьей", [song(2)]))
+
+    def menu():
+        rows = [w.playlists_list.item(i) for i in range(w.playlists_list.count())]
+        return [r.data(GROUP_ROLE)[0::2] if r.data(GROUP_ROLE) else r.text() for r in rows]
+    assert menu() == ["Свой", ("b", 1), "из аккаунта b", ("a", 3), "второй", "первый", "из аккаунта a", ("c", 1), "с третьей"]
+    w._open_page(mw.PAGE_LIBRARY)
+    assert [c.title for c in w.library_view._shown] == ["Понравившиеся", "Свой", "из аккаунта b", "второй", "первый",
+                                                        "из аккаунта a", "с третьей"]
+    w.library_view.set_group("a")
+    assert [c.title for c in w.library_view._shown] == ["второй", "первый", "из аккаунта a"]
+    w.library_view.set_group("")
+    assert [c.title for c in w.library_view._shown if c.id != "liked"] == ["Свой"]
+    w.pin_playlist(library.find_remote_playlist("a", "P1"), True)
+    assert menu()[:2] == ["первый", "Свой"] and ("a", 2) in menu()
+    library.remove_synced_playlists("a")                                 # вышли из аккаунта — добавленное осталось
+    w._refresh_playlists()
+    assert "второй" in menu() and "из аккаунта a" not in menu()

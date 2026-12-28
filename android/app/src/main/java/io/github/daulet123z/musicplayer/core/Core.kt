@@ -160,7 +160,7 @@ object Core {
             p as JSONObject
             Playlist(p.getInt("id"), p.getString("name"), p.getInt("count"),
                      if (p.isNull("synced")) null else p.getString("synced"), p.optBoolean("remote"),
-                     p.optBoolean("editable", true), p.optBoolean("pinned"), p.optString("cover"))
+                     p.optBoolean("editable", true), p.optBoolean("pinned"), p.optString("cover"), p.optString("source"))
         }
     }
 

@@ -134,6 +134,17 @@ class BrowseState:
     error: str = ""
 
 
+@dataclass(frozen=True)
+class PlaylistRow:
+    """Плейлист в меню слева и в «Библиотеке»."""
+    id: int
+    name: str
+    count: int
+    source: str      # с какой он площадки; "" — свой
+    added: bool      # добавлен руками («В библиотеку», по ссылке), а не из аккаунта
+    pinned: bool
+
+
 def artist_links(track: Track) -> list[tuple[str, str]]:
     """Куда ведут имена исполнителей трека: [(имя, id)]. id "" — искать по имени."""
     if track.artists:
@@ -2066,39 +2077,25 @@ class MainWindow(QMainWindow):
         # blockSignals: заполнение списка дёргает currentRowChanged на каждой строке.
         self.playlists_list.blockSignals(True)
         self.playlists_list.clear()
-        # Сначала свои (и импортированные по ссылке), потом — группами по
-        # площадкам — синхронизированные с аккаунтами.
-        # Закреплённые — самыми первыми, с булавкой, с какой бы площадки ни были.
-        pinned = self.library.pinned_playlists()
-        groups: dict[str, list[tuple[int, str, int]]] = {}
-        for pid, name, count in playlists:
-            synced = self.library.playlist_synced(pid)
-            if synced and pid not in pinned:
-                groups.setdefault(synced, []).append((pid, name, count))
-                continue
-            imported = self.library.playlist_remote(pid) is not None
-            item = QListWidgetItem(("☁  " if imported else "") + name)
-            item.setData(Qt.ItemDataRole.UserRole, pid)
-            hint = f"{name}\n{count} тр."
-            if synced:
-                hint += f" • из аккаунта {self._source_title(synced)}"
-            elif imported:
-                hint += " • импортирован по ссылке"
-            if pid in pinned:
-                item.setText(name)
+        def add(row: PlaylistRow) -> None:
+            item = QListWidgetItem(row.name)
+            item.setData(Qt.ItemDataRole.UserRole, row.id)
+            hint = f"{row.name}\n{row.count} {tracks_word(row.count)}"
+            if row.source:
+                hint += f" • {'добавлен тобой из' if row.added else 'из аккаунта'} {self._source_title(row.source)}"
+            if row.pinned:
                 item.setIcon(icon("pin", 14, "#aaaaaa"))
                 hint += " • закреплён"
             item.setToolTip(hint)
             self.playlists_list.addItem(item)
-        for source_name, items in groups.items():
-            source = self.sources.get(source_name)
-            title = source.title if source and source.title else source_name
-            self.playlists_list.addItem(group_item(source_name, title, len(items)))
-            for pid, name, count in items:
-                item = QListWidgetItem(name)
-                item.setData(Qt.ItemDataRole.UserRole, pid)
-                item.setToolTip(f"{name}\n{count} тр. • из аккаунта {title}")
-                self.playlists_list.addItem(item)
+        top, groups = self._grouped_playlists()
+        for row in top:
+            add(row)
+        for source_name, rows in groups.items():
+            if rows:
+                self.playlists_list.addItem(group_item(source_name, self._source_title(source_name), len(rows)))
+            for row in rows:
+                add(row)
         self.playlists_list.blockSignals(False)
         if self._playlist_id is None and self.pages.currentIndex() == PAGE_PLAYLIST:
             self.pages.setCurrentIndex(PAGE_LIBRARY)  # удалили последний плейлист
@@ -2106,6 +2103,30 @@ class MainWindow(QMainWindow):
             self._show_playlist()
         self._sync_nav()
         self._refresh_library()
+
+    def _grouped_playlists(self) -> tuple[list[PlaylistRow], dict[str, list[PlaylistRow]]]:
+        """Порядок плейлистов в меню и в «Библиотеке»: (верх, {площадка: её плейлисты}).
+
+        Наверху закреплённые и свои. Плейлист с площадки — у неё, даже если его добавили
+        сами, а не взяли из аккаунта; добавленные — первыми, последний — выше всех."""
+        pinned = self.library.pinned_playlists()
+        top: list[PlaylistRow] = []
+        added: dict[str, list[PlaylistRow]] = {}
+        synced: dict[str, list[PlaylistRow]] = {}
+        for pid, name, count in self.library.playlists():
+            account, remote = self.library.playlist_synced(pid), self.library.playlist_remote(pid)
+            source = account or (remote[0] if remote else "")
+            row = PlaylistRow(pid, name, count, source, bool(source and not account), pid in pinned)
+            if source:   # и для закреплённого: кнопка площадки в «Библиотеке» нужна
+                added.setdefault(source, [])
+                synced.setdefault(source, [])
+            if row.pinned or not source:
+                top.append(row)
+            elif row.added:
+                added[source].insert(0, row)
+            else:
+                synced[source].append(row)
+        return top, {source: added[source] + synced[source] for source in synced}
 
     # --- Библиотека ---
 
@@ -2115,21 +2136,12 @@ class MainWindow(QMainWindow):
             return   # соберём, когда откроют
         liked = len(self.library.liked_tracks())
         cards = [LibraryCard(LIKED_CARD, "Понравившиеся", f"В плеере • {liked} {tracks_word(liked)}")]
-        pinned, covers = self.library.pinned_playlists(), self.library.playlist_covers()
-        groups: dict[str, list[LibraryCard]] = {}
-        for pid, name, count in self.library.playlists():
-            synced = self.library.playlist_synced(pid) or ""
-            amount = f"{count} {tracks_word(count)}"
-            card = LibraryCard(str(pid), name, f"{self._source_title(synced)} • {amount}" if synced else amount, synced,
-                               covers.get(pid, ""), pid in pinned)
-            if card.pinned or not synced:
-                cards.append(card)
-            if synced:
-                groups.setdefault(synced, [])
-                if not card.pinned:
-                    groups[synced].append(card)
-        for items in groups.values():
-            cards += items
+        covers = self.library.playlist_covers()
+        top, groups = self._grouped_playlists()
+        for row in [*top, *(row for rows in groups.values() for row in rows)]:
+            amount = f"{row.count} {tracks_word(row.count)}"
+            cards.append(LibraryCard(str(row.id), row.name, f"{self._source_title(row.source)} • {amount}" if row.source else amount,
+                                     row.source, covers.get(row.id, ""), row.pinned))
         self.library_view.set_cards(cards, [*((name, self._source_title(name)) for name in groups), ("", "Свои")])
 
     def _open_library_card(self, card: str) -> None:
@@ -2192,7 +2204,7 @@ class MainWindow(QMainWindow):
         if synced:
             kind = f"Плейлист • из аккаунта {self._source_title(synced)}"
         else:
-            kind = f"Плейлист • {self._source_title(remote[0])}" if remote else "Плейлист"
+            kind = f"Плейлист • {self._source_title(remote[0])} • добавлен тобой" if remote else "Плейлист"
         self.playlist_header.set_info(kind, name, tracks)
         self.playlist_tracks.set_tracks(tracks)
         # «Обновить» имеет смысл только для плейлистов с площадки. Свой состав и

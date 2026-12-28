@@ -141,7 +141,9 @@ fun LibraryScreen() {
             likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it ${tracksWord(it)}") { opened = Opened.Liked } }
         }
         // Закреплённые и свои — сразу, дальше по площадкам: у каждой заголовок с её цветом.
-        val groups = playlists.groupBy { if (it.pinned) null else it.synced }
+        // Добавленный самим — тоже у своей площадки: такие первыми, последний — выше всех (как на ПК).
+        val groups = playlists.groupBy { p -> p.source.takeIf { it.isNotEmpty() && !p.pinned } }
+            .mapValues { (source, all) -> if (source == null) all else all.filter { it.own }.reversed() + all.filterNot { it.own } }
         (listOf(null) + groups.keys.filterNotNull()).forEach { source ->
             val group = groups[source] ?: return@forEach
             if (source != null) item(key = "title:$source") { PlatformTitle(source, group.size) }
@@ -175,7 +177,7 @@ fun LibraryScreen() {
 
 private fun kindTitle(p: Playlist) = when {
     p.synced != null -> SOURCE_TITLES[p.synced] ?: p.synced
-    p.remote -> "по ссылке"
+    p.remote -> "${SOURCE_TITLES[p.source] ?: p.source} • добавлен тобой"
     else -> "свой"
 }
 

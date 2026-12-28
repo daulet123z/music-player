@@ -404,11 +404,13 @@ def add_play(track_json: str) -> None:
 def playlists() -> str:
     """synced — плейлист аккаунта (его ведёт площадка, обновляется сам);
     remote — импортирован по ссылке (можно обновить с площадки);
+    source — с какой он площадки: и из аккаунта, и добавленный самим ("" — свой);
     editable — можно добавлять и убирать песни (чужой сохранённый — нельзя);
     pinned — закреплён (такие идут первыми); cover — обложка (первой песни)."""
     def collect():
         pinned, covers = _library.pinned_playlists(), _library.playlist_covers()
         return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid),
+                 "source": _library.playlist_synced(pid) or (_library.playlist_remote(pid) or ("",))[0],
                  "remote": _library.playlist_remote(pid) is not None,
                  "editable": _library.playlist_editable(pid), "pinned": pid in pinned, "cover": covers.get(pid, "")}
                 for pid, name, count in _library.playlists()]
