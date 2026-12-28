@@ -44,3 +44,4 @@ targets:
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [audio]   # играть с выключенным экраном
+        NSCameraUsageDescription: Чтобы войти по QR-коду с экрана компьютера

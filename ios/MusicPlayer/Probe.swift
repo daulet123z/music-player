@@ -1,30 +1,49 @@
 import MediaPlayer
-import UIKit
+import SwiftUI
 
-/// Самопроверка для сборки на сервере (переменная PROBE): хранилище, игра, экраны, поиск и фон.
-/// Что вышло — в probe.json. Обычному пользователю не видна.
+/// Самопроверка для сборки на сервере (переменная PROBE): проходит по экранам и пробует всё, что можно
+/// без аккаунтов. Что вышло — в probe.json, снимки делает сборка. Обычному пользователю не видна.
 @MainActor
-enum Probe {
+final class Probe {
     private static let environment = ProcessInfo.processInfo.environment
     static var wanted: Bool { environment["PROBE"] != nil }
-    private static var report: [String: String] = [:]
 
-    static func run(python: String, error: String, _ app: AppState, _ player: Player, _ search: SearchModel, _ home: HomeModel) async {
+    private let app: AppState
+    private let player: Player
+    private let downloads: Downloads
+    private let search: SearchModel
+    private let home: HomeModel
+    private let accounts: AccountsModel
+    private var report: [String: String] = [:]
+
+    init(_ app: AppState, _ player: Player, _ downloads: Downloads, _ search: SearchModel, _ home: HomeModel, _ accounts: AccountsModel) {
+        (self.app, self.player, self.downloads) = (app, player, downloads)
+        (self.search, self.home, self.accounts) = (search, home, accounts)
+    }
+
+    func run(python: String, error: String) async {
         note("python", python.isEmpty ? "ОШИБКА: \(error)" : python)
-        do { note("хранилище", try await Core.vaultWorks() ? "работает" : "ОШИБКА: прочиталось не то") }
-        catch { note("хранилище", "ОШИБКА: \(error.localizedDescription)") }
-        if let file = environment["PROBE_FILE"] { await format(file, player) }
-        await queue(app, player)
-        await screens(app, search, home)
-        await play("ytmusic", "MACAN", search, player)
-        await play("soundcloud", "phonk", search, player)
-        if player.track != nil { await playerScreens(app, player) }
-        if player.playing { await background(player) }
+        await check("хранилище") { try await Core.vaultWorks() ? "работает" : "ОШИБКА: прочиталось не то" }
+        if let file = Self.environment["PROBE_FILE"] { await format(file) }
+        await queue()
+        await screens()
+        await library()
+        await connections()
+        await play("ytmusic", "MACAN")
+        await play("soundcloud", "phonk")
+        if player.track != nil { await playerScreens() }
+        await offline()
+        if player.playing { await background() }
+        await remembered()
+        await check("движок") {
+            let engine = try await Core.updateEngine()
+            return "yt-dlp \(engine.version), обновился: \(engine.updated == true ? "да" : "нет, уже свежий")"
+        }
         note("готово", "да")
     }
 
     /// Файл с тем же устройством, что у звука YouTube (ios/testdata): играет ли, перематывается ли, верна ли длина.
-    private static func format(_ path: String, _ player: Player) async {
+    private func format(_ path: String) async {
         player.resolve = { track in
             track.source == "probe" ? SoundStream(uri: path, headers: [:], offline: true) : try await Core.resolve(track)
         }
@@ -43,7 +62,7 @@ enum Probe {
     }
 
     /// Очередь и лайк: то, что нажимают в меню песни и в большом плеере.
-    private static func queue(_ app: AppState, _ player: Player) async {
+    private func queue() async {
         let songs = (1...4).map { Track(source: "probe", id: "\($0)", title: "Гудок \($0)", duration: 20) }
         player.play(Array(songs.prefix(2)), at: 0)
         player.addToQueue(songs[3])
@@ -57,16 +76,15 @@ enum Probe {
              ? "работает" : "ОШИБКА: \(order), \(player.queue.map(\.id))")
         player.pause()
         app.toggleLike(songs[0])
-        try? await Task.sleep(for: .seconds(1))
-        let saved = (try? await Core.liked()) ?? []
+        await wait(10) { app.likedTracks == [songs[0]] }
+        let saved = app.likedTracks == [songs[0]]
         app.toggleLike(songs[0])
-        try? await Task.sleep(for: .seconds(1))
-        let left = (try? await Core.liked()) ?? [songs[0]]
-        note("лайк", saved == [songs[0]] && left.isEmpty ? "работает" : "ОШИБКА: \(saved.count), \(left.count)")
+        await wait(10) { app.likedTracks.isEmpty }
+        note("лайк", saved && app.likedTracks.isEmpty ? "работает" : "ОШИБКА: \(saved), \(app.likedTracks.count)")
     }
 
     /// Главная, поиск с фильтрами и страницы — каждую снимает сборка.
-    private static func screens(_ app: AppState, _ search: SearchModel, _ home: HomeModel) async {
+    private func screens() async {
         app.tab = .home
         await wait(40) { home.page != nil || !home.error.isEmpty }
         note("главная", home.page.map { "\($0.rows.count) рядов" } ?? "ОШИБКА: \(home.error)")
@@ -77,35 +95,74 @@ enum Probe {
         await wait(20) { !search.cards.isEmpty }
         await shot("search")
         if let track = search.tracks.first {
-            do { note("текст песни", try await Core.lyrics(track).map { "строк \($0.lines.count)" } ?? "не нашёлся") }
-            catch { note("текст песни", "ОШИБКА: \(error.localizedDescription)") }
+            await check("текст песни") { try await Core.lyrics(track).map { "строк \($0.lines.count)" } ?? "не нашёлся" }
         }
         for (kind, name) in [("playlists", "playlist"), ("artists", "artist")] {
             search.pick(kind: kind)
-            await answered(search)
-            await shot("search-\(name)s")
+            await answered()
             guard let item = search.items.first else { note(name, "ОШИБКА: не нашлось (\(search.error))"); continue }
-            do {
+            await check(name) {
                 if kind == "artists" {
                     let page = try await Core.artist(search.source, item.id, item.title)
-                    note(name, "\(page.name), разделов \(page.sections.count)")
-                } else {
-                    let found = try await Core.playlist(search.source, item.id)
-                    note(name, "\(found.tracks.count) \(tracksWord(found.tracks.count))")
+                    return "\(page.name), разделов \(page.sections.count)"
                 }
-            } catch { note(name, "ОШИБКА: \(error.localizedDescription)") }
+                let found = try await Core.playlist(search.source, item.id)
+                try await Core.addToLibrary(found)
+                return "\(found.tracks.count) \(tracksWord(found.tracks.count))"
+            }
             app.open(Page(source: search.source, item: item))
             await shot(name, after: 10)
-            note("\(name): низ списка", scrollToEnd())   // последние строки не должны прятаться под мини-плеером
-            await shot("\(name)-end")
+            await scrollToEnd()
+            await shot("\(name)-end")   // последние строки не должны прятаться под мини-плеером
             app.paths = [:]
         }
         search.pick(kind: "")
-        await answered(search)
+        await answered()
+    }
+
+    /// Свой плейлист: создать, наполнить, закрепить, убрать песню, переименовать, удалить.
+    private func library() async {
+        let songs = Array(search.tracks.prefix(3))
+        await check("библиотека") {
+            let id = try await Core.createPlaylist("Проверка")
+            for song in songs { try await Core.add(song, to: id) }
+            try await Core.remove(row: 1, from: id)
+            try await Core.renamePlaylist(id, "Моя проверка")
+            try await Core.setPinned(id, true)
+            await app.reloadLibrary()
+            let kept = try await Core.playlistTracks(id)
+            guard let mine = app.playlists.first(where: { $0.id == id }), mine.pinned, mine.own, mine.name == "Моя проверка",
+                  kept == [songs[0], songs[2]], app.targets(for: songs[0]).contains(mine),
+                  app.playlists.contains(where: { $0.source == "ytmusic" && $0.own }) else { return "ОШИБКА: \(app.playlists)" }
+            return "работает"
+        }
+        app.tab = .library
+        await shot("library")
+        if let mine = app.playlists.first(where: \.pinned) {
+            app.open(.playlist(mine.id))
+            await shot("my-playlist")
+            app.paths = [:]
+            app.change { try await Core.deletePlaylist(mine.id) }
+        }
+    }
+
+    /// Подключения и страницы входа (ничего не вводим), невидимое окно Spotify — гостем.
+    private func connections() async {
+        app.tab = .connections
+        await wait(10) { !accounts.accounts.isEmpty }
+        note("подключения", accounts.accounts.map(\.title).joined(separator: ", "))
+        await shot("connections")
+        for source in ["ytmusic", "soundcloud", "spotify"] {
+            accounts.site = LoginSite.of(source)
+            await shot("login-\(source)", after: 15)
+            accounts.site = nil
+            try? await Task.sleep(for: .seconds(2))
+        }
+        await check("окно Spotify") { try await Core.spotifyWindowCheck() }
     }
 
     /// Большой плеер: обложка, очередь и текст. Строки свои: настоящий текст в снимки не кладём.
-    private static func playerScreens(_ app: AppState, _ player: Player) async {
+    private func playerScreens() async {
         await shot("mini")
         let lines = (0..<40).map { Lyrics.Line(time: Double($0) * 3, text: "Строка для проверки \($0 + 1)") }
         app.loadLyrics = { _ in Lyrics(synced: true, source: "проверка", lines: lines, shift: 0) }
@@ -121,31 +178,46 @@ enum Probe {
         try? await Task.sleep(for: .seconds(2))
     }
 
-    /// Попросить сборку снять экран и дождаться, пока снимет: она оставит файл shot-<имя>.
-    private static func shot(_ name: String, after pause: Double = 4) async {
-        try? await Task.sleep(for: .seconds(pause))   // обложкам нужно догрузиться
-        note("снимок", name)
-        let done = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("shot-\(name)").path
-        await wait(60) { FileManager.default.fileExists(atPath: done) }
+    /// Скачать песню и сыграть её из файла.
+    private func offline() async {
+        guard let track = player.queue.first(where: { $0.source == "soundcloud" }) else { return }
+        _ = downloads.add([track])
+        app.tab = .downloads
+        await wait(90) { downloads.queue.isEmpty }
+        await shot("downloads")
+        guard downloads.done.contains(track.key) else { note("скачанное", "ОШИБКА: \(downloads.error), ждёт Wi-Fi: \(downloads.waiting)"); return }
+        await check("скачанное") {
+            let stream = try await Core.resolve(track)
+            let size = (try FileManager.default.attributesOfItem(atPath: stream.uri)[.size] as? Int) ?? 0
+            player.play([track], at: 0)
+            await wait(20) { player.position > 2 || !player.error.isEmpty }
+            let begun = player.position
+            player.seek(60)   // дальше первого кусочка: у склеенного файла должно быть общее оглавление
+            await wait(15) { player.position > 62 || !player.error.isEmpty }
+            return stream.offline && begun > 2 && player.position > 62
+                ? "играет из файла и перематывается, \(sizeText(size))" : "ОШИБКА: \(stream.offline), \(begun), \(player.position), \(player.error)"
+        }
+        await wait(15) { player.queue.count > 1 }   // автоплей: дальше проверяем переход в фоне
     }
 
-    private static func play(_ source: String, _ query: String, _ model: SearchModel, _ player: Player) async {
+    private func play(_ source: String, _ query: String) async {
+        app.tab = .search
         let began = Date()
-        model.query = query
-        if model.source == source { await model.search() } else { model.pick(source: source); await answered(model) }
-        guard !model.tracks.isEmpty else { note(source, "ОШИБКА поиска: \(model.error)"); return }
-        note("\(source) поиск", "\(model.tracks.count) песен за \(since(began))")
+        search.query = query
+        if search.source == source { await search.search() } else { search.pick(source: source); await answered() }
+        guard !search.tracks.isEmpty else { note(source, "ОШИБКА поиска: \(search.error)"); return }
+        note("\(source) поиск", "\(search.tracks.count) песен за \(since(began))")
         let opened = Date()
-        player.play(Array(model.tracks.prefix(1)), at: 0)  // одна песня: заодно проверим автоплей
+        player.play(Array(search.tracks.prefix(1)), at: 0)  // одна песня: заодно проверим автоплей
         await wait(40) { player.position > 5 || !player.error.isEmpty }
-        note("\(source) игра", player.position > 5 ? "играет, 5 с звука через \(since(opened))" : "ОШИБКА: \(player.error)")
+        note("\(source) игра", player.position > 5 ? "играет, 5 с звука через \(since(opened))" : "ОШИБКА: \(player.error.prefix(120))")
         guard player.playing else { return }
         await wait(15) { player.queue.count > 1 }
         note("\(source) автоплей", "в очереди \(player.queue.count)")
     }
 
     /// Сборка видит «жду» и открывает поверх другую программу — мы оказываемся в фоне.
-    private static func background(_ player: Player) async {
+    private func background() async {
         note("фон", "жду")
         await wait(300) { UIApplication.shared.applicationState == .background }  // машины на сервере медленные
         guard UIApplication.shared.applicationState == .background else { note("фон", "не ушли в фон — не проверено"); return }
@@ -161,35 +233,61 @@ enum Probe {
         note("экран блокировки", "\(info?[MPMediaItemPropertyTitle] ?? "пусто"), обложка \(info?[MPMediaItemPropertyArtwork] == nil ? "нет" : "есть")")
     }
 
+    /// Очередь и место переживают закрытие: новый плеер поднимает то же, что было у этого.
+    private func remembered() async {
+        player.pause()
+        await player.save()
+        let next = Player()
+        await next.restore()
+        note("продолжить", next.queue == player.queue && next.index == player.index && abs(next.position - player.position) < 1
+             ? "очередь и место сохранились" : "ОШИБКА: \(next.queue.count), \(next.index), \(next.position)")
+    }
+
+    // MARK: - Помощники
+
+    private func check(_ name: String, _ work: () async throws -> String) async {
+        do { note(name, try await work()) } catch { note(name, "ОШИБКА: \(error.localizedDescription)") }
+    }
+
+    /// Попросить сборку снять экран и дождаться, пока снимет: она оставит файл shot-<имя>.
+    private func shot(_ name: String, after pause: Double = 4) async {
+        try? await Task.sleep(for: .seconds(pause))   // обложкам нужно догрузиться
+        note("снимок", name)
+        let done = URL.documentsDirectory.appendingPathComponent("shot-\(name)").path
+        await wait(60) { FileManager.default.fileExists(atPath: done) }
+    }
+
     /// Дождаться ответа на поиск, запущенный кнопкой.
-    private static func answered(_ search: SearchModel) async {
+    private func answered() async {
         await wait(5) { search.busy }
         await wait(40) { !search.busy }
     }
 
-    /// Прокрутить страницу до конца; ответ — сколько места внизу оставлено под мини-плеер и панель.
-    private static func scrollToEnd() -> String {
+    /// Пролистать открытую страницу до конца, как пальцем: по экрану за раз.
+    private func scrollToEnd() async {
         func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-        let lists = windows.flatMap(all).compactMap { $0 as? UIScrollView }
-            .filter { $0.window != nil && $0.bounds.height > 300 && $0.contentSize.height > $0.bounds.height }
-        guard let list = lists.last else { return "ОШИБКА: списка нет" }
-        let inset = list.adjustedContentInset.bottom
-        list.setContentOffset(CGPoint(x: 0, y: list.contentSize.height - list.bounds.height + inset), animated: false)
-        return "отступ \(Int(inset))"
+        guard let list = windows.flatMap(all).compactMap({ $0 as? UIScrollView })
+            .last(where: { $0.bounds.height > 300 && $0.contentSize.height > $0.bounds.height }) else { return }
+        for _ in 0..<40 {
+            let end = list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom
+            guard list.contentOffset.y < end - 1 else { break }
+            list.setContentOffset(CGPoint(x: 0, y: min(end, list.contentOffset.y + list.bounds.height * 0.7)), animated: false)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
     }
 
-    private static func wait(_ seconds: Double, until done: () -> Bool) async {
+    private func wait(_ seconds: Double, until done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
         while !done() && Date() < end { try? await Task.sleep(for: .milliseconds(250)) }
     }
 
-    private static func since(_ date: Date) -> String { String(format: "%.1f с", Date().timeIntervalSince(date)) }
+    private func since(_ date: Date) -> String { String(format: "%.1f с", Date().timeIntervalSince(date)) }
 
-    private static func note(_ key: String, _ value: String) {
+    private func note(_ key: String, _ value: String) {
         print("PROBE \(key): \(value)")
         report[key] = value
-        let file = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("probe.json")
-        try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: file, options: .atomic)
+        try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            .write(to: URL.documentsDirectory.appendingPathComponent("probe.json"), options: .atomic)
     }
 }

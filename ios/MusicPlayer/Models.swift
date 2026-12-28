@@ -86,8 +86,87 @@ struct HomePage: Decodable {
     var source: String
     var rows: [Row]
     var chips: [[String]]    // кнопки настроений: [название, параметр]
-    var personal: Bool
+    var personal: Bool       // для вошедшего; иначе — общая, как у гостя
+    var connected: Bool      // вход сохранён; главная при этом общая — значит, он больше не действует
     var fresh: Bool          // сохранённая, но ещё свежая: перезагружать рано
+}
+
+/// Плейлист в библиотеке.
+struct Playlist: Decodable, Identifiable, Hashable {
+    var id: Int
+    var name: String
+    var count: Int
+    var synced: String?      // чей это плейлист аккаунта: его ведёт площадка, обновляется сам
+    var source: String       // с какой площадки: и из аккаунта, и добавленный самим; "" — свой
+    var remote: Bool         // есть на площадке — можно обновить оттуда
+    var editable: Bool       // можно добавлять и убирать песни
+    var pinned: Bool
+    var cover: String
+
+    /// Свой или добавленный самим: его можно переименовать и удалить.
+    var own: Bool { synced == nil }
+    var kindTitle: String { own ? (remote ? "\(sourceTitle(source)) • добавлен тобой" : "свой") : sourceTitle(source) }
+}
+
+struct ImportResult: Decodable {
+    var title: String
+    var count: Int
+    var skipped: Int
+    var created: Bool
+}
+
+/// Что открыть по ссылке: kind — track, playlist или artist.
+struct Link: Decodable {
+    var kind: String
+    var source: String
+    var id: String
+    var title: String
+    var track: Track?
+}
+
+struct Account: Decodable, Identifiable {
+    var source: String
+    var title: String
+    var account: String      // имя; пусто — не подключено
+    var warning: String
+    var last_sync: Double?
+    var can_switch: Bool     // с этим входом доступно несколько аккаунтов
+    var dead: Bool           // вход сохранён, но площадка его больше не принимает
+
+    var id: String { source }
+    var connected: Bool { !account.isEmpty }
+}
+
+struct AccountChoice: Decodable, Identifiable {
+    var id: String
+    var label: String
+    var current: Bool
+}
+
+struct SyncResult: Decodable {
+    var playlists: Int?
+    var failed: Int?
+    var created: Int?
+    var error: String?
+}
+
+struct DownloadList: Decodable {
+    var tracks: [Track]
+    var size: Int            // байты
+}
+
+struct Recordings: Decodable {
+    var tracks: [Track]
+    var current: String      // Track.key той, что играет сейчас; "" — ещё не подобрана
+}
+
+struct EngineInfo: Decodable {
+    var version: String
+    var updated: Bool?
+}
+
+func sourceTitle(_ source: String) -> String {
+    ["ytmusic": "YouTube Music", "soundcloud": "SoundCloud", "spotify": "Spotify"][source] ?? source
 }
 
 struct Lyrics: Decodable {

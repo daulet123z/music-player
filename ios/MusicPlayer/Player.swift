@@ -48,6 +48,9 @@ final class Player: ObservableObject {
     private var seed: Track?           // для какой песни уже подбирали похожие
     private var original: [Track] = [] // порядок до «вперемешку»
     private var artwork: (url: String, image: MPMediaItemArtwork)?
+    private var saving: Task<Void, Never>?
+    private var savedQueue: [String] = []   // Track.key того, что уже в базе
+    private var savedPosition = 0.0
 
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -114,6 +117,16 @@ final class Player: ObservableObject {
         queue.insert(track, at: place)
         if shuffled { original.append(track) }
         if place == index + 1 { prepareNext() }
+        remember()
+    }
+
+    /// Песне Spotify выбрали другую запись: если это она — дальше играть новую.
+    func reload(_ track: Track) {
+        guard self.track == track else { return }
+        if playing || loading { open(index) } else {
+            player.replaceCurrentItem(with: nil)
+            position = 0
+        }
     }
 
     /// Песня очереди по номеру.
@@ -145,6 +158,39 @@ final class Player: ObservableObject {
             queue = Array(queue[...index]) + queue[(index + 1)...].shuffled()
         }
         shuffled.toggle()
+        remember()
+    }
+
+    // MARK: - Продолжить в следующий раз
+
+    private struct Place: Codable { var index: Int; var position_ms: Double }
+
+    /// Очередь и место прошлого раза. Сама не играет — ждёт кнопки.
+    func restore() async {
+        guard let tracks = try? await Core.loadQueue(), !tracks.isEmpty, queue.isEmpty else { return }
+        let place = await Core.setting("queue_position", as: Place.self)
+        queue = tracks
+        index = min(max(place?.index ?? 0, 0), tracks.count - 1)
+        position = max(0, (place?.position_ms ?? 0) / 1000)
+        showNowPlaying()
+    }
+
+    /// Сохранить чуть погодя: перемен подряд бывает много.
+    private func remember() {
+        saving?.cancel()
+        saving = Task {
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { await save() }
+        }
+    }
+
+    func save() async {
+        guard track != nil else { return }
+        let (tracks, place) = (queue, Place(index: index, position_ms: position * 1000))
+        savedPosition = position
+        let keys = tracks.map(\.key)
+        if keys != savedQueue, (try? await Core.saveQueue(tracks)) != nil { savedQueue = keys }
+        await Core.setSetting("queue_position", value: place)
     }
 
     // MARK: - Запуск песни
@@ -156,6 +202,7 @@ final class Player: ObservableObject {
         player.pause()
         (index, position, loading, error, noted, wantsToPlay) = (i, start, true, "", false, true)
         if !again { retried = false }
+        remember()
         showNowPlaying()
         // Пока ссылка грузится, звука нет — просим iOS не усыплять приложение.
         let task = UIApplication.shared.beginBackgroundTask()
@@ -240,13 +287,14 @@ final class Player: ObservableObject {
         if playing {
             (loading, error, skipped) = (false, "", 0)
             prepareNext()
-        }
+        } else if status == .paused { remember() }
         showNowPlaying()
     }
 
     private func tick(_ seconds: Double) {
         guard !loading, seconds.isFinite else { return }
         position = seconds
+        if abs(seconds - savedPosition) > 10 { remember() }   // приложение могут закрыть и на середине песни
         // Послушали, а не пролистнули — в историю. То же правило, что в player/history.py.
         if playing, !noted, let track, seconds >= min(30, duration > 0 ? duration / 2 : 30) {
             noted = true
@@ -269,6 +317,7 @@ final class Player: ObservableObject {
                 let fresh = found.filter { !known.contains($0.source + $0.id) }
                 queue += fresh
                 if shuffled { original += fresh }
+                remember()
                 if index + 1 < queue.count { _ = try? await resolve(queue[index + 1]) }
             }
         }

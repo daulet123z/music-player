@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Где ищем и чьи главные показываем. Spotify — вместе со входом в аккаунты.
-let platforms = [Chip(id: "ytmusic", title: "YouTube Music"), Chip(id: "soundcloud", title: "SoundCloud")]
+/// Где ищем. В Spotify не ищем: песни играют не оттуда, оттуда только плейлисты и главная.
+let searchPlatforms = [Chip(id: "ytmusic", title: "YouTube Music"), Chip(id: "soundcloud", title: "SoundCloud")]
 
 /// Состояние поиска живёт выше экрана: ушёл на другую вкладку и вернулся — результаты на месте.
 @MainActor
@@ -69,16 +69,16 @@ struct SearchScreen: View {
             ScreenTitle("Поиск")
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.text2)
-                TextField("Песня, исполнитель, альбом", text: $model.query)
+                TextField("Песня, исполнитель или ссылка", text: $model.query)
                     .submitLabel(.search).autocorrectionDisabled().focused($typing)
-                    .onSubmit { Task { await model.search() } }
+                    .onSubmit { if model.query.hasPrefix("http") { openLink() } else { search() } }
                 if !model.query.isEmpty {
                     Button { model.query = ""; typing = true } label: { Image(systemName: "xmark.circle.fill") }
                         .foregroundStyle(Palette.text2)
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 11).background(Palette.surface, in: Capsule()).padding(.horizontal, 16)
-            ChipRow(chips: platforms, selected: model.source) { model.pick(source: $0) }
+            ChipRow(chips: searchPlatforms, selected: model.source) { model.pick(source: $0) }
             if model.searched, model.kinds.count > 1 {
                 ChipRow(chips: model.kinds, selected: model.kind) { model.pick(kind: $0) }
             }
@@ -109,6 +109,20 @@ struct SearchScreen: View {
                 }
             }
             .scrollDismissesKeyboard(.immediately)
+        }
+    }
+
+    private func search() { Task { await model.search() } }
+
+    /// Вместо запроса вставили ссылку: песню играем, плейлист или исполнителя открываем.
+    private func openLink() {
+        app.say("Открываю ссылку…")
+        Task {
+            do {
+                let link = try await Core.openLink(model.query.trimmingCharacters(in: .whitespacesAndNewlines))
+                if let track = link.track { player.play([track], at: 0) }
+                else { app.open(Page(source: link.source, item: BrowseItem(kind: link.kind, id: link.id, title: link.title))) }
+            } catch { app.say(error.localizedDescription) }
         }
     }
 

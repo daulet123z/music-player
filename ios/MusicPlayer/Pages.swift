@@ -31,6 +31,8 @@ struct PageScreen: View {
                 Loaded { try await Core.playlist(source, item.id) } content: { CollectionView(item: item, playlist: $0) }
             case .artist(let source, let id, let name):
                 Loaded { try await Core.artist(source, id, name) } content: { ArtistView(page: $0) }
+            case .liked: PlaylistView(id: nil)
+            case .playlist(let id): PlaylistView(id: id)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,7 +66,10 @@ struct CollectionView: View {
                         PillButton(title: "Слушать", icon: "play.fill") { player.play(tracks, at: 0) }
                         PillButton(title: "Вперемешку", icon: "shuffle", primary: false) { player.play(tracks.shuffled(), at: 0) }
                     }.padding(.top, 6)
-                    PillButton(title: saved ? "В библиотеке" : "В библиотеку", icon: saved ? "checkmark" : "plus", primary: false, action: save)
+                    HStack(spacing: 10) {
+                        PillButton(title: saved ? "В библиотеке" : "В библиотеку", icon: saved ? "checkmark" : "plus", primary: false, action: save)
+                        DownloadAllButton(tracks: tracks)
+                    }
                 }
                 .multilineTextAlignment(.center).padding(16)
                 ForEach(Array(tracks.enumerated()), id: \.offset) { i, track in TrackRow(track: track) { player.play(tracks, at: i) } }
@@ -84,6 +89,7 @@ struct CollectionView: View {
                 app.say("Добавлено в библиотеку")
             } catch { app.say(error.localizedDescription) }
             saving = false
+            await app.reloadLibrary()
         }
     }
 }
@@ -96,7 +102,8 @@ struct ArtistView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            // Не «ленивый»: строк немного, а у ленивого при рывке в конец страница оставалась пустой.
+            VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 8) {
                     Cover(address: page.thumbnail, size: 160, corner: 80)
                     Text(page.name).font(.system(size: 24, weight: .bold)).foregroundStyle(Palette.text)

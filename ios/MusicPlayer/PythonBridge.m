@@ -4,6 +4,7 @@
 
 static NSData *(^protectBlock)(NSData *);
 static NSData *(^unprotectBlock)(NSData *);
+static NSString *(^webBlock)(NSString *, NSString *);
 
 // --- Модуль _native: что Python может попросить у приложения ---
 
@@ -26,9 +27,24 @@ static PyObject *throughCipher(PyObject *args, NSData *(^block)(NSData *)) {
 static PyObject *native_protect(PyObject *self, PyObject *args) { return throughCipher(args, protectBlock); }
 static PyObject *native_unprotect(PyObject *self, PyObject *args) { return throughCipher(args, unprotectBlock); }
 
+static PyObject *native_web(PyObject *self, PyObject *args) {
+    const char *action, *json;
+    if (!PyArg_ParseTuple(args, "ss", &action, &json)) return NULL;
+    NSString *name = @(action), *input = @(json), *output;
+    Py_BEGIN_ALLOW_THREADS   // окно живёт в главном потоке и отвечает не сразу
+    output = webBlock ? webBlock(name, input) : nil;
+    Py_END_ALLOW_THREADS
+    if (!output) {
+        PyErr_SetString(PyExc_RuntimeError, "Окно с сайтом Spotify не открылось");
+        return NULL;
+    }
+    return PyUnicode_FromString(output.UTF8String);
+}
+
 static PyMethodDef nativeMethods[] = {
     {"protect", native_protect, METH_VARARGS, NULL},
     {"unprotect", native_unprotect, METH_VARARGS, NULL},
+    {"web", native_web, METH_VARARGS, NULL},
     {NULL, NULL, 0, NULL},
 };
 static struct PyModuleDef nativeModule = {PyModuleDef_HEAD_INIT, "_native", NULL, -1, nativeMethods};
@@ -45,6 +61,9 @@ static NSString *failure(PyConfig *config, PyStatus status, NSString *what) {
 + (void)setProtect:(NSData *(^)(NSData *))block { protectBlock = [block copy]; }
 + (NSData *(^)(NSData *))unprotect { return unprotectBlock; }
 + (void)setUnprotect:(NSData *(^)(NSData *))block { unprotectBlock = [block copy]; }
+
++ (NSString *(^)(NSString *, NSString *))web { return webBlock; }
++ (void)setWeb:(NSString *(^)(NSString *, NSString *))block { webBlock = [block copy]; }
 
 + (nullable NSString *)start {
     static dispatch_once_t once;

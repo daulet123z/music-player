@@ -46,3 +46,58 @@ def test_vault_goes_through_the_app(bridge, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         vault.save("y", {"token": "секрет"})
     assert not (tmp_path / "y.bin").exists()
+
+
+def test_downloads_survive_a_new_app_folder(tmp_path):
+    """iPhone после переустановки даёт приложению папку с другим путём — скачанное не теряется."""
+    from player.library import Library
+    from player.sources import Track
+    old, new = tmp_path / "old" / "downloads", tmp_path / "new" / "downloads"
+    song, nested, foreign = (Track("soundcloud", i, i) for i in ("1", "2", "3"))
+    (new / "song").mkdir(parents=True)
+    (new / "1.m4a").write_bytes(b"x")
+    (new / "song" / "2.m4a").write_bytes(b"x")
+    library = Library(tmp_path / "library.db")
+    library.save_download(song, old / "1.m4a", 1)
+    library.save_download(nested, old / "song" / "2.m4a", 1)
+    library.save_download(foreign, tmp_path / "elsewhere" / "3.m4a", 1)
+    for _ in range(2):   # второй раз ничего не меняет
+        library.downloads_moved(new)
+        assert library.download_path(song) == new / "1.m4a"
+        assert library.download_path(nested) == new / "song" / "2.m4a"
+    assert library.download_path(foreign) is None
+
+
+def test_download_progress(bridge, monkeypatch):
+    seen = []
+
+    def download(track_json, listener):
+        listener.onProgress(0.5)
+        seen.append(bridge.call("download_progress", '["ytmusic:a"]'))
+        return "{}"
+    monkeypatch.setattr(sys.modules["core"], "download", download)
+    track = json.dumps({"source": "ytmusic", "id": "a", "title": "А"})
+    assert json.loads(bridge.call("download", json.dumps([track]))) == {"ok": "{}"}
+    assert json.loads(seen[0]) == {"ok": 0.5}
+    assert json.loads(bridge.call("download_progress", '["ytmusic:a"]')) == {"ok": 0.0}
+
+
+def test_spotify_window_goes_through_the_app(bridge, monkeypatch):
+    """Страница Spotify говорит с окном приложения через _native.web — теми же словами, что на Android."""
+    from player.spotify_page import PhonePage
+    calls = []
+
+    def web(name, args):
+        calls.append((name, json.loads(args)))
+        if name == "run":
+            return json.dumps([["libraryV3"], False])
+        return json.dumps({"sp_dc": "новый", "лишний": "x"}) if name == "cookies" else ""
+    native = types.ModuleType("_native")
+    native.web = web
+    monkeypatch.setitem(sys.modules, "_native", native)
+    with PhonePage(bridge.SpotifyWindow(), {"sp_dc": "старый"}) as page:
+        page.open("/collection")
+        assert page.wait_for("libraryV3", timeout=5) == "libraryV3"
+        assert page.cookies() == {"sp_dc": "новый"}
+    assert [name for name, _ in calls] == ["start", "open", "run", "cookies", "close"]
+    assert calls[1][1] == ["https://open.spotify.com/collection"] and calls[2][1][1] == 10_000

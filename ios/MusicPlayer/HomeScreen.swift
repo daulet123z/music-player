@@ -3,24 +3,42 @@ import SwiftUI
 /// Главная площадки — те же ряды, что на её сайте.
 @MainActor
 final class HomeModel: ObservableObject {
-    @Published private(set) var source = platforms[0].id
+    static let platforms = searchPlatforms + [Chip(id: "spotify", title: "Spotify")]
+    @Published private(set) var source = "ytmusic"
     @Published private(set) var page: HomePage?
     @Published private(set) var chips: [Chip] = []
     @Published private(set) var chip = ""        // нажатая кнопка настроения
     @Published private(set) var busy = false
     @Published private(set) var error = ""
     private var request = 0
+    private var loginVersion = 0
 
     func pick(source: String) {
         guard source != self.source else { return }
         (self.source, page, chips, chip) = (source, nil, [], "")
-        Task { await load() }
+        Task {
+            await Core.setSetting("home_source", value: source)
+            await load()
+        }
+    }
+
+    /// При запуске — та площадка, что была открыта в прошлый раз.
+    func restore() async {
+        if let last = await Core.setting("home_source", as: String.self), Self.platforms.contains(where: { $0.id == last }) { source = last }
     }
 
     /// Нажать ещё раз — вернуть всю главную.
     func pick(chip: String) {
         self.chip = chip == self.chip ? "" : chip
         Task { await load() }
+    }
+
+    /// Экран открылся или сменился вход.
+    func appeared(_ login: Int) async {
+        guard page == nil || login != loginVersion else { return }
+        if login != loginVersion { (page, chip) = (nil, "") }
+        loginVersion = login
+        await load()
     }
 
     /// Сразу показать прошлую, а если она старая — подгрузить свежую.
@@ -57,7 +75,7 @@ struct HomeScreen: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(spacing: 0) {
-                ChipRow(chips: platforms, selected: model.source) { model.pick(source: $0) }
+                ChipRow(chips: HomeModel.platforms, selected: model.source) { model.pick(source: $0) }
                 Group {
                     if model.busy && model.page != nil { ProgressView() }
                     else { Button { Task { await model.load(force: true) } } label: { Image(systemName: "arrow.clockwise") } }
@@ -67,6 +85,10 @@ struct HomeScreen: View {
             if let page = model.page {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
+                        if !page.personal { note(page) }
+                        if !model.error.isEmpty {
+                            Text("Не удалось обновить: \(model.error)").font(.system(size: 13)).foregroundStyle(Palette.text2).padding(.horizontal, 16)
+                        }
                         ForEach(Array(page.rows.enumerated()), id: \.offset) { _, row in
                             Text(row.title).font(.system(size: 20, weight: .bold)).foregroundStyle(Palette.text).padding(.horizontal, 16)
                             CardRow(items: row.items, open: open).padding(.bottom, 8)
@@ -81,7 +103,18 @@ struct HomeScreen: View {
                 ProgressView().frame(maxHeight: .infinity)
             }
         }
-        .task { if model.page == nil { await model.load() } }
+        .task(id: app.loginVersion) { await model.appeared(app.loginVersion) }
+    }
+
+    /// Без входа главная общая, с недействительным — тоже: говорим об этом и ведём в «Подключения».
+    private func note(_ page: HomePage) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(page.connected ? "\(sourceTitle(page.source)) больше не принимает сохранённый вход, поэтому главная общая. Войди заново — появятся твои подборки."
+                 : "Это общая главная. Войди в \(sourceTitle(page.source)) — появятся твои подборки.").font(.system(size: 14)).foregroundStyle(Palette.text)
+            PillButton(title: page.connected ? "Войти заново" : "Войти", icon: "link") { app.tab = .connections }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12)).padding(.horizontal, 16).padding(.bottom, 6)
     }
 
     private func open(_ item: BrowseItem) {

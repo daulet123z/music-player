@@ -13,6 +13,13 @@ enum Core {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].path
         PythonBridge.protect = VaultKey.protect
         PythonBridge.unprotect = VaultKey.unprotect
+        PythonBridge.web = SpotifyWindow.shared.call
+        // Скачанное можно скачать снова — в резервную копию iPhone его не кладём.
+        var downloads = URL(fileURLWithPath: folder).appendingPathComponent("downloads")
+        try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        var skipBackup = URLResourceValues()
+        skipBackup.isExcludedFromBackup = true
+        try? downloads.setResourceValues(skipBackup)
         return try await onPythonThread {
             if let error = PythonBridge.start() { throw CoreError(message: error) }
             return try answer("start", [folder])
@@ -54,12 +61,85 @@ enum Core {
 
     static func home(_ source: String, chip: String) async throws -> HomePage { try await json("home", [source, chip]) }
 
+    /// Что открыть по ссылке: песня, плейлист или исполнитель.
+    static func openLink(_ text: String) async throws -> Link { try await json("open_link", [text]) }
+
+    // MARK: - Библиотека
+
+    static func playlists() async throws -> [Playlist] { try await json("playlists", []) }
+
+    static func playlistTracks(_ id: Int) async throws -> [Track] { try await json("playlist_tracks", [id]) }
+
+    static func createPlaylist(_ name: String) async throws -> Int { try await onPythonThread { try answer("create_playlist", [name]) } }
+
+    static func renamePlaylist(_ id: Int, _ name: String) async throws { try await run("rename_playlist", [id, name]) }
+
+    static func deletePlaylist(_ id: Int) async throws { try await run("delete_playlist", [id]) }
+
+    static func setPinned(_ id: Int, _ pinned: Bool) async throws { try await run("set_playlist_pinned", [id, pinned]) }
+
+    static func add(_ track: Track, to id: Int) async throws { try await run("add_to_playlist", [id, try text([track])]) }
+
+    /// row — номер строки: одна песня может стоять в плейлисте дважды.
+    static func remove(row: Int, from id: Int) async throws { try await run("remove_from_playlist", [id, "[\(row)]"]) }
+
+    static func importPlaylist(_ link: String) async throws -> ImportResult { try await json("import_playlist", [link]) }
+
+    static func refreshPlaylist(_ id: Int) async throws { try await run("refresh_playlist", [id]) }
+
+    // MARK: - Аккаунты
+
+    static func accounts() async throws -> [Account] { try await json("accounts", []) }
+
+    /// Войти по cookie со страницы площадки; потом — sync.
+    static func login(_ source: String, _ secret: String) async throws -> [Account] { try await json("login", [source, secret]) }
+
+    /// Вход из QR-кода с ПК.
+    static func importLogin(_ code: String) async throws -> [Account] { try await json("import_login", [code]) }
+
+    static func logout(_ source: String) async throws -> [Account] { try await json("logout", [source]) }
+
+    static func accountChoices(_ source: String) async throws -> [AccountChoice] { try await json("account_choices", [source]) }
+
+    static func chooseAccount(_ source: String, _ id: String) async throws -> [Account] { try await json("choose_account", [source, id]) }
+
+    static func sync(_ source: String) async throws -> SyncResult { try await json("sync", [source]) }
+
+    /// Обновить плейлисты аккаунтов, которые не обновлялись дольше maxAge секунд.
+    static func syncAll(maxAge: Double = 0) async throws -> [String: SyncResult] { try await json("sync_all", [maxAge]) }
+
+    // MARK: - Скачанное
+
+    /// Долго: ответ — когда песня скачалась целиком.
+    static func download(_ track: Track) async throws { try await run("download", [try text(track)]) }
+
+    /// Доля скачанного, 0…1.
+    static func downloadProgress(_ track: Track) async throws -> Double { try await onPythonThread { try answer("download_progress", [track.key]) } }
+
+    static func downloads() async throws -> DownloadList { try await json("downloads", []) }
+
+    static func downloadedKeys() async throws -> [String] { try await json("downloaded_keys", []) }
+
+    static func deleteDownload(_ track: Track) async throws { try await run("delete_download", [try text(track)]) }
+
+    static func deleteAllDownloads() async throws { try await run("delete_all_downloads", []) }
+
     // MARK: - Песня
 
     static func resolve(_ track: Track) async throws -> SoundStream { try await json("resolve", [try text(track)]) }
 
     /// Похожие на песню — для автоплея.
     static func related(_ track: Track) async throws -> [Track] { try await json("related", [try text(track)]) }
+
+    /// Страница песни на площадке; пусто — её нет.
+    static func page(of track: Track) async throws -> String { try await onPythonThread { try answer("track_url", [try text(track)]) } }
+
+    /// Какими записями можно сыграть песню Spotify.
+    static func recordings(_ track: Track, _ query: String) async throws -> Recordings { try await json("recordings", [try text(track), query]) }
+
+    static func choose(_ recording: Track, for track: Track) async throws {
+        try await run("choose_recording", [try text(track), try text(recording)])
+    }
 
     /// Ссылка протухла — следующий resolve возьмёт свежую.
     static func forget(_ track: Track) async throws { try await run("forget", [try text(track)]) }
@@ -76,12 +156,34 @@ enum Core {
 
     static func setLiked(_ track: Track, _ liked: Bool) async throws { try await run("set_liked", [try text(track), liked]) }
 
-    // MARK: - Настройки и проверка
+    // MARK: - Очередь, настройки, движок
+
+    static func saveQueue(_ tracks: [Track]) async throws { try await run("save_queue", [try text(tracks)]) }
+
+    static func loadQueue() async throws -> [Track] { try await json("load_queue", []) }
+
+    static func engineVersion() async throws -> String {
+        let info: EngineInfo = try await json("engine_info", [])
+        return info.version
+    }
+
+    static func updateEngine() async throws -> EngineInfo { try await json("update_engine", []) }
 
     /// Значение настройки как JSON-текст; "null" — не задана.
     static func setting(_ key: String) async throws -> String { try await onPythonThread { try answer("get_setting", [key]) } }
 
     static func setSetting(_ key: String, _ json: String) async throws { try await run("set_setting", [key, json]) }
+
+    /// Значение настройки; nil — не задана или другого вида.
+    static func setting<T: Codable>(_ key: String, as type: T.Type) async -> T? {
+        guard let json = try? await setting(key) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    static func setSetting<T: Codable>(_ key: String, value: T) async { try? await setSetting(key, try text(value)) }
+
+    /// Для самопроверки: видно ли в невидимом окне сайт Spotify.
+    static func spotifyWindowCheck() async throws -> String { try await onPythonThread { try answer("spotify_window_check", []) } }
 
     /// Записать пробный вход, прочитать и удалить. true — шифр работает.
     static func vaultWorks() async throws -> Bool {
@@ -92,7 +194,7 @@ enum Core {
 
     // MARK: - Как это устроено
 
-    private static func text(_ track: Track) throws -> String { String(decoding: try JSONEncoder().encode(track), as: UTF8.self) }
+    private static func text<T: Encodable>(_ value: T) throws -> String { String(decoding: try JSONEncoder().encode(value), as: UTF8.self) }
 
     /// Функция core, ответ которой не нужен.
     private static func run(_ function: String, _ arguments: [Any]) async throws {

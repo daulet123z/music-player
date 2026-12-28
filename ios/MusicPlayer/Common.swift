@@ -5,6 +5,7 @@ import UIKit
 enum Palette {
     static let bg = Color(hex: 0x030303)
     static let surface = Color(hex: 0x212121)
+    static let card = Color(hex: 0x151515)
     static let border = Color(hex: 0x3A3A3A)
     static let selected = Color(hex: 0x333333)
     static let text = Color.white
@@ -12,6 +13,12 @@ enum Palette {
     static let text3 = Color(hex: 0x717171)
     static let accent = Color(hex: 0xFF0000)
     static let like = Color(hex: 0xFF4E45)
+    static let ok = Color(hex: 0x6FCF6F)
+
+    /// Цвет площадки.
+    static func source(_ name: String) -> Color {
+        ["ytmusic": Color(hex: 0xFF0033), "soundcloud": Color(hex: 0xFF5500), "spotify": Color(hex: 0x1ED760)][name] ?? text2
+    }
 }
 
 extension Color {
@@ -106,8 +113,10 @@ struct BigCover: View {
 /// Песня в списке. Долгое нажатие — меню.
 struct TrackRow: View {
     let track: Track
+    var remove: (() -> Void)?      // в плейлисте, из которого её можно убрать
     let action: () -> Void
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var downloads: Downloads
 
     var body: some View {
         Button(action: action) {
@@ -118,6 +127,9 @@ struct TrackRow: View {
                     Text(track.artist).font(.system(size: 13)).foregroundStyle(Palette.text2)
                 }.lineLimit(1)
                 Spacer(minLength: 8)
+                if downloads.done.contains(track.key) {
+                    Image(systemName: "arrow.down.circle.fill").font(.system(size: 14)).foregroundStyle(Palette.accent)
+                } else if downloads.isQueued(track) { ProgressView().controlSize(.small) }
                 if let seconds = track.duration { Text(timeText(seconds)).font(.system(size: 13)).foregroundStyle(Palette.text2) }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
@@ -125,7 +137,7 @@ struct TrackRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu { TrackMenu(track: track) }
+        .contextMenu { TrackMenu(track: track, remove: remove) }
     }
 }
 
@@ -216,8 +228,8 @@ struct ChipRow: View {
                             .overlay(Capsule().stroke(on ? .clear : Palette.border))
                     }.buttonStyle(.plain)
                 }
-            }.padding(.horizontal, 16)
-        }
+            }
+        }.contentMargins(.horizontal, 16, for: .scrollContent)
     }
 }
 

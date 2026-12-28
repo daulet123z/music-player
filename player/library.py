@@ -625,6 +625,18 @@ class Library:
             return None
         return path
 
+    def downloads_moved(self, folder: Path) -> None:
+        """Папка скачанного переехала: на iPhone её путь новый после каждой установки приложения.
+        Файлы внутри лежат как лежали — поправить записи."""
+        with self._db:
+            for source, track_id, old in self._db.execute("SELECT source, id, path FROM downloads").fetchall():
+                parts = Path(old).parts
+                if folder in Path(old).parents or folder.name not in parts:
+                    continue
+                inside = parts[len(parts) - parts[::-1].index(folder.name):]
+                self._db.execute("UPDATE downloads SET path = ? WHERE source = ? AND id = ?",
+                                 (str(folder.joinpath(*inside)), source, track_id))
+
     def forget_download(self, track: Track) -> Path | None:
         """Убрать запись о скачанном; вернуть путь, чтобы вызывающий удалил файл."""
         row = self._db.execute(
