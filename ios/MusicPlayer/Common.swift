@@ -88,7 +88,7 @@ struct BigCover: View {
 
     var body: some View {
         ZStack {
-            Color.black
+            image == nil ? Palette.surface : Color.black
             if let image { Image(uiImage: image).resizable().scaledToFit() }
             else { Image(systemName: "music.note").font(.system(size: 80)).foregroundStyle(Palette.text3) }
         }
@@ -199,6 +199,12 @@ struct ChipRow: View {
     let pick: (String) -> Void
 
     var body: some View {
+        ScrollViewReader { row in
+            buttons.onChange(of: selected, initial: true) { withAnimation { row.scrollTo(selected) } }  // выбранная — всегда на виду
+        }
+    }
+
+    private var buttons: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(chips) { chip in

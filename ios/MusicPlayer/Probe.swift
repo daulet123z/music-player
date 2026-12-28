@@ -76,10 +76,13 @@ enum Probe {
         await search.search()
         await wait(20) { !search.cards.isEmpty }
         await shot("search")
+        if let track = search.tracks.first {
+            do { note("текст песни", try await Core.lyrics(track).map { "строк \($0.lines.count)" } ?? "не нашёлся") }
+            catch { note("текст песни", "ОШИБКА: \(error.localizedDescription)") }
+        }
         for (kind, name) in [("playlists", "playlist"), ("artists", "artist")] {
             search.pick(kind: kind)
-            await wait(5) { search.busy }
-            await wait(30) { !search.busy }
+            await answered(search)
             await shot("search-\(name)s")
             guard let item = search.items.first else { note(name, "ОШИБКА: не нашлось (\(search.error))"); continue }
             do {
@@ -93,17 +96,16 @@ enum Probe {
             } catch { note(name, "ОШИБКА: \(error.localizedDescription)") }
             app.open(Page(source: search.source, item: item))
             await shot(name, after: 10)
+            note("\(name): низ списка", scrollToEnd())   // последние строки не должны прятаться под мини-плеером
+            await shot("\(name)-end")
             app.paths = [:]
         }
         search.pick(kind: "")
+        await answered(search)
     }
 
     /// Большой плеер: обложка, очередь и текст. Строки свои: настоящий текст в снимки не кладём.
     private static func playerScreens(_ app: AppState, _ player: Player) async {
-        if let track = player.track {
-            do { note("текст песни", try await Core.lyrics(track).map { "строк \($0.lines.count)" } ?? "у этой песни нет — ответ верный") }
-            catch { note("текст песни", "ОШИБКА: \(error.localizedDescription)") }
-        }
         await shot("mini")
         let lines = (0..<40).map { Lyrics.Line(time: Double($0) * 3, text: "Строка для проверки \($0 + 1)") }
         app.loadLyrics = { _ in Lyrics(synced: true, source: "проверка", lines: lines, shift: 0) }
@@ -129,9 +131,8 @@ enum Probe {
 
     private static func play(_ source: String, _ query: String, _ model: SearchModel, _ player: Player) async {
         let began = Date()
-        model.pick(source: source)
         model.query = query
-        await model.search()
+        if model.source == source { await model.search() } else { model.pick(source: source); await answered(model) }
         guard !model.tracks.isEmpty else { note(source, "ОШИБКА поиска: \(model.error)"); return }
         note("\(source) поиск", "\(model.tracks.count) песен за \(since(began))")
         let opened = Date()
@@ -158,6 +159,24 @@ enum Probe {
         note("фон", "за 8 с сыграно \(String(format: "%.1f", gone)) с; "
              + (player.index == first + 1 && player.position > 3 ? "следующая включилась сама" : "ОШИБКА: следующая не включилась (\(player.error))"))
         note("экран блокировки", "\(info?[MPMediaItemPropertyTitle] ?? "пусто"), обложка \(info?[MPMediaItemPropertyArtwork] == nil ? "нет" : "есть")")
+    }
+
+    /// Дождаться ответа на поиск, запущенный кнопкой.
+    private static func answered(_ search: SearchModel) async {
+        await wait(5) { search.busy }
+        await wait(40) { !search.busy }
+    }
+
+    /// Прокрутить страницу до конца; ответ — сколько места внизу оставлено под мини-плеер и панель.
+    private static func scrollToEnd() -> String {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        let lists = windows.flatMap(all).compactMap { $0 as? UIScrollView }
+            .filter { $0.window != nil && $0.bounds.height > 300 && $0.contentSize.height > $0.bounds.height }
+        guard let list = lists.last else { return "ОШИБКА: списка нет" }
+        let inset = list.adjustedContentInset.bottom
+        list.setContentOffset(CGPoint(x: 0, y: list.contentSize.height - list.bounds.height + inset), animated: false)
+        return "отступ \(Int(inset))"
     }
 
     private static func wait(_ seconds: Double, until done: () -> Bool) async {
