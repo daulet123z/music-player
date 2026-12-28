@@ -57,7 +57,7 @@ enum Probe {
     /// Сборка видит «жду» и открывает поверх другую программу — мы оказываемся в фоне.
     private static func background(_ player: Player) async {
         note("фон", "жду")
-        await wait(60) { UIApplication.shared.applicationState == .background }
+        await wait(300) { UIApplication.shared.applicationState == .background }  // машины на сервере медленные
         guard UIApplication.shared.applicationState == .background else { note("фон", "не ушли в фон — не проверено"); return }
         let before = player.position
         try? await Task.sleep(for: .seconds(8))
