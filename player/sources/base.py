@@ -157,6 +157,14 @@ def tracks_word(n: int) -> str:
     return "треков"
 
 
+# Как yt-dlp качать, если сеть моргнула. Сам он без этого не повторяет ни разу, а без пауз
+# сжёг бы все попытки за полсекунды.
+def _pause(attempt: int) -> int:
+    return min(attempt + 1, 5)
+
+
+RETRIES = {"retries": 10, "fragment_retries": 10, "retry_sleep_functions": {"http": _pause, "fragment": _pause}}
+
 TRACK_KINDS = ("songs", "videos")   # виды поиска, которые находят песни, а не карточки
 
 

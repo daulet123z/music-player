@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import yt_dlp
 
-from player.sources import Track
+from player.sources import Track, soundcloud
 from player.sources.soundcloud import SoundCloudSource
 
 PIECES = [bytes([65 + i]) * 5000 for i in range(6)]
@@ -16,6 +16,7 @@ SONG = Track("soundcloud", "42", "Песня")
 def server(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         broken: set[int] = set()   # какие кусочки «не доходят»
+        hiccups = 0                # сколько следующих ответов сорвётся
 
         def do_GET(self):
             name = self.path.strip("/")
@@ -24,6 +25,10 @@ def server(monkeypatch):
                                   "#EXT-X-ENDLIST"]).encode()
             else:
                 number = int(name.split(".")[0])
+                if number == 3 and Handler.hiccups:
+                    Handler.hiccups -= 1
+                    self.connection.close()
+                    return
                 if number in self.broken:
                     self.send_error(503)
                     return
@@ -46,7 +51,18 @@ def server(monkeypatch):
     http.shutdown()
 
 
-def test_break_is_an_error_and_the_next_try_is_whole(server, tmp_path):
+def test_hiccup_is_retried(server, tmp_path, monkeypatch):
+    pauses = []
+    monkeypatch.setattr(soundcloud, "RETRIES", {**soundcloud.RETRIES, "retry_sleep_functions": {
+        name: lambda n, pause=pause: pauses.append(pause(n)) or 0 for name, pause in soundcloud.RETRIES["retry_sleep_functions"].items()}})
+    server.hiccups = 3
+    path = object.__new__(SoundCloudSource).download(SONG, tmp_path, lambda part: None)
+    assert path.read_bytes() == b"".join(PIECES)
+    assert pauses == [1, 2, 3]   # между попытками ждём, и всё дольше
+
+
+def test_break_is_an_error_and_the_next_try_is_whole(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(soundcloud, "RETRIES", {"retries": 1, "fragment_retries": 1})
     source = object.__new__(SoundCloudSource)
     server.broken = {3}
     for _ in range(2):   # раньше вторая попытка падала на Windows, а третья дописывала песню к обрывку

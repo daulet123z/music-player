@@ -23,7 +23,7 @@ from ytmusicapi import YTMusic
 from ytmusicapi.helpers import initialize_headers
 
 from ..lyrics import LyricLine, Lyrics, plain_lines
-from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, \
+from .base import AccountChoice, ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RETRIES, RemotePlaylist, \
     Source, Stream, TRACK_KINDS, Track, tracks_word, unique_items
 
 WATCH_URL = "https://music.youtube.com/watch?v={}"
@@ -1082,7 +1082,7 @@ class YouTubeMusicSource(Source):
             "progress_hooks": [hook],
             "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
             "fixup": "never",  # «починки» контейнера требуют ffmpeg, которого нет
-            "retries": 10, "fragment_retries": 10,   # сеть моргнула; сам yt-dlp без этого не повторяет
+            **RETRIES,
         }
         from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
         for attempt in range(1, LINK_ATTEMPTS + 1):

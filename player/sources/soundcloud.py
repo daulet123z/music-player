@@ -28,8 +28,8 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from .base import ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RemotePlaylist, Source, Stream, Track, \
-    tracks_word, unique_items
+from .base import ArtistPage, ArtistSection, BrowseItem, HomePage, HomeRow, Link, RETRIES, RemotePlaylist, Source, Stream, \
+    Track, tracks_word, unique_items
 
 API = "https://api-v2.soundcloud.com"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -493,7 +493,7 @@ class SoundCloudSource(Source):
             "quiet": True, "no_warnings": True, "noprogress": True, "fixup": "never",
             # Иначе при обрыве связи yt-dlp пропускает недокачанные кусочки и отдаёт полпесни как готовую.
             "skip_unavailable_fragments": False,
-            "retries": 10, "fragment_retries": 10,   # сеть моргнула; сам yt-dlp без этого не повторяет
+            **RETRIES,
         }
         # Недокачанное без записи о том, сколько его: yt-dlp дописал бы песню к нему ещё раз целиком.
         for part in folder.glob(f"sc-{track.id}.*.part"):
