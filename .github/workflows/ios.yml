@@ -18,8 +18,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 40
+    # Машин с процессором Apple (macos-26) GitHub не хватает: задание по 15 минут стояло
+    # в очереди и отменялось. Для сборки и симулятора годится и Intel.
+    runs-on: macos-26-intel
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: ios
@@ -43,7 +45,7 @@ jobs:
       - name: Сборка для симулятора
         run: |
           xcodebuild -project MusicPlayer.xcodeproj -scheme MusicPlayer -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=$(uname -m) \
             -quiet CODE_SIGNING_ALLOWED=NO $VERSION build
 
       - name: Запуск и снимок
