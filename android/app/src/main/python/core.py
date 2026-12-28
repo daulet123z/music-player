@@ -249,15 +249,21 @@ def resolve(track_json: str) -> str:
     """Прямая ссылка на звук + заголовки, с которыми её качать."""
     track = track_from_json(track_json)
     downloaded = _db(lambda: _library.download_path(track))
+    # duration — длина той записи, что играет: у песни Spotify она своя, а подобранная бывает длиннее.
+    known = getattr(_source(track.source), "known_match", None)
+
+    def duration():
+        played = known(track) if known else track
+        return played.duration if played else None
     if downloaded:
         if downloaded.suffix == ".m4a" and str(downloaded) not in _checked_files:
             # Скачанное до починки: одно оглавление вместо кусочного (см. player/mp4fix.py).
             from player.mp4fix import merge_sidx
             merge_sidx(downloaded)
             _checked_files.add(str(downloaded))
-        return _dumps({"uri": str(downloaded), "headers": {}, "offline": True})
+        return _dumps({"uri": str(downloaded), "headers": {}, "offline": True, "duration": duration()})
     stream = _source(track.source).resolve(track)
-    return _dumps({"uri": stream.uri, "headers": dict(stream.headers), "offline": False})
+    return _dumps({"uri": stream.uri, "headers": dict(stream.headers), "offline": False, "duration": duration()})
 
 
 def resolve_video(track_json: str) -> str:
@@ -403,7 +409,7 @@ def add_play(track_json: str) -> None:
 
 def playlists() -> str:
     """synced — плейлист аккаунта (его ведёт площадка, обновляется сам);
-    remote — импортирован по ссылке (можно обновить с площадки);
+    remote — импортирован по ссылке (можно обновить с площадки); remote_id — его id там;
     source — с какой он площадки: и из аккаунта, и добавленный самим ("" — свой);
     editable — можно добавлять и убирать песни (чужой сохранённый — нельзя);
     pinned — закреплён (такие идут первыми); cover — обложка (первой песни)."""
@@ -412,6 +418,7 @@ def playlists() -> str:
         return [{"id": pid, "name": name, "count": count, "synced": _library.playlist_synced(pid),
                  "source": _library.playlist_synced(pid) or (_library.playlist_remote(pid) or ("",))[0],
                  "remote": _library.playlist_remote(pid) is not None,
+                 "remote_id": (_library.playlist_remote(pid) or ("", ""))[1],
                  "editable": _library.playlist_editable(pid), "pinned": pid in pinned, "cover": covers.get(pid, "")}
                 for pid, name, count in _library.playlists()]
     return _dumps(_db(collect))
@@ -456,14 +463,32 @@ def delete_playlist(playlist_id: int) -> None:
     _db(lambda: _library.delete_playlist(int(playlist_id)))
 
 
-def remove_from_playlist(playlist_id: int, rows_json: str) -> None:
-    """rows — номера строк в плейлисте (с нуля): одна песня может стоять дважды."""
-    rows = [int(r) for r in json.loads(rows_json)]
+def _rows_of(tracks: list[Track], rows: list[int], keys: list[str]) -> list[int]:
+    """Номера строк — с экрана, а плейлист тем временем мог обновиться. Под номером другая песня — ищем нужную."""
+    found = []
+    for row, key in zip(rows, keys):
+        if not (row < len(tracks) and _key(tracks[row]) == key):
+            places = [i for i, t in enumerate(tracks) if _key(t) == key]
+            if not places:
+                raise ValueError("Этой песни в плейлисте уже нет")
+            if len(places) > 1:
+                raise ValueError("Плейлист обновился — попробуй ещё раз")
+            row = places[0]
+        found.append(row)
+    return found
+
+
+def remove_from_playlist(playlist_id: int, rows_json: str, keys_json: str = "[]") -> None:
+    """rows — номера строк в плейлисте (с нуля): одна песня может стоять дважды.
+    keys — «площадка:id» песен, которые человек видел под этими номерами."""
+    rows, keys = [int(r) for r in json.loads(rows_json)], json.loads(keys_json)
     pid = int(playlist_id)
     synced = _db(lambda: _library.playlist_synced(pid))
+    tracks = _db(lambda: _library.playlist_tracks(pid))
+    if keys:
+        rows = _rows_of(tracks, rows, keys)
     if synced:
         # Плейлист аккаунта — сначала убрать на площадке (иначе синхронизация вернёт песню).
-        tracks = _db(lambda: _library.playlist_tracks(pid))
         items = []
         for row in rows:
             track = tracks[row]

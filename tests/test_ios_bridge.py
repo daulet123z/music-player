@@ -53,19 +53,19 @@ def test_downloads_survive_a_new_app_folder(tmp_path):
     from player.library import Library
     from player.sources import Track
     old, new = tmp_path / "old" / "downloads", tmp_path / "new" / "downloads"
-    song, nested, foreign = (Track("soundcloud", i, i) for i in ("1", "2", "3"))
+    song, nested, lost = (Track("soundcloud", i, i) for i in ("1", "2", "3"))
     (new / "song").mkdir(parents=True)
     (new / "1.m4a").write_bytes(b"x")
     (new / "song" / "2.m4a").write_bytes(b"x")
     library = Library(tmp_path / "library.db")
     library.save_download(song, old / "1.m4a", 1)
     library.save_download(nested, old / "song" / "2.m4a", 1)
-    library.save_download(foreign, tmp_path / "elsewhere" / "3.m4a", 1)
+    library.save_download(lost, old / "3.m4a", 1)   # резервная копия вернула базу, но не файлы
     for _ in range(2):   # второй раз ничего не меняет
         library.downloads_moved(new)
         assert library.download_path(song) == new / "1.m4a"
         assert library.download_path(nested) == new / "song" / "2.m4a"
-    assert library.download_path(foreign) is None
+    assert library.downloaded_keys() == {("soundcloud", "1"), ("soundcloud", "2")}
 
 
 def test_download_progress(bridge, monkeypatch):

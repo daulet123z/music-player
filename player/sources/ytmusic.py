@@ -15,7 +15,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -273,10 +273,12 @@ class YouTubeMusicSource(Source):
         self._cache: dict[tuple[str, bool], tuple[Stream, float]] = {}
         self._inflight: dict[tuple[str, bool], Future] = {}  # (videoId, видео?) -> «результат, который ещё грузится»
         self._lock = threading.Lock()  # resolve может идти из нескольких потоков
-        # Свой экземпляр yt-dlp на каждый фоновый поток: создавать его заново на
-        # каждый трек — лишние ~2 с (он заново готовит JS-плеер YouTube). Один
-        # на все потоки нельзя: YoutubeDL не рассчитан на параллельные вызовы.
-        self._ydl_local = threading.local()
+        # Свободные сеансы yt-dlp — для звука (False) и для клипа (True): создавать новый
+        # на каждый трек — лишние ~2 с (он заново готовит JS-плеер YouTube). Один на все
+        # потоки нельзя: YoutubeDL не рассчитан на параллельные вызовы, — поэтому берём
+        # свободный и возвращаем. Хранить их в потоке не выходит: на телефонах Python
+        # забывает всё своё, как только вызов из приложения закончился.
+        self._sessions: dict[bool, list] = {False: [], True: []}
         # Второй клиент — с входом в аккаунт. Поиск и автоплей остаются на
         # анонимном: так выдача не зависит от истории аккаунта, а сбой входа
         # (cookie устарели) не ломает основное.
@@ -1105,12 +1107,20 @@ class YouTubeMusicSource(Source):
         """Ссылка, которую сервер точно отдаёт. Проверка — ~0,1 с, а без неё
         плеер узнавал бы об отказе сам и терял на этом несколько секунд."""
         for attempt in range(1, LINK_ATTEMPTS + 1):
-            stream, expires = self._extract(video_id, video)
-            if attempt == LINK_ATTEMPTS or not self._refused(stream):
-                break
-            self._ydl_local.instances = {}  # следующий _ydl() начнёт новый сеанс
             with self._lock:
-                self._cache.pop((video_id, True), None)  # клип из того же негодного сеанса
+                session = self._sessions[video].pop() if self._sessions[video] else None
+            session = session or self._new_session(video)
+            stream, expires = self._extract(session, video_id, video)
+            if attempt == LINK_ATTEMPTS:
+                break
+            if not self._refused(stream):
+                with self._lock:
+                    self._sessions[video].append(session)
+                break
+            # Сеанс, которому отказали, бросаем — вместе с остальными и с клипом, который он нашёл.
+            with self._lock:
+                self._sessions = {False: [], True: []}
+                self._cache.pop((video_id, True), None)
         return stream, expires
 
     @staticmethod
@@ -1122,8 +1132,8 @@ class YouTubeMusicSource(Source):
         except requests.RequestException:
             return False  # сеть моргнула — это не отказ, пусть решает плеер
 
-    def _extract(self, video_id: str, video: bool) -> tuple[Stream, float]:
-        info = self._ydl(video).extract_info(WATCH_URL.format(video_id), download=False)
+    def _extract(self, session: Any, video_id: str, video: bool) -> tuple[Stream, float]:
+        info = session.extract_info(WATCH_URL.format(video_id), download=False)
         # Видео и звук раздельно (DASH) -> requested_formats из двух частей;
         # один готовый поток с картинкой и звуком -> просто url.
         parts = info.get("requested_formats") or [info]
@@ -1153,16 +1163,10 @@ class YouTubeMusicSource(Source):
         with self._lock:
             self._cache[(video_id, True)] = (stream, min(self._expires_at(best["url"]), self._expires_at(audio_url)))
 
-    def _ydl(self, video: bool):
-        """yt-dlp этого потока для звука или клипа (создаётся при первом обращении)."""
-        cache = getattr(self._ydl_local, "instances", None)
-        if cache is None:
-            cache = self._ydl_local.instances = {}
-        if video not in cache:
-            from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
-            cache[video] = YoutubeDL({"format": VIDEO_FORMAT if video else self.audio_format,
-                                      "quiet": True, "no_warnings": True, "noplaylist": True})
-        return cache[video]
+    def _new_session(self, video: bool) -> Any:
+        from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
+        return YoutubeDL({"format": VIDEO_FORMAT if video else self.audio_format,
+                          "quiet": True, "no_warnings": True, "noplaylist": True})
 
     def is_ready(self, track: Track, video: bool = False) -> bool:
         """Ссылка уже есть в кэше или грузится — готовить заранее не нужно."""

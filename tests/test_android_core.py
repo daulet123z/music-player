@@ -129,7 +129,8 @@ def test_search_and_track_roundtrip(core):
 
 def test_resolve(core):
     stream = json.loads(core.resolve(json.dumps(core._track_dict(SONG))))
-    assert stream == {"uri": "https://cdn/v1", "headers": {"User-Agent": "x"}, "offline": False}
+    assert stream == {"uri": "https://cdn/v1", "headers": {"User-Agent": "x"}, "offline": False,
+                      "duration": SONG.duration}
 
 
 class Spotify(FakeSource):
@@ -158,6 +159,8 @@ def test_choose_recording_for_spotify_song(core):
     core.choose_recording(song, json.dumps(answer["tracks"][0]))
     assert src.known == Track("ytmusic", "запрос", "Май")
     assert json.loads(core.recordings(song, "x"))["current"] == "ytmusic:запрос"
+    src.known = Track("ytmusic", "запрос", "Май", duration=190.0)
+    assert json.loads(core.resolve(song))["duration"] == 190.0   # длина записи, а не песни в Spotify
     assert core._db(lambda: core._library.cached_lyrics(Track("spotify", "s1", "Май"))) == (False, None)
 
 
@@ -259,7 +262,7 @@ def test_library_from_other_threads(core):
 def test_playlists_and_queue(core):
     pid = core.create_playlist("Дорога")
     core.add_to_playlist(pid, json.dumps([core._track_dict(SONG)]))
-    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False,
+    assert json.loads(core.playlists()) == [{"id": pid, "name": "Дорога", "count": 1, "synced": None, "remote": False, "remote_id": "",
                                                 "editable": True, "pinned": False, "cover": SONG.thumbnail, "source": ""}]
     assert json.loads(core.playlist_tracks(pid))[0]["title"] == "Май"
     core.save_queue(json.dumps([core._track_dict(SONG)]))
@@ -408,6 +411,22 @@ def test_remove_from_account_playlist_goes_to_platform(core):
     core.remove_from_playlist(synced["id"], "[1]")
     assert core.fake.removed == ("PL1", [("v1", 1)])  # именно второе вхождение
     assert len(json.loads(core.playlist_tracks(synced["id"]))) == 1
+
+
+def test_remove_follows_the_song_not_the_row(core):
+    """Пока на экране старый список, плейлист обновился: убираем ту песню, на которую нажали."""
+    a, b, c = (core.Track("fake", i, i.upper()) for i in "abc")
+    pid = core.create_playlist("Дорога")
+    core.add_to_playlist(pid, json.dumps([core._track_dict(t) for t in (b, c)]))   # на экране были a, b, c
+    core.remove_from_playlist(pid, "[1]", '["fake:b"]')
+    assert [t["id"] for t in json.loads(core.playlist_tracks(pid))] == ["c"]
+    with pytest.raises(ValueError, match="уже нет"):
+        core.remove_from_playlist(pid, "[0]", '["fake:a"]')
+    core.add_to_playlist(pid, json.dumps([core._track_dict(t) for t in (a, c)]))   # c, a, c
+    with pytest.raises(ValueError, match="обновился"):
+        core.remove_from_playlist(pid, "[7]", '["fake:c"]')
+    core.remove_from_playlist(pid, "[2]", '["fake:c"]')
+    assert [t["id"] for t in json.loads(core.playlist_tracks(pid))] == ["c", "a"]
 
 
 def test_sound_settings(core):

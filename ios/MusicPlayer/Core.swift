@@ -17,9 +17,7 @@ enum Core {
         // Скачанное можно скачать снова — в резервную копию iPhone его не кладём.
         var downloads = URL(fileURLWithPath: folder).appendingPathComponent("downloads")
         try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
-        var skipBackup = URLResourceValues()
-        skipBackup.isExcludedFromBackup = true
-        try? downloads.setResourceValues(skipBackup)
+        downloads.skipBackup()
         return try await onPythonThread {
             if let error = PythonBridge.start() { throw CoreError(message: error) }
             return try answer("start", [folder])
@@ -80,8 +78,11 @@ enum Core {
 
     static func add(_ track: Track, to id: Int) async throws { try await run("add_to_playlist", [id, try text([track])]) }
 
-    /// row — номер строки: одна песня может стоять в плейлисте дважды.
-    static func remove(row: Int, from id: Int) async throws { try await run("remove_from_playlist", [id, "[\(row)]"]) }
+    /// row — номер строки: одна песня может стоять в плейлисте дважды. Плейлист тем временем
+    /// мог обновиться — ядро сверит, та ли это песня.
+    static func remove(_ track: Track, row: Int, from id: Int) async throws {
+        try await run("remove_from_playlist", [id, "[\(row)]", try text([track.key])])
+    }
 
     static func importPlaylist(_ link: String) async throws -> ImportResult { try await json("import_playlist", [link]) }
 
@@ -156,6 +157,9 @@ enum Core {
 
     static func setLiked(_ track: Track, _ liked: Bool) async throws { try await run("set_liked", [try text(track), liked]) }
 
+    /// Открываются ли площадки на самом деле. Без связи ответ — через несколько секунд.
+    static func online() async throws -> Bool { try await onPythonThread { try answer("online", []) } }
+
     // MARK: - Очередь, настройки, движок
 
     static func saveQueue(_ tracks: [Track]) async throws { try await run("save_queue", [try text(tracks)]) }
@@ -219,7 +223,8 @@ enum Core {
         let input = String(decoding: try JSONSerialization.data(withJSONObject: arguments), as: UTF8.self)
         let output = PythonBridge.call(function, arguments: input)
         let object = try JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
-        if let error = object?["error"] as? String { throw CoreError(message: error) }
+        // Ошибки общего кода называют экран по-ПК-шному.
+        if let error = object?["error"] as? String { throw CoreError(message: error.replacingOccurrences(of: "«Подключения»", with: "«Аккаунты»")) }
         guard let value = object?["ok"] as? T else { throw CoreError(message: "Неожиданный ответ \(function)") }
         return value
     }

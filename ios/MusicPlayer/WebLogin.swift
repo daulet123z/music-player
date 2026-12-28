@@ -64,6 +64,7 @@ final class LoginModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     @Published private(set) var host = ""
     @Published private(set) var status = ""
     @Published private(set) var busy = false
+    @Published private(set) var failed = false   // страница не открылась
     let web: WKWebView
     private let site: LoginSite
 
@@ -79,12 +80,26 @@ final class LoginModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
         open()
     }
 
-    private func open() { if let url = URL(string: site.start) { web.load(URLRequest(url: url)) } }
+    private var fromStart = true   // открываем первую страницу: не вышло — можно повторять самим
+
+    private func open() {
+        fromStart = true
+        if let url = URL(string: site.start) { web.load(URLRequest(url: url)) }
+    }
+
+    /// «Повторить»: первую страницу — заново, а посреди входа — ту, что открыта, иначе человека выбросит в начало.
+    func retry() {
+        failed = false
+        if fromStart { open() } else { web.reload() }
+    }
 
     /// После входа страница может и не перезагрузиться — поэтому cookie проверяем раз в секунду.
     func watch() async -> [Account]? {
+        var seconds = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1))
+            seconds += 1
+            if failed, fromStart, seconds % 5 == 0 { retry() }
             guard let page = web.url, page.scheme == "https" else { continue }
             host = page.host ?? ""
             if host == "accounts.google.com", page.path.contains("/rejected") {
@@ -109,7 +124,21 @@ final class LoginModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDe
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         // «Открыть в приложении» не нужно: вход должен остаться здесь.
         let ours = ["https", "about", "blob", "data"].contains(action.request.url?.scheme ?? "")
-        return ours ? .allow : .cancel
+        return ours ? Self.stayHere : .cancel
+    }
+
+    /// «Разрешить и не отдавать установленной программе площадки»: при обычном .allow iOS открыла бы
+    /// YouTube Music или Spotify, и вход закончился бы там, а не у нас. Имени у этого значения нет —
+    /// в WebKit это _WKNavigationActionPolicyAllowWithoutTryingAppLink.
+    private static let stayHere = WKNavigationActionPolicy(rawValue: WKNavigationActionPolicy.allow.rawValue + 2) ?? .allow
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { (failed, fromStart) = (false, false) }
+
+    /// Нет сети. Своей страницы об этом WKWebView не показывает — осталось бы пустое окно.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let error = error as NSError
+        let ours = error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled || error.domain == "WebKitErrorDomain" && error.code == 102
+        if !ours { failed = true }   // остальное — мы сами отменили переход
     }
 
     /// Сайт просит новое окно — открываем в этом же.
@@ -134,16 +163,17 @@ struct WebLogin: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button { dismiss() } label: { Image(systemName: "xmark").font(.title3).frame(width: 44, height: 44) }
+                Button { dismiss() } label: { Label("Закрыть", systemImage: "xmark").labelStyle(.iconOnly).font(.title3).frame(width: 44, height: 44) }
                 VStack(alignment: .leading, spacing: 2) {
                     // Адрес виден всегда: перед вводом пароля можно убедиться, чья это страница.
-                    Text(["Вход в \(sourceTitle(site.source))", model.host].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 15))
-                    Text(!model.status.isEmpty ? model.status
+                    Text(["Вход в \(sourceTitle(site.source))", model.host].filter { !$0.isEmpty }.joined(separator: " · ")).textSize(15)
+                    Text(model.failed ? "Страница не открылась. Проверь интернет" : !model.status.isEmpty ? model.status
                          : model.host.isEmpty || site.passing.contains(model.host) ? "Открываю страницу, подожди немного…"
-                         : "Пароль вводится на сайте — приложение его не видит").font(.system(size: 12)).foregroundStyle(Palette.text2)
+                         : "Пароль вводится на сайте — приложение его не видит").textSize(12).foregroundStyle(Palette.text2)
                 }
                 Spacer(minLength: 0)
                 if model.busy { ProgressView().padding(.trailing, 12) }
+                else if model.failed { Button("Повторить") { model.retry() }.textSize(14).padding(.trailing, 12) }
             }.foregroundStyle(Palette.text).padding(4)
             Page(web: model.web).ignoresSafeArea(edges: .bottom)
         }

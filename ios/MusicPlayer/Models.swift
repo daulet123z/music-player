@@ -34,6 +34,7 @@ struct SoundStream: Codable {
     var uri: String
     var headers: [String: String]
     var offline: Bool
+    var duration: Double?    // самой записи: у песни Spotify она бывает не такой, как написано в Spotify
 }
 
 /// Карточка: альбом, плейлист, исполнитель, а на главной — ещё и песня.
@@ -59,7 +60,6 @@ struct RemotePlaylist: Decodable {
     var title: String
     var tracks: [Track]
     var skipped: Int
-    var saved: Bool          // уже в библиотеке
 }
 
 struct ArtistPage: Decodable {
@@ -99,6 +99,7 @@ struct Playlist: Decodable, Identifiable, Hashable {
     var synced: String?      // чей это плейлист аккаунта: его ведёт площадка, обновляется сам
     var source: String       // с какой площадки: и из аккаунта, и добавленный самим; "" — свой
     var remote: Bool         // есть на площадке — можно обновить оттуда
+    var remote_id: String    // его id там
     var editable: Bool       // можно добавлять и убирать песни
     var pinned: Bool
     var cover: String
@@ -129,6 +130,7 @@ struct Account: Decodable, Identifiable {
     var title: String
     var account: String      // имя; пусто — не подключено
     var warning: String
+    var syncing: Bool        // плейлисты сейчас обновляются — неважно, кто это начал
     var last_sync: Double?
     var can_switch: Bool     // с этим входом доступно несколько аккаунтов
     var dead: Bool           // вход сохранён, но площадка его больше не принимает
@@ -144,6 +146,7 @@ struct AccountChoice: Decodable, Identifiable {
 }
 
 struct SyncResult: Decodable {
+    var busy: Bool?          // уже обновляется, второй раз не начали
     var playlists: Int?
     var failed: Int?
     var created: Int?

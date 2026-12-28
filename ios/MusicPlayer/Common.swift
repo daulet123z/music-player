@@ -29,6 +29,18 @@ extension Color {
 
 /// Загруженные обложки. AsyncImage при прокрутке грузит картинки заново — списки мигали бы.
 enum Covers {
+    /// Однажды загруженные остаются на диске (до 300 МБ) и показываются без сети. Папка — не Caches:
+    /// ту iOS чистит сама, когда мало места.
+    private static let session: URLSession = {
+        var folder = URL.applicationSupportDirectory.appendingPathComponent("covers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        folder.skipBackup()
+        let settings = URLSessionConfiguration.default
+        settings.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 300 << 20, directory: folder)
+        settings.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: settings)
+    }()
+
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 600
@@ -40,7 +52,9 @@ enum Covers {
     /// pixels — сколько точек нужно по меньшей стороне: крупные уменьшаем, чтобы не держать их в памяти.
     static func load(_ address: String, _ pixels: CGFloat) async -> UIImage? {
         if let ready = cached(address, pixels) { return ready }
-        guard let url = URL(string: address), let (data, response) = try? await URLSession.shared.data(from: url),
+        // Spotify присылает только крупную, 640 точек; для строки списка хватит 300.
+        let small = pixels <= 200 ? address.replacingOccurrences(of: "/ab67616d0000b273", with: "/ab67616d00001e02") : address
+        guard let url = URL(string: small), let (data, response) = try? await session.data(from: url),
               (response as? HTTPURLResponse)?.statusCode ?? 200 < 400, let image = UIImage(data: data) else { return nil }
         let scale = pixels / max(1, min(image.size.width, image.size.height))
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
@@ -49,6 +63,18 @@ enum Covers {
         else { ready = await image.byPreparingForDisplay() ?? image }
         cache.setObject(ready, forKey: "\(Int(pixels)) \(address)" as NSString)
         return ready
+    }
+
+    /// Крупная обложка — та же, что в большом плеере.
+    static func loadBig(_ address: String) async -> UIImage? {
+        for candidate in big(address) { if let found = await load(candidate, 1200) { return found } }
+        return nil
+    }
+
+    /// Положить на диск обе обложки песни: для строки списка и для плеера.
+    static func keep(_ address: String) async {
+        _ = await load(address, 144)
+        _ = await loadBig(address)
     }
 
     /// Адреса крупной обложки, от лучшей к запасной: 1280×720 есть не у каждого видео.
@@ -102,10 +128,70 @@ struct BigCover: View {
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .task(id: address) {
-            image = nil
-            for candidate in Covers.big(address) {
-                if let found = await Covers.load(candidate, 1200) { image = found; return }
-            }
+            image = Covers.big(address).lazy.compactMap { Covers.cached($0, 1200) }.first
+            if image != nil { return }
+            // Пока едет крупная, видна маленькая из списка.
+            if let small = await Covers.load(address, 144), !Task.isCancelled { image = small }
+            if let found = await Covers.loadBig(address), !Task.isCancelled { image = found }
+        }
+    }
+}
+
+extension URL {
+    /// Это можно загрузить снова — в резервную копию iPhone не кладём.
+    mutating func skipBackup() {
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? setResourceValues(values)
+    }
+}
+
+/// Строка списка с собственным именем: оно не меняется, когда соседние уходят, и не путается с именами
+/// другого списка на том же экране. Одна песня бывает в плейлисте дважды — такие нумеруем.
+struct Listed<Value>: Identifiable {
+    let id: String
+    let index: Int
+    let value: Value
+}
+
+func listed(_ tracks: [Track], _ list: String = "") -> [Listed<Track>] { listed(tracks, list, \.key) }
+
+func listed(_ items: [BrowseItem], _ list: String = "") -> [Listed<BrowseItem>] { listed(items, list) { "\($0.kind):\($0.id)" } }
+
+private func listed<Value>(_ values: [Value], _ list: String, _ key: (Value) -> String) -> [Listed<Value>] {
+    var seen: [String: Int] = [:]
+    return values.enumerated().map { index, value in
+        let name = key(value)
+        seen[name, default: 0] += 1
+        return Listed(id: "\(list)|\(name)|\(seen[name] ?? 0)", index: index, value: value)
+    }
+}
+
+/// Размер текста, который растёт вместе с настройкой «Размер текста» в iPhone.
+private struct TextSize: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    private let weight: Font.Weight
+
+    init(_ size: CGFloat, _ weight: Font.Weight) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.weight = weight
+    }
+
+    func body(content: Content) -> some View { content.font(.system(size: size, weight: weight)) }
+}
+
+extension View {
+    func textSize(_ size: CGFloat, _ weight: Font.Weight = .regular) -> some View { modifier(TextSize(size, weight)) }
+}
+
+/// Место под мини-плеер внизу страницы: иначе он закрывает последние строки. Сам он нарисован
+/// поверх всей вкладки (RootView), и страницы о нём не знают.
+struct MiniPlayerRoom: ViewModifier {
+    @EnvironmentObject private var player: Player
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if player.track != nil { Color.clear.frame(height: 70).allowsHitTesting(false) }
         }
     }
 }
@@ -123,14 +209,15 @@ struct TrackRow: View {
             HStack(spacing: 12) {
                 Cover(address: track.thumbnail, size: 48)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(track.title).font(.system(size: 15)).foregroundStyle(Palette.text)
-                    Text(track.artist).font(.system(size: 13)).foregroundStyle(Palette.text2)
+                    Text(track.title).textSize(15).foregroundStyle(Palette.text)
+                    if !track.artist.isEmpty { Text(track.artist).textSize(13).foregroundStyle(Palette.text2) }
                 }.lineLimit(1)
                 Spacer(minLength: 8)
                 if downloads.done.contains(track.key) {
                     Image(systemName: "arrow.down.circle.fill").font(.system(size: 14)).foregroundStyle(Palette.accent)
+                        .accessibilityLabel("Скачано")
                 } else if downloads.isQueued(track) { ProgressView().controlSize(.small) }
-                if let seconds = track.duration { Text(timeText(seconds)).font(.system(size: 13)).foregroundStyle(Palette.text2) }
+                if let seconds = track.duration { Text(timeText(seconds)).textSize(13).foregroundStyle(Palette.text2) }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(player.track == track ? Palette.selected : .clear)
@@ -156,8 +243,8 @@ struct BrowseCard: View {
                                 .frame(width: 30, height: 30).background(.black.opacity(0.65), in: Circle()).padding(6)
                         }
                     }
-                Text(item.title).font(.system(size: 14)).foregroundStyle(Palette.text)
-                Text(item.subtitle.isEmpty ? item.kindTitle : item.subtitle).font(.system(size: 12)).foregroundStyle(Palette.text2)
+                Text(item.title).textSize(14).foregroundStyle(Palette.text)
+                Text(item.subtitle.isEmpty ? item.kindTitle : item.subtitle).textSize(12).foregroundStyle(Palette.text2)
             }
             .lineLimit(1).frame(width: 136, alignment: .leading)
         }.buttonStyle(.plain)
@@ -169,13 +256,14 @@ struct BrowseCard: View {
 struct CardRow: View {
     let items: [BrowseItem]
     let open: (BrowseItem) -> Void
+    @ScaledMetric(relativeTo: .body) private var captions = 44.0   // две строки подписи
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: 12) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in BrowseCard(item: item) { open(item) } }
-            }.padding(.horizontal, 16)
-        }.frame(height: 184)
+                ForEach(listed(items)) { row in BrowseCard(item: row.value) { open(row.value) } }
+            }
+        }.contentMargins(.horizontal, 16, for: .scrollContent).frame(height: 140 + captions)
     }
 }
 
@@ -189,8 +277,8 @@ struct BrowseRow: View {
             HStack(spacing: 12) {
                 Cover(address: item.thumbnail, size: 60, corner: item.kind == "artist" ? 30 : 4)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).font(.system(size: 15)).foregroundStyle(Palette.text)
-                    Text(item.subtitle.isEmpty ? item.kindTitle : item.subtitle).font(.system(size: 13)).foregroundStyle(Palette.text2)
+                    Text(item.title).textSize(15).foregroundStyle(Palette.text)
+                    Text(item.subtitle.isEmpty ? item.kindTitle : item.subtitle).textSize(13).foregroundStyle(Palette.text2)
                 }.lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -222,7 +310,7 @@ struct ChipRow: View {
                 ForEach(chips) { chip in
                     let on = chip.id == selected
                     Button { pick(chip.id) } label: {
-                        Text(chip.title).font(.system(size: 14, weight: .medium)).foregroundStyle(on ? Palette.bg : Palette.text)
+                        Text(chip.title).textSize(14, .medium).foregroundStyle(on ? Palette.bg : Palette.text)
                             .padding(.horizontal, 14).padding(.vertical, 8)
                             .background(on ? Palette.text : .clear, in: Capsule())
                             .overlay(Capsule().stroke(on ? .clear : Palette.border))
@@ -242,7 +330,7 @@ struct PillButton: View {
 
     var body: some View {
         Button(action: action) {
-            Label(title, systemImage: icon).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+            Label(title, systemImage: icon).textSize(14, .semibold).lineLimit(1)
                 .foregroundStyle(primary ? Palette.bg : Palette.text)
                 .padding(.horizontal, 18).padding(.vertical, 11)
                 .background(primary ? Palette.text : Palette.surface, in: Capsule())
@@ -273,7 +361,7 @@ struct ScreenTitle: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text).font(.system(size: 28, weight: .bold)).foregroundStyle(Palette.text)
+        Text(text).textSize(28, .bold).foregroundStyle(Palette.text)
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.top, 8)
     }
 }

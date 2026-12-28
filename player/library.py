@@ -627,15 +627,17 @@ class Library:
 
     def downloads_moved(self, folder: Path) -> None:
         """Папка скачанного переехала: на iPhone её путь новый после каждой установки приложения.
-        Файлы внутри лежат как лежали — поправить записи."""
+        Файлы внутри лежат как лежали — поправить записи. А о файлах, которых нет, забыть: из
+        резервной копии iPhone база возвращается, а скачанное — нет."""
         with self._db:
             for source, track_id, old in self._db.execute("SELECT source, id, path FROM downloads").fetchall():
-                parts = Path(old).parts
-                if folder in Path(old).parents or folder.name not in parts:
-                    continue
-                inside = parts[len(parts) - parts[::-1].index(folder.name):]
-                self._db.execute("UPDATE downloads SET path = ? WHERE source = ? AND id = ?",
-                                 (str(folder.joinpath(*inside)), source, track_id))
+                path, parts = Path(old), Path(old).parts
+                if folder not in path.parents and folder.name in parts:
+                    path = folder.joinpath(*parts[len(parts) - parts[::-1].index(folder.name):])
+                if not path.is_file():
+                    self._db.execute("DELETE FROM downloads WHERE source = ? AND id = ?", (source, track_id))
+                elif str(path) != old:
+                    self._db.execute("UPDATE downloads SET path = ? WHERE source = ? AND id = ?", (str(path), source, track_id))
 
     def forget_download(self, track: Track) -> Path | None:
         """Убрать запись о скачанном; вернуть путь, чтобы вызывающий удалил файл."""

@@ -1,5 +1,7 @@
+import AVFoundation
 import MediaPlayer
 import SwiftUI
+import WebKit
 
 /// Самопроверка для сборки на сервере (переменная PROBE): проходит по экранам и пробует всё, что можно
 /// без аккаунтов. Что вышло — в probe.json, снимки делает сборка. Обычному пользователю не видна.
@@ -24,7 +26,10 @@ final class Probe {
     func run(python: String, error: String) async {
         note("python", python.isEmpty ? "ОШИБКА: \(error)" : python)
         await check("хранилище") { try await Core.vaultWorks() ? "работает" : "ОШИБКА: прочиталось не то" }
-        if let file = Self.environment["PROBE_FILE"] { await format(file) }
+        if let file = Self.environment["PROBE_FILE"] {
+            await format(file)
+            await mishaps(file)
+        }
         await queue()
         await screens()
         await library()
@@ -45,10 +50,10 @@ final class Probe {
     /// Файл с тем же устройством, что у звука YouTube (ios/testdata): играет ли, перематывается ли, верна ли длина.
     private func format(_ path: String) async {
         player.resolve = { track in
-            track.source == "probe" ? SoundStream(uri: path, headers: [:], offline: true) : try await Core.resolve(track)
+            track.source == "probe" ? SoundStream(uri: path, headers: [:], offline: true, duration: 20) : try await Core.resolve(track)
         }
         let seconds = 20.0
-        player.repeatMode = .all  // без автоплея: похожих на гудок не бывает
+        player.setRepeat(.all)  // без автоплея: похожих на гудок не бывает
         player.play([Track(source: "probe", id: "1", title: "Гудок", duration: seconds),
                      Track(source: "probe", id: "2", title: "Гудок 2", duration: seconds)], at: 0)
         await wait(15) { player.position > 2 }
@@ -58,7 +63,69 @@ final class Probe {
         note("формат YouTube", started > 2 && player.index == 1
              ? "играет, перематывается и сам переходит к следующей" : "ОШИБКА: место \(started), песня \(player.index), \(player.error)")
         player.pause()
-        player.repeatMode = .off
+        player.setRepeat(.off)
+    }
+
+    /// То, что в жизни случается не вовремя: пауза и перемотка во время загрузки, пропажа сети, конец очереди.
+    private func mishaps(_ path: String) async {
+        let songs = (1...3).map { Track(source: "probe", id: "м\($0)", title: "Гудок \($0)", duration: 20) }
+        let usual = player.resolve
+        player.resolve = { track in   // ссылка ищется две секунды, а без сети не находится
+            guard track.source == "probe" else { return try await Core.resolve(track) }
+            try await Task.sleep(for: .seconds(2))
+            if await Internet.shared.pretend == false { throw CoreError(message: "нет сети") }
+            return SoundStream(uri: path, headers: [:], offline: true, duration: 20)
+        }
+        player.play(songs, at: 0)
+        player.toggle()
+        try? await Task.sleep(for: .seconds(4))
+        let silent = !player.playing && !player.loading && player.position == 0
+        player.toggle()
+        await wait(8) { player.position > 1 }
+        note("пауза при загрузке", silent && player.position > 1 ? "работает" : "ОШИБКА: \(silent), \(player.position)")
+
+        player.skip(to: 1)
+        player.resume()          // ▶ с экрана блокировки: прежняя песня зазвучать не должна
+        player.seek(10)
+        try? await Task.sleep(for: .seconds(1))
+        let quiet = !player.playing && player.index == 1
+        await wait(10) { player.position > 11 }
+        note("перемотка при загрузке", quiet && player.position > 11 && player.position < 16 ? "работает" : "ОШИБКА: \(quiet), \(player.position)")
+
+        Internet.shared.pretend = false
+        player.skip(to: 0)
+        await wait(12) { !player.error.isEmpty }
+        try? await Task.sleep(for: .seconds(5))
+        let stays = player.index == 0 && player.error.contains("Нет интернета") && !player.playing
+        await shot("no-internet")
+        Internet.shared.pretend = nil
+        await wait(20) { player.position > 1 }
+        note("сеть пропала и вернулась", stays && player.index == 0 && player.position > 1
+             ? "ждёт на той же песне и сам продолжает" : "ОШИБКА: \(stays), песня \(player.index), \(player.position), \(player.error)")
+
+        await wait(20) { player.position > 13 }
+        let place = await Core.setting("queue_position", as: [String: Double].self)?["position_ms"] ?? 0
+        note("место на ходу", place > 9_000 ? "сохраняется" : "ОШИБКА: \(place)")
+
+        let autoplay = player.autoplay
+        player.setAutoplay(false)
+        player.play([songs[0]], at: 0)
+        await wait(8) { player.position > 1 }
+        player.seek(18)
+        await wait(10) { !player.playing && player.position == 0 }
+        let stopped = !player.playing && player.position == 0
+        player.resume()
+        await wait(8) { player.position > 1 && player.playing }
+        note("конец очереди", stopped && player.playing ? "▶ начинает сначала" : "ОШИБКА: \(stopped), \(player.position)")
+
+        let twice = [songs[0], songs[1], songs[0], songs[2]]   // одна песня стоит дважды, играет вторая из них
+        player.play(twice, at: 2)
+        player.toggleShuffle()
+        player.toggleShuffle()
+        note("вперемешку", player.index == 2 && player.queue == twice ? "возвращает на место" : "ОШИБКА: \(player.index)")
+        player.pause()
+        player.setAutoplay(autoplay)
+        player.resolve = usual
     }
 
     /// Очередь и лайк: то, что нажимают в меню песни и в большом плеере.
@@ -94,6 +161,8 @@ final class Probe {
         await search.search()
         await wait(20) { !search.cards.isEmpty }
         await shot("search")
+        await scrollToEnd()
+        await shot("search-end")
         if let track = search.tracks.first {
             await check("текст песни") { try await Core.lyrics(track).map { "строк \($0.lines.count)" } ?? "не нашёлся" }
         }
@@ -126,7 +195,7 @@ final class Probe {
         await check("библиотека") {
             let id = try await Core.createPlaylist("Проверка")
             for song in songs { try await Core.add(song, to: id) }
-            try await Core.remove(row: 1, from: id)
+            try await Core.remove(songs[1], row: 0, from: id)   // номер с экрана устарел — убрать надо всё равно ту песню
             try await Core.renamePlaylist(id, "Моя проверка")
             try await Core.setPinned(id, true)
             await app.reloadLibrary()
@@ -154,11 +223,26 @@ final class Probe {
         await shot("connections")
         for source in ["ytmusic", "soundcloud", "spotify"] {
             accounts.site = LoginSite.of(source)
-            await shot("login-\(source)", after: 15)
+            await shot("login-\(source)", after: 20)
+            note("вход \(source)", await openPage())
             accounts.site = nil
             try? await Task.sleep(for: .seconds(2))
         }
         await check("окно Spotify") { try await Core.spotifyWindowCheck() }
+    }
+
+    /// Что за страница открыта в окне входа: адрес без параметров, заголовок, начало текста.
+    private func openPage() async -> String {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        guard let web = windows.flatMap(all).compactMap({ $0 as? WKWebView }).last else { return "ОШИБКА: окна нет" }
+        let script = """
+            return JSON.stringify([location.host + location.pathname, document.title, document.readyState,
+              document.body ? document.body.innerText.slice(0, 120) : '', document.querySelectorAll('input').length,
+              [...document.querySelectorAll('iframe')].map(f => { try { return new URL(f.src).host } catch (e) { return '' } })])
+            """
+        let answer = try? await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient)
+        return answer as? String ?? "ОШИБКА: страница не ответила"
     }
 
     /// Большой плеер: обложка, очередь и текст. Строки свои: настоящий текст в снимки не кладём.
@@ -181,21 +265,28 @@ final class Probe {
     /// Скачать песню и сыграть её из файла.
     private func offline() async {
         guard let track = player.queue.first(where: { $0.source == "soundcloud" }) else { return }
-        _ = downloads.add([track])
         app.tab = .downloads
+        Internet.shared.pretend = false
+        let answer = downloads.add([track])
+        try? await Task.sleep(for: .seconds(4))
+        let kept = downloads.queue == [track] && downloads.obstacle == "Ждёт интернет"
+        await shot("downloads-waiting")
+        Internet.shared.pretend = nil
+        note("очередь без сети", kept ? "ждёт" : "ОШИБКА: \(answer), \(downloads.queue.count), \(downloads.obstacle)")
         await wait(90) { downloads.queue.isEmpty }
         await shot("downloads")
-        guard downloads.done.contains(track.key) else { note("скачанное", "ОШИБКА: \(downloads.error), ждёт Wi-Fi: \(downloads.waiting)"); return }
+        guard downloads.done.contains(track.key) else { note("скачанное", "ОШИБКА: \(downloads.error), \(downloads.obstacle)"); return }
         await check("скачанное") {
             let stream = try await Core.resolve(track)
             let size = (try FileManager.default.attributesOfItem(atPath: stream.uri)[.size] as? Int) ?? 0
+            let length = try await AVURLAsset(url: URL(fileURLWithPath: stream.uri)).load(.duration).seconds
             player.play([track], at: 0)
             await wait(20) { player.position > 2 || !player.error.isEmpty }
             let begun = player.position
             player.seek(60)   // дальше первого кусочка: у склеенного файла должно быть общее оглавление
             await wait(15) { player.position > 62 || !player.error.isEmpty }
-            return stream.offline && begun > 2 && player.position > 62
-                ? "играет из файла и перематывается, \(sizeText(size))" : "ОШИБКА: \(stream.offline), \(begun), \(player.position), \(player.error)"
+            return stream.offline && begun > 2 && player.position > 62 && abs(length - (track.duration ?? 0)) < 3
+                ? "играет из файла и перематывается, \(sizeText(size)), \(timeText(length))" : "ОШИБКА: \(stream.offline), \(begun), \(player.position), длина \(length), \(player.error)"
         }
         await wait(15) { player.queue.count > 1 }   // автоплей: дальше проверяем переход в фоне
     }

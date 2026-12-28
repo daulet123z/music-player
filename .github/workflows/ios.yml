@@ -72,7 +72,7 @@ jobs:
           # PROBE_FILE — звук в том же виде, в каком его отдаёт YouTube (серверам он сам не отвечает).
           SIMCTL_CHILD_PROBE=1 SIMCTL_CHILD_PROBE_FILE="$PWD/testdata/dash.m4a" xcrun simctl launch "$DEVICE" io.github.daulet123z.musicplayer
           DATA=$(xcrun simctl get_app_container "$DEVICE" io.github.daulet123z.musicplayer data)
-          for i in $(seq 1 900); do
+          for i in $(seq 1 1200); do
             sleep 1.5
             # Самопроверка просит снять экран и ждёт, пока появится файл shot-<имя>.
             NAME=$(sed -n 's/.*"снимок" : "\([a-z-]*\)".*/\1/p' "$DATA/Documents/probe.json" 2>/dev/null || true)
@@ -101,6 +101,10 @@ jobs:
           grep -q '"очередь" : "работает' build/probe.json
           grep -q '"лайк" : "работает' build/probe.json
           grep -q '"продолжить" : "очередь и место сохранились' build/probe.json
+          for WHAT in "пауза при загрузке" "перемотка при загрузке" "сеть пропала и вернулась" "место на ходу" "конец очереди" "вперемешку" "библиотека"; do
+            grep "\"$WHAT\" : " build/probe.json | grep -vq ОШИБКА || { echo "::error::Самопроверка: $WHAT"; FAILED=1; }
+          done
+          [ -z "${FAILED:-}" ]
 
       - name: Сборка для iPhone (.ipa без подписи)
         run: |

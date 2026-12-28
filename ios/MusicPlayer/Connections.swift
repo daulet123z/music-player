@@ -10,6 +10,15 @@ final class AccountsModel: ObservableObject {
 
     func load() async { if let all = try? await Core.accounts() { accounts = all } }
 
+    /// Обновлять список, пока плейлисты где-то обновляются: начать это могли и не с этого экрана.
+    func follow() async {
+        await load()
+        while !Task.isCancelled, accounts.contains(where: \.syncing) {
+            try? await Task.sleep(for: .seconds(2))
+            await load()
+        }
+    }
+
     /// После входа: что подключено и ещё ни разу не загружалось — загрузить.
     func connected(_ now: [Account], _ app: AppState) {
         accounts = now
@@ -25,9 +34,15 @@ final class AccountsModel: ObservableObject {
         Task {
             do {
                 let result = try await Core.sync(account.source)
-                message = "\(account.title): плейлистов — \(result.playlists ?? 0)"
-                    + ((result.created ?? 0) > 0 ? ", новых \(result.created ?? 0)" : "")
-                    + ((result.failed ?? 0) > 0 ? ", не загрузилось \(result.failed ?? 0)" : "")
+                if result.busy == true {   // уже обновляется само — дождёмся конца
+                    message = "\(account.title): уже обновляется…"
+                    await follow()
+                    message = ""
+                } else {
+                    let (new, failed) = (result.created ?? 0, result.failed ?? 0)
+                    message = "\(account.title): плейлистов — \(result.playlists ?? 0)"
+                        + (new > 0 ? ", новых \(new)" : "") + (failed > 0 ? ", не загрузилось \(failed)" : "")
+                }
             } catch { message = "\(account.title): \(error.localizedDescription)" }
             syncing.remove(account.source)
             await load()
@@ -61,15 +76,15 @@ struct ConnectionsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                ScreenTitle("Подключения")
-                Text("Подключи аккаунты — их плейлисты появятся в библиотеке сами.").font(.system(size: 14)).foregroundStyle(Palette.text2)
+                ScreenTitle("Аккаунты")
+                Text("Подключи аккаунты — их плейлисты появятся в библиотеке сами.").textSize(14).foregroundStyle(Palette.text2)
                     .padding(.horizontal, 16)
-                if !model.message.isEmpty { Text(model.message).font(.system(size: 14)).foregroundStyle(Palette.text).padding(.horizontal, 16) }
+                if !model.message.isEmpty { Text(model.message).textSize(14).foregroundStyle(Palette.text).padding(.horizontal, 16) }
                 ForEach(model.accounts) { account in Panel { card(account) } }
                 Panel { EngineCard() }
             }.padding(.bottom, 16)
         }
-        .task { await model.load() }
+        .task { await model.follow() }
         .fullScreenCover(item: $model.site) { site in WebLogin(site: site) { model.connected($0, app) }.preferredColorScheme(.dark) }
         .sheet(isPresented: $scanning) {
             QRScanner { code in model.act(app, "Проверяю вход…") { try await Core.importLogin(code) } }
@@ -91,23 +106,23 @@ struct ConnectionsScreen: View {
     }
 
     @ViewBuilder private func card(_ account: Account) -> some View {
-        Text(account.title).font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.text)
+        Text(account.title).textSize(17, .semibold).foregroundStyle(Palette.text)
         if account.connected {
-            Text((account.dead ? "Нужно войти заново: " : "Подключено: ") + account.account).font(.system(size: 14))
+            Text((account.dead ? "Нужно войти заново: " : "Подключено: ") + account.account).textSize(14)
                 .foregroundStyle(account.dead ? Palette.like : Palette.ok)
             if let time = account.last_sync {
                 Text("Обновлено: " + Date(timeIntervalSince1970: time).formatted(.dateTime.day().month().hour().minute()))
-                    .font(.system(size: 12)).foregroundStyle(Palette.text2)
+                    .textSize(12).foregroundStyle(Palette.text2)
             }
-            if !account.warning.isEmpty { Text(account.warning).font(.system(size: 12)).foregroundStyle(Palette.like) }
+            if !account.warning.isEmpty { Text(account.warning).textSize(12).foregroundStyle(Palette.like) }
         } else {
-            Text("Не подключено").font(.system(size: 14)).foregroundStyle(Palette.text2)
-            Text(Self.hints[account.source] ?? "").font(.system(size: 12)).foregroundStyle(Palette.text3)
+            Text("Не подключено").textSize(14).foregroundStyle(Palette.text2)
+            Text(Self.hints[account.source] ?? "").textSize(12).foregroundStyle(Palette.text3)
         }
         HStack(spacing: 8) {
             if account.connected && !account.dead {
-                let busy = model.syncing.contains(account.source)
-                PillButton(title: busy ? "Обновляю…" : "Обновить", icon: "arrow.clockwise") { model.sync(account, app) }
+                let busy = account.syncing || model.syncing.contains(account.source)
+                PillButton(title: busy ? "Обновляю…" : "Обновить", icon: "arrow.clockwise") { if !busy { model.sync(account, app) } }
             } else {
                 PillButton(title: account.dead ? "Войти заново" : "Войти", icon: "link") { model.message = ""; model.site = LoginSite.of(account.source) }
                 PillButton(title: "QR с ПК", icon: "qrcode.viewfinder", primary: false) { model.message = ""; scanning = true }
@@ -117,7 +132,7 @@ struct ConnectionsScreen: View {
             HStack(spacing: 20) {
                 if account.can_switch && !account.dead { Button("Сменить аккаунт") { loadChoices(account) } }
                 Button("Отключить") { leaving = account }
-            }.font(.system(size: 14)).foregroundStyle(Palette.text2).padding(.top, 6)
+            }.textSize(14).foregroundStyle(Palette.text2).padding(.top, 6)
         }
     }
 
@@ -158,11 +173,11 @@ private struct EngineCard: View {
     @State private var busy = false
 
     var body: some View {
-        Text("Движок звука").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.text)
-        Text("yt-dlp \(version)").font(.system(size: 14)).foregroundStyle(Palette.text2)
+        Text("Движок звука").textSize(17, .semibold).foregroundStyle(Palette.text)
+        Text("yt-dlp \(version)").textSize(14).foregroundStyle(Palette.text2)
             .task { if let now = try? await Core.engineVersion() { version = now } }
-        Text("Если песни с YouTube перестали играть — обнови: YouTube часто меняет сайт.").font(.system(size: 12)).foregroundStyle(Palette.text3)
-        if !status.isEmpty { Text(status).font(.system(size: 13)).foregroundStyle(Palette.text) }
+        Text("Если песни с YouTube перестали играть — обнови: YouTube часто меняет сайт.").textSize(12).foregroundStyle(Palette.text3)
+        if !status.isEmpty { Text(status).textSize(13).foregroundStyle(Palette.text) }
         PillButton(title: busy ? "Проверяю…" : "Обновить движок", icon: "arrow.clockwise", primary: false, action: update).padding(.top, 8)
     }
 

@@ -490,6 +490,8 @@ class SoundCloudSource(Source):
             "outtmpl": str(folder / f"sc-{track.id}.%(ext)s"),
             "progress_hooks": [hook],
             "quiet": True, "no_warnings": True, "noprogress": True, "fixup": "never",
+            # Иначе при обрыве связи yt-dlp пропускает недокачанные кусочки и отдаёт полпесни как готовую.
+            "skip_unavailable_fragments": False,
         }
         from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
         with YoutubeDL(opts) as ydl:

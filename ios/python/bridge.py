@@ -78,16 +78,22 @@ def download_progress(key: str) -> float:
     return _progress.get(key, 0.0)
 
 
+def online() -> bool:
+    """Интернет действительно есть, а не только значок сети. Без него ответ — через несколько секунд."""
+    from player import net
+    return net.online()
+
+
 def spotify_window_check() -> str:
     """Для самопроверки сборки: открыть сайт Spotify гостем и посмотреть, видны ли его вопросы. Вход не нужен."""
     from player.spotify_page import PhonePage
     with PhonePage(SpotifyWindow(), {}) as page:
-        page.open("/")
-        page.wait_for("home", "homeSection", "homeFeedChips", timeout=60)
+        page.open("/search/hello")   # на главной сайт гостя ни о чём не спрашивает
+        page.wait_for("searchDesktop", "searchModalResults", "searchTopResultsList", timeout=40)
         return page.describe()
 
 
-_OWN = {f.__name__: f for f in (start, download, download_progress, spotify_window_check)}   # остальное — в core.py
+_OWN = {f.__name__: f for f in (start, download, download_progress, online, spotify_window_check)}   # остальное — в core.py
 
 
 def call(name: str, args_json: str) -> str:

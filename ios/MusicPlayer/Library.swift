@@ -32,7 +32,7 @@ struct LibraryScreen: View {
                 }
                 if app.playlists.isEmpty {
                     Text("Создай свой плейлист или подключи аккаунты — их плейлисты появятся здесь сами.")
-                        .font(.system(size: 13)).foregroundStyle(Palette.text3).padding(16)
+                        .textSize(13).foregroundStyle(Palette.text3).padding(16)
                 }
             }
         }
@@ -77,7 +77,7 @@ struct LibraryScreen: View {
         Task {
             do {
                 let report = try await Core.syncAll()
-                if report.isEmpty { app.say("Подключи аккаунты на вкладке «Подключения»") }
+                if report.isEmpty { app.say("Подключи аккаунты на вкладке «Аккаунты»") }
                 else if let failed = report.first(where: { $0.value.error != nil }) {
                     app.say("\(sourceTitle(failed.key)): \(failed.value.error ?? "")")
                 }
@@ -118,9 +118,9 @@ private struct PlatformTitle: View {
     var body: some View {
         HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 2).fill(Palette.source(source)).frame(width: 4, height: 20)
-            Text(sourceTitle(source)).font(.system(size: 20, weight: .bold)).foregroundStyle(Palette.text)
+            Text(sourceTitle(source)).textSize(20, .bold).foregroundStyle(Palette.text)
             Spacer()
-            Text("\(count)").font(.system(size: 14)).foregroundStyle(Palette.text2)
+            Text("\(count)").textSize(14).foregroundStyle(Palette.text2)
         }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 6)
     }
 }
@@ -141,8 +141,8 @@ private struct LibraryRow: View {
                         .background(Palette.surface, in: RoundedRectangle(cornerRadius: 4))
                 } else { Cover(address: cover, size: 56) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 16)).foregroundStyle(Palette.text)
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(Palette.text2)
+                    Text(title).textSize(16).foregroundStyle(Palette.text)
+                    Text(subtitle).textSize(13).foregroundStyle(Palette.text2)
                 }.lineLimit(1)
                 Spacer(minLength: 0)
                 if pinned { Image(systemName: "pin.fill").font(.system(size: 13)).foregroundStyle(Palette.text2) }
@@ -156,7 +156,6 @@ struct PlaylistView: View {
     let id: Int?
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: Player
-    @Environment(\.dismiss) private var dismiss
     @State private var tracks: [Track]?
     @State private var renaming = false
     @State private var deleting = false
@@ -171,15 +170,16 @@ struct PlaylistView: View {
                 else { ProgressView().frame(maxWidth: .infinity).padding(.top, 120) }
                 if tracks?.isEmpty == true {
                     Text(id == nil ? "Нажми ♡ в плеере — песня появится здесь." : "Пусто. Долгое нажатие на любую песню → «Добавить в плейлист».")
-                        .font(.system(size: 13)).foregroundStyle(Palette.text3).padding(16)
+                        .textSize(13).foregroundStyle(Palette.text3).padding(16)
                 }
-                ForEach(Array((tracks ?? []).enumerated()), id: \.offset) { i, track in
-                    TrackRow(track: track, remove: remover(playlist, i, track)) { player.play(tracks ?? [], at: i) }
+                ForEach(listed(tracks ?? [])) { row in
+                    TrackRow(track: row.value, remove: remover(playlist, row.index, row.value)) { player.play(tracks ?? [], at: row.index) }
                 }
             }
         }
         .task(id: app.libraryVersion) {
             guard let id else { tracks = app.likedTracks; return }
+            guard playlist != nil else { return }   // только что удалён: страница уже закрывается
             do { tracks = try await Core.playlistTracks(id) } catch { app.say(error.localizedDescription) }
         }
         .alert("Переименовать", isPresented: $renaming) {
@@ -189,9 +189,7 @@ struct PlaylistView: View {
         }
         .alert("Удалить «\(playlist?.name ?? "")»?", isPresented: $deleting) {
             Button("Удалить", role: .destructive) {
-                guard let id else { return }
-                dismiss()
-                app.change { try await Core.deletePlaylist(id) }
+                if let id { app.change { try await Core.deletePlaylist(id) } }   // страница закроется сама
             }
             Button("Отмена", role: .cancel) {}
         } message: { Text("Плейлист удалится с телефона. Сами песни никуда не денутся.") }
@@ -199,10 +197,10 @@ struct PlaylistView: View {
 
     private func header(_ playlist: Playlist?, _ tracks: [Track]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(playlist?.name ?? "Понравившиеся").font(.system(size: 24, weight: .bold)).foregroundStyle(Palette.text)
+            Text(playlist?.name ?? (id == nil ? "Понравившиеся" : "")).textSize(24, .bold).foregroundStyle(Palette.text)
             Text(["\(tracks.count) \(tracksWord(tracks.count))", playlist?.kindTitle ?? ""].filter { !$0.isEmpty }.joined(separator: " • "))
-                .font(.system(size: 14)).foregroundStyle(Palette.text2)
-            if let playlist, let synced = playlist.synced { Text(note(playlist, synced)).font(.system(size: 12)).foregroundStyle(Palette.text3) }
+                .textSize(14).foregroundStyle(Palette.text2)
+            if let playlist, let synced = playlist.synced { Text(note(playlist, synced)).textSize(12).foregroundStyle(Palette.text3) }
             HStack(spacing: 8) {
                 PillButton(title: "Слушать", icon: "play.fill") { player.play(tracks, at: 0) }
                 PillButton(title: "Вперемешку", icon: "shuffle", primary: false) { player.play(tracks.shuffled(), at: 0) }
@@ -225,7 +223,7 @@ struct PlaylistView: View {
                 Button("Удалить", systemImage: "trash", role: .destructive) { deleting = true }
             }
         } label: {
-            Label("Ещё", systemImage: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.text)
+            Label("Ещё", systemImage: "ellipsis").textSize(14, .semibold).foregroundStyle(Palette.text)
                 .padding(.horizontal, 18).padding(.vertical, 11).frame(minHeight: 40).background(Palette.surface, in: Capsule())
         }
     }
@@ -249,6 +247,6 @@ struct PlaylistView: View {
     private func remover(_ playlist: Playlist?, _ row: Int, _ track: Track) -> (() -> Void)? {
         guard id != nil else { return { app.toggleLike(track) } }
         guard let playlist, playlist.editable, playlist.synced != "soundcloud" else { return nil }
-        return { app.change("Убрано из «\(playlist.name)»") { try await Core.remove(row: row, from: playlist.id) } }
+        return { app.change("Убрано из «\(playlist.name)»") { try await Core.remove(track, row: row, from: playlist.id) } }
     }
 }

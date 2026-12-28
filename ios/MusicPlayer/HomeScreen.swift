@@ -35,10 +35,10 @@ final class HomeModel: ObservableObject {
 
     /// Экран открылся или сменился вход.
     func appeared(_ login: Int) async {
-        guard page == nil || login != loginVersion else { return }
-        if login != loginVersion { (page, chip) = (nil, "") }
-        loginVersion = login
-        await load()
+        if login != loginVersion {
+            (loginVersion, page, chips, chip) = (login, nil, [], "")
+        } else if !chip.isEmpty || busy { return }   // выбрано настроение — его не перебиваем
+        await load()   // в сеть пойдёт, только если сохранённой больше получаса
     }
 
     /// Сразу показать прошлую, а если она старая — подгрузить свежую.
@@ -78,7 +78,7 @@ struct HomeScreen: View {
                 ChipRow(chips: HomeModel.platforms, selected: model.source) { model.pick(source: $0) }
                 Group {
                     if model.busy && model.page != nil { ProgressView() }
-                    else { Button { Task { await model.load(force: true) } } label: { Image(systemName: "arrow.clockwise") } }
+                    else { Button { Task { await model.load(force: true) } } label: { Label("Обновить", systemImage: "arrow.clockwise").labelStyle(.iconOnly) } }
                 }.foregroundStyle(Palette.text2).frame(width: 52)
             }.padding(.top, 8)
             if !model.chips.isEmpty { ChipRow(chips: model.chips, selected: model.chip) { model.pick(chip: $0) } }
@@ -87,10 +87,10 @@ struct HomeScreen: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         if !page.personal { note(page) }
                         if !model.error.isEmpty {
-                            Text("Не удалось обновить: \(model.error)").font(.system(size: 13)).foregroundStyle(Palette.text2).padding(.horizontal, 16)
+                            Text("Не удалось обновить: \(model.error)").textSize(13).foregroundStyle(Palette.text2).padding(.horizontal, 16)
                         }
                         ForEach(Array(page.rows.enumerated()), id: \.offset) { _, row in
-                            Text(row.title).font(.system(size: 20, weight: .bold)).foregroundStyle(Palette.text).padding(.horizontal, 16)
+                            Text(row.title).textSize(20, .bold).foregroundStyle(Palette.text).padding(.horizontal, 16)
                             CardRow(items: row.items, open: open).padding(.bottom, 8)
                         }
                     }
@@ -110,7 +110,7 @@ struct HomeScreen: View {
     private func note(_ page: HomePage) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(page.connected ? "\(sourceTitle(page.source)) больше не принимает сохранённый вход, поэтому главная общая. Войди заново — появятся твои подборки."
-                 : "Это общая главная. Войди в \(sourceTitle(page.source)) — появятся твои подборки.").font(.system(size: 14)).foregroundStyle(Palette.text)
+                 : "Это общая главная. Войди в \(sourceTitle(page.source)) — появятся твои подборки.").textSize(14).foregroundStyle(Palette.text)
             PillButton(title: page.connected ? "Войти заново" : "Войти", icon: "link") { app.tab = .connections }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(14)

@@ -59,7 +59,15 @@ final class AppState: ObservableObject {
 
     func reloadLibrary() async {
         if let tracks = try? await Core.liked() { (likedTracks, liked) = (tracks, Set(tracks.map(\.key))) }
-        if let all = try? await Core.playlists() { playlists = all }
+        if let all = try? await Core.playlists() {
+            playlists = all
+            // Плейлиста больше нет (удалили, вышли из аккаунта) — его страницу закрываем на любой вкладке.
+            let ids = Set(all.map(\.id))
+            for (tab, pages) in paths {
+                let left = pages.filter { if case .playlist(let id) = $0 { return ids.contains(id) } else { return true } }
+                if left.count != pages.count { paths[tab] = left }
+            }
+        }
         libraryVersion += 1
     }
 
@@ -190,16 +198,16 @@ struct RecordingSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Какой записью играть?").font(.system(size: 18, weight: .bold)).padding(.top, 20)
+            Text("Какой записью играть?").textSize(18, .bold).padding(.top, 20)
             Text("В Spotify: \(track.artist) — \(track.title)" + (track.duration.map { " • \(timeText($0))" } ?? ""))
-                .font(.system(size: 13)).foregroundStyle(Palette.text2)
+                .textSize(13).foregroundStyle(Palette.text2)
             TextField("Поиск", text: $query).submitLabel(.search).autocorrectionDisabled()
                 .padding(12).background(Palette.selected, in: Capsule()).onSubmit { Task { await search() } }
             if !error.isEmpty { Text(error).foregroundStyle(Palette.like) }
             else if let found {
                 if found.tracks.isEmpty { Text("Ничего не нашлось. Попробуй написать иначе.").foregroundStyle(Palette.text2) }
                 ScrollView {
-                    LazyVStack(spacing: 0) { ForEach(Array(found.tracks.enumerated()), id: \.offset) { _, item in row(item, found.current) } }
+                    LazyVStack(spacing: 0) { ForEach(listed(found.tracks)) { row($0.value, found.current) } }
                 }
             } else { ProgressView().frame(maxWidth: .infinity) }
             Spacer(minLength: 0)
@@ -221,13 +229,13 @@ struct RecordingSheet: View {
             HStack(spacing: 12) {
                 Cover(address: item.thumbnail, size: 48)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title).font(.system(size: 15))
+                    Text(item.title).textSize(15)
                     Text([item.artist, item.kind == "video" ? "видео" : "", item.source == "soundcloud" ? "SoundCloud" : ""]
-                        .filter { !$0.isEmpty }.joined(separator: " • ")).font(.system(size: 13)).foregroundStyle(Palette.text2)
-                    if item.key == current { Text("сейчас играет эта").font(.system(size: 12)).foregroundStyle(Palette.ok) }
+                        .filter { !$0.isEmpty }.joined(separator: " • ")).textSize(13).foregroundStyle(Palette.text2)
+                    if item.key == current { Text("сейчас играет эта").textSize(12).foregroundStyle(Palette.ok) }
                 }.lineLimit(1)
                 Spacer(minLength: 0)
-                if let seconds = item.duration { Text(timeText(seconds)).font(.system(size: 13)).foregroundStyle(Palette.text2) }
+                if let seconds = item.duration { Text(timeText(seconds)).textSize(13).foregroundStyle(Palette.text2) }
             }.padding(.vertical, 8).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }

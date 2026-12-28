@@ -93,19 +93,35 @@ class _Response:
 
 def _source(monkeypatch, codes):
     src = object.__new__(ytmusic.YouTubeMusicSource)
-    src._lock, src._cache, src._ydl_local = threading.Lock(), {}, threading.local()
-    sessions = []
-    monkeypatch.setattr(src, "_extract", lambda vid, video: (sessions.append(1), (Stream(f"https://x/{len(sessions)}"), 0))[1],
-                        raising=False)
+    src._lock, src._cache, src._sessions = threading.Lock(), {}, {False: [], True: []}
+    sessions = []   # какими сеансами ходили за ссылкой
+    monkeypatch.setattr(src, "_new_session", lambda video: object())
+    monkeypatch.setattr(src, "_extract", lambda session, vid, video: (sessions.append(session), (Stream(f"https://x/{len(sessions)}"), 0))[1])
     monkeypatch.setattr(ytmusic.requests, "get", lambda url, **_: _Response(codes[int(url[-1]) - 1]))
     return src, sessions
 
 
 def test_refused_link_is_replaced(monkeypatch):
     src, sessions = _source(monkeypatch, [403, 403, 200])
-    src._ydl_local.instances = {False: "старый сеанс"}
+    src._sessions[False] = ["старый сеанс"]
     assert src._fetch("v", False)[0].uri == "https://x/3"
-    assert src._ydl_local.instances == {}  # сеанс, которому отказали, забыт
+    assert sessions[0] == "старый сеанс" and len(set(sessions)) == 3   # после отказа — каждый раз новый
+    assert src._sessions == {False: [sessions[2]], True: []}   # удачный остался для следующей песни
+    monkeypatch.setattr(ytmusic.requests, "get", lambda url, **_: _Response(200))
+    src._fetch("w", False)
+    assert sessions[3] is sessions[2] and src._sessions[False] == [sessions[2]]
+
+
+def test_broken_session_is_not_reused(monkeypatch):
+    src, _ = _source(monkeypatch, [])
+
+    def fail(*_):
+        raise RuntimeError("обрыв")
+    monkeypatch.setattr(src, "_extract", fail)
+    src._sessions[False] = ["сеанс"]
+    with pytest.raises(RuntimeError):
+        src._fetch("v", False)
+    assert src._sessions[False] == []
 
 
 def test_refused_links_do_not_loop_forever(monkeypatch):

@@ -1,37 +1,47 @@
-import Network
+import Combine
 import SwiftUI
 
 /// Скачивание для игры без интернета: по одной песне, с условием «только по Wi-Fi».
 /// iOS усыпляет свёрнутое приложение, поэтому качается, пока оно открыто или играет музыку;
-/// очередь переживает и закрытие.
+/// очередь переживает и закрытие, и пропажу сети.
 @MainActor
 final class Downloads: ObservableObject {
     /// Отдельно от очереди: меняется часто, а смотрит на неё одна строка на экране «Скачанное».
     @MainActor final class Progress: ObservableObject { @Published fileprivate(set) var part = 0.0 }
 
+    private enum Outcome { case done, broken, later }
+
     @Published private(set) var done: Set<String> = []   // Track.key
     @Published private(set) var queue: [Track] = []
     @Published private(set) var error = ""
     @Published private(set) var wifiOnly = true
-    @Published private(set) var metered = false          // сейчас мобильный интернет
+    @Published private(set) var stalled = false          // сеть вроде есть, а не качается: попробуем через минуту
     let progress = Progress()
 
-    var waiting: Bool { wifiOnly && metered && !queue.isEmpty }
+    /// Почему очередь стоит; пусто — качается.
+    var obstacle: String {
+        let net = Internet.shared
+        if !net.online { return "Ждёт интернет" }
+        if wifiOnly && net.metered { return "Ждёт Wi-Fi — или выключи «Только по Wi-Fi»" }
+        return stalled ? "Связь плохая — попробую ещё раз через минуту" : ""
+    }
 
+    private var blocked: Bool { !Internet.shared.online || wifiOnly && Internet.shared.metered }
     private var worker: Task<Void, Never>?
-    private let network = NWPathMonitor()
+    private var loaded = false
+    private var dropped = false      // очередь отменили, пока качалась первая песня
+    private var watching: AnyCancellable?
 
     func load() async {
         done = Set((try? await Core.downloadedKeys()) ?? [])
         wifiOnly = await Core.setting("download_wifi_only", as: Bool.self) ?? true
-        queue = await Core.setting("download_queue", as: [Track].self) ?? []
-        network.pathUpdateHandler = { [weak self] path in
-            Task { @MainActor in
-                self?.metered = path.isExpensive
-                self?.work()
-            }
+        queue = (await Core.setting("download_queue", as: [Track].self) ?? []) + queue
+        loaded = true
+        let net = Internet.shared
+        watching = net.$online.combineLatest(net.$metered).receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.objectWillChange.send()   // «Ждёт Wi-Fi» на экране
+            self?.work()
         }
-        network.start(queue: .main)
     }
 
     func isQueued(_ track: Track) -> Bool { queue.contains(track) }
@@ -45,7 +55,8 @@ final class Downloads: ObservableObject {
         error = ""
         saveQueue()
         work()
-        return waiting ? "Скачается, когда будет Wi-Fi" : "Скачиваю. Ход — во вкладке «Скачанное»"
+        return !Internet.shared.online ? "Скачается, когда появится интернет"
+            : blocked ? "Скачается, когда будет Wi-Fi" : "Скачиваю. Ход — во вкладке «Скачанное»"
     }
 
     func setWifiOnly(_ on: Bool) {
@@ -56,6 +67,7 @@ final class Downloads: ObservableObject {
 
     /// Отменить всё, что ещё не началось; начатая песня докачается.
     func cancelAll() {
+        dropped = worker != nil
         queue = worker == nil ? [] : Array(queue.prefix(1))
         saveQueue()
     }
@@ -75,20 +87,32 @@ final class Downloads: ObservableObject {
         Task { await Core.setSetting("download_queue", value: queue) }
     }
 
-    private func work() {
-        guard worker == nil else { return }
+    /// Качать дальше: появилась сеть, добавили песни, вернулись в приложение.
+    func work() {
+        guard loaded, worker == nil else { return }
+        stalled = false
         worker = Task {
-            while let track = queue.first, !waiting {
-                await download(track)
+            var failures = 0
+            while let track = queue.first, !blocked, failures < 3 {
+                let outcome = await download(track)
+                if case .later = outcome, !dropped {   // связь пропала — песня остаётся первой в очереди
+                    failures += 1
+                    try? await Task.sleep(for: .seconds(3))
+                    continue
+                }
+                (failures, dropped) = (0, false)
                 queue.removeAll { $0 == track }
                 saveQueue()
             }
             worker = nil
+            guard !queue.isEmpty, !blocked else { return }
+            stalled = true
+            try? await Task.sleep(for: .seconds(60))
+            if stalled { work() }
         }
     }
 
-    private func download(_ track: Track) async {
-        let background = UIApplication.shared.beginBackgroundTask()   // свернули — начатую успеем докачать
+    private func download(_ track: Track) async -> Outcome {
         progress.part = 0
         let watcher = Task {
             while !Task.isCancelled {
@@ -96,19 +120,23 @@ final class Downloads: ObservableObject {
                 if let part = try? await Core.downloadProgress(track), !Task.isCancelled { progress.part = part }
             }
         }
-        defer {
-            watcher.cancel()
-            UIApplication.shared.endBackgroundTask(background)
-        }
-        for attempt in 1...2 {   // приложение могли усыпить посреди загрузки — тогда связь рвётся
+        defer { watcher.cancel() }
+        for attempt in 1...2 {
+            let time = BackgroundTime()   // свернули — начатую успеем докачать
+            defer { time.end() }
             do {
                 try await Core.download(track)
                 done.insert(track.key)
-                return
+                Task { await Covers.keep(track.thumbnail) }   // чтобы и без сети была с обложкой
+                return .done
             } catch {
+                // Нас усыпили посреди загрузки или пропала сеть — песня ни при чём.
+                if time.expired || blocked { return .later }
+                if await !Internet.shared.works() { return .later }
                 if attempt == 2 { self.error = "«\(track.title)» не скачалась: \(error.localizedDescription)" }
             }
         }
+        return .broken
     }
 }
 
@@ -125,13 +153,13 @@ struct DownloadsScreen: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ScreenTitle("Скачанное")
                 Text("\(tracks.count) \(tracksWord(tracks.count)) • \(sizeText(list.size)) • играют без интернета")
-                    .font(.system(size: 14)).foregroundStyle(Palette.text2).padding(.horizontal, 16).padding(.top, 4)
+                    .textSize(14).foregroundStyle(Palette.text2).padding(.horizontal, 16).padding(.top, 4)
                 Toggle(isOn: Binding { downloads.wifiOnly } set: { downloads.setWifiOnly($0) }) {
-                    Text("Только по Wi-Fi").font(.system(size: 15)).foregroundStyle(Palette.text)
-                    Text("Не тратить мобильный интернет на скачивание").font(.system(size: 12)).foregroundStyle(Palette.text3)
+                    Text("Только по Wi-Fi").textSize(15).foregroundStyle(Palette.text)
+                    Text("Не тратить мобильный интернет на скачивание").textSize(12).foregroundStyle(Palette.text3)
                 }.tint(Palette.accent).padding(16)
                 if !downloads.error.isEmpty {
-                    Text(downloads.error).font(.system(size: 13)).foregroundStyle(Palette.like).padding(.horizontal, 16).padding(.bottom, 12)
+                    Text(downloads.error).textSize(13).foregroundStyle(Palette.like).padding(.horizontal, 16).padding(.bottom, 12)
                 }
                 if !downloads.queue.isEmpty { queue }
                 if !tracks.isEmpty {
@@ -146,7 +174,7 @@ struct DownloadsScreen: View {
                     EmptyState(icon: "arrow.down.circle", title: "Скачанного пока нет",
                                text: "Долгое нажатие на песню → «Скачать», или «Скачать» на странице плейлиста")
                 }
-                ForEach(Array(tracks.enumerated()), id: \.offset) { i, track in TrackRow(track: track) { player.play(tracks, at: i) } }
+                ForEach(listed(tracks)) { row in TrackRow(track: row.value) { player.play(tracks, at: row.index) } }
             }
         }
         .task(id: downloads.done) { if let new = try? await Core.downloads() { list = new } }
@@ -163,19 +191,19 @@ struct DownloadsScreen: View {
     @ViewBuilder private var queue: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("В очереди: \(downloads.queue.count)").font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.text)
-                Text(downloads.waiting ? "Ждёт Wi-Fi — или выключи «Только по Wi-Fi»" : "Качается, пока плеер открыт или играет")
-                    .font(.system(size: 12)).foregroundStyle(Palette.text3)
+                Text("В очереди: \(downloads.queue.count)").textSize(17, .semibold).foregroundStyle(Palette.text)
+                Text(downloads.obstacle.isEmpty ? "Качается, пока плеер открыт или играет" : downloads.obstacle)
+                    .textSize(12).foregroundStyle(Palette.text3)
             }
             Spacer()
             Button("Отменить") { downloads.cancelAll() }.foregroundStyle(Palette.text2)
         }.padding(.horizontal, 16)
-        ForEach(Array(downloads.queue.prefix(30).enumerated()), id: \.offset) { i, track in
+        ForEach(listed(Array(downloads.queue.prefix(30)), "очередь")) { row in
             HStack(spacing: 12) {
-                Cover(address: track.thumbnail, size: 40)
-                Text(track.title).font(.system(size: 14)).foregroundStyle(Palette.text2).lineLimit(1)
+                Cover(address: row.value.thumbnail, size: 40)
+                Text(row.value.title).textSize(14).foregroundStyle(Palette.text2).lineLimit(1)
                 Spacer()
-                if i == 0 { Percent(progress: downloads.progress) }
+                if row.index == 0 { Percent(progress: downloads.progress) }
             }.padding(.horizontal, 16).padding(.vertical, 6)
         }
         Color.clear.frame(height: 12)
@@ -184,7 +212,7 @@ struct DownloadsScreen: View {
     private struct Percent: View {
         @ObservedObject var progress: Downloads.Progress
         var body: some View {
-            if progress.part > 0 { Text("\(Int(progress.part * 100))%").font(.system(size: 13)).foregroundStyle(Palette.text2) }
+            if progress.part > 0 { Text("\(Int(progress.part * 100))%").textSize(13).foregroundStyle(Palette.text2) }
         }
     }
 }
@@ -206,5 +234,6 @@ struct DownloadAllButton: View {
 func sizeText(_ bytes: Int) -> String {
     let megabytes = Double(bytes) / 1_048_576
     if megabytes >= 1024 { return String(format: "%.1f ГБ", megabytes / 1024).replacingOccurrences(of: ".", with: ",") }
-    return megabytes >= 1 || bytes == 0 ? "\(Int(megabytes)) МБ" : "\(bytes / 1024) КБ"
+    if megabytes >= 10 || bytes == 0 { return "\(Int(megabytes.rounded())) МБ" }
+    return String(format: "%.1f МБ", max(0.1, megabytes)).replacingOccurrences(of: ".", with: ",")
 }

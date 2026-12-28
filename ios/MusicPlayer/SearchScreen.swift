@@ -16,12 +16,14 @@ final class SearchModel: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var searched = false
     @Published private(set) var error = ""
+    @Published private(set) var foundSource = "ytmusic"   // чьё найденное на экране: кнопку площадки могли уже переключить
+    private var asked = ""                                // последний запрос: поле могли очистить
     private var request = 0                               // ответы на прежний поиск не нужны
 
     func pick(source: String) {
         guard source != self.source else { return }
         self.source = source
-        if searched { Task { await search() } }
+        if searched || busy { Task { await search() } }
     }
 
     func pick(kind: String) {
@@ -31,8 +33,10 @@ final class SearchModel: ObservableObject {
     }
 
     func search() async {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = typed.isEmpty ? asked : typed
         guard !text.isEmpty else { return }
+        (asked, foundSource) = (text, source)
         request += 1
         let (mine, source) = (request, self.source)
         (busy, error, tracks, items, cards) = (true, "", [], [], [])
@@ -73,7 +77,7 @@ struct SearchScreen: View {
                     .submitLabel(.search).autocorrectionDisabled().focused($typing)
                     .onSubmit { if model.query.hasPrefix("http") { openLink() } else { search() } }
                 if !model.query.isEmpty {
-                    Button { model.query = ""; typing = true } label: { Image(systemName: "xmark.circle.fill") }
+                    Button { model.query = ""; typing = true } label: { Label("Очистить", systemImage: "xmark.circle.fill").labelStyle(.iconOnly) }
                         .foregroundStyle(Palette.text2)
                 }
             }
@@ -102,10 +106,8 @@ struct SearchScreen: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if !model.cards.isEmpty { CardRow(items: model.cards, open: open).padding(.bottom, 8) }
-                    ForEach(Array(model.items.enumerated()), id: \.offset) { _, item in BrowseRow(item: item) { open(item) } }
-                    ForEach(Array(model.tracks.enumerated()), id: \.offset) { i, track in
-                        TrackRow(track: track) { player.play(model.tracks, at: i) }
-                    }
+                    ForEach(listed(model.items, "карточки")) { row in BrowseRow(item: row.value) { open(row.value) } }
+                    ForEach(listed(model.tracks, "песни")) { row in TrackRow(track: row.value) { player.play(model.tracks, at: row.index) } }
                 }
             }
             .scrollDismissesKeyboard(.immediately)
@@ -126,5 +128,5 @@ struct SearchScreen: View {
         }
     }
 
-    private func open(_ item: BrowseItem) { app.open(Page(source: model.source, item: item)) }
+    private func open(_ item: BrowseItem) { app.open(Page(source: model.foundSource, item: item)) }
 }

@@ -9,21 +9,27 @@ struct MiniPlayer: View {
         if let track = player.track {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Cover(address: track.thumbnail, size: 44)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title).font(.system(size: 14)).foregroundStyle(Palette.text)
-                        Text(player.error.isEmpty ? track.artist : player.error).font(.system(size: 12))
-                            .foregroundStyle(player.error.isEmpty ? Palette.text2 : Palette.like)
-                    }.lineLimit(1)
-                    Spacer(minLength: 0)
+                    Button { app.showPlayer = true } label: {
+                        HStack(spacing: 10) {
+                            Cover(address: track.thumbnail, size: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title).textSize(14).foregroundStyle(Palette.text)
+                                let line = player.error.isEmpty ? track.artist : player.error
+                                if !line.isEmpty {
+                                    Text(line).textSize(12).foregroundStyle(player.error.isEmpty ? Palette.text2 : Palette.like)
+                                }
+                            }.lineLimit(1)
+                            Spacer(minLength: 0)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityHint("Открыть плеер")
                     Button { player.toggle() } label: { PlayIcon(size: 22) }.frame(width: 44, height: 44)
-                    Button { player.next() } label: { Image(systemName: "forward.fill") }.frame(width: 40, height: 44)
+                    Button { player.next() } label: { Label("Следующая", systemImage: "forward.fill").labelStyle(.iconOnly) }
+                        .frame(width: 40, height: 44)
                 }
                 .foregroundStyle(Palette.text).padding(8)
                 ProgressLine(clock: player.clock, duration: player.duration)
             }
             .background(Palette.surface).clipShape(RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle()).onTapGesture { app.showPlayer = true }
             .padding(.horizontal, 8).padding(.vertical, 4)
         }
     }
@@ -46,8 +52,12 @@ struct PlayIcon: View {
     @EnvironmentObject private var player: Player
 
     var body: some View {
-        if player.loading { ProgressView() }
-        else { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.system(size: size)) }
+        // Нажали паузу, пока грузится, — показываем «играть»: песня откроется, но сама не зазвучит.
+        if player.loading && player.wantsToPlay { ProgressView().accessibilityLabel("Загружается") }
+        else {
+            Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.system(size: size))
+                .accessibilityLabel(player.playing ? "Пауза" : "Играть")
+        }
     }
 }
 
@@ -84,33 +94,36 @@ struct FullPlayer: View {
 
     private var top: some View {
         HStack {
-            Button { app.showPlayer = false } label: { Image(systemName: "chevron.down").font(.title3).frame(width: 44, height: 44) }
+            Button { app.showPlayer = false } label: { icon("Свернуть", "chevron.down").font(.title3).frame(width: 44, height: 44) }
             Text("\(player.index + 1) из \(player.queue.count)").font(.footnote).foregroundStyle(Palette.text3)
             Spacer()
-            switcher(.lyrics, "quote.bubble")
-            switcher(.queue, "list.bullet")
+            switcher(.lyrics, "Текст песни", "quote.bubble")
+            switcher(.queue, "Очередь", "list.bullet")
         }
         .foregroundStyle(Palette.text).contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 30).onEnded { if $0.translation.height > 60 { app.showPlayer = false } })
     }
 
-    private func switcher(_ kind: Panel, _ icon: String) -> some View {
+    /// Кнопка-значок; название читает VoiceOver.
+    private func icon(_ title: String, _ name: String) -> some View { Label(title, systemImage: name).labelStyle(.iconOnly) }
+
+    private func switcher(_ kind: Panel, _ title: String, _ name: String) -> some View {
         Button { withAnimation(.easeOut(duration: 0.2)) { panel = panel == kind ? .cover : kind } } label: {
-            Image(systemName: icon).font(.title3).foregroundStyle(panel == kind ? Palette.text : Palette.text3).frame(width: 44, height: 44)
-        }
+            icon(title, name).font(.title3).foregroundStyle(panel == kind ? Palette.text : Palette.text3).frame(width: 44, height: 44)
+        }.accessibilityAddTraits(panel == kind ? .isSelected : [])
     }
 
     private func titles(_ track: Track) -> some View {
         let liked = app.liked.contains(track.key)
         return HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(track.title).font(.system(size: 21, weight: .bold)).foregroundStyle(Palette.text)
+                Text(track.title).textSize(21, .bold).foregroundStyle(Palette.text)
                 artist(track)
             }.lineLimit(1)
             Spacer(minLength: 8)
-            Menu { TrackMenu(track: track) } label: { Image(systemName: "ellipsis").font(.title2).frame(width: 40, height: 44) }
+            Menu { TrackMenu(track: track) } label: { icon("Меню песни", "ellipsis").font(.title2).frame(width: 40, height: 44) }
             Button { app.toggleLike(track) } label: {
-                Image(systemName: liked ? "heart.fill" : "heart").font(.title2).foregroundStyle(liked ? Palette.like : Palette.text)
+                icon(liked ? "Убрать из понравившихся" : "Нравится", liked ? "heart.fill" : "heart").font(.title2).foregroundStyle(liked ? Palette.like : Palette.text)
                     .frame(width: 40, height: 44)
             }
         }.foregroundStyle(Palette.text)
@@ -119,7 +132,7 @@ struct FullPlayer: View {
     /// Нажатие открывает страницу исполнителя; если их несколько — спрашивает, кого.
     @ViewBuilder private func artist(_ track: Track) -> some View {
         let links = track.artistLinks
-        let label = Text(track.artist).font(.system(size: 16)).foregroundStyle(Palette.text2)
+        let label = Text(track.artist).textSize(16).foregroundStyle(Palette.text2)
         if links.count == 1 {
             Button { open(track, links[0]) } label: { label }
         } else {
@@ -135,19 +148,21 @@ struct FullPlayer: View {
 
     private var controls: some View {
         HStack {
-            Button { player.toggleShuffle() } label: { Image(systemName: "shuffle").font(.title3) }
+            Button { player.toggleShuffle() } label: { icon("Вперемешку", "shuffle").font(.title3) }
                 .foregroundStyle(player.shuffled ? Palette.text : Palette.text3)
+                .accessibilityValue(player.shuffled ? "включено" : "выключено")
             Spacer()
-            Button { player.previous() } label: { Image(systemName: "backward.end.fill").font(.title) }
+            Button { player.previous() } label: { icon("Предыдущая", "backward.end.fill").font(.title) }
             Spacer()
             Button { player.toggle() } label: {
                 PlayIcon(size: 30).foregroundStyle(Palette.bg).tint(Palette.bg).frame(width: 72, height: 72).background(Palette.text, in: Circle())
             }
             Spacer()
-            Button { player.next() } label: { Image(systemName: "forward.end.fill").font(.title) }
+            Button { player.next() } label: { icon("Следующая", "forward.end.fill").font(.title) }
             Spacer()
-            Button { player.cycleRepeat() } label: { Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat").font(.title3) }
+            Button { player.cycleRepeat() } label: { icon("Повтор", player.repeatMode == .one ? "repeat.1" : "repeat").font(.title3) }
                 .foregroundStyle(player.repeatMode == .off ? Palette.text3 : Palette.text)
+                .accessibilityValue(player.repeatMode == .off ? "выключен" : player.repeatMode == .all ? "вся очередь" : "одна песня")
         }.foregroundStyle(Palette.text)
     }
 }
@@ -157,18 +172,22 @@ private struct SeekBar: View {
     @ObservedObject var clock: PlayClock
     @EnvironmentObject private var player: Player
     @State private var wanted: Double?
+    @State private var dragging = false
 
     var body: some View {
         let duration = max(player.duration, 1)
         let shown = min(wanted ?? clock.position, duration)
         VStack(spacing: 2) {
-            Slider(value: Binding { shown } set: { wanted = $0 }, in: 0...duration) { editing in
+            // VoiceOver двигает ползунок, не «берясь» за него, — тогда перематываем сразу.
+            Slider(value: Binding { shown } set: { if dragging { wanted = $0 } else { player.seek($0) } }, in: 0...duration) { editing in
+                dragging = editing
                 if !editing, let place = wanted {
                     player.seek(place)
                     wanted = nil
                 }
             }
             .tint(Palette.accent).disabled(player.duration <= 0)
+            .accessibilityLabel("Место в песне").accessibilityValue(timeText(shown))
             HStack {
                 Text(timeText(shown))
                 Spacer()
@@ -185,8 +204,8 @@ private struct QueuePanel: View {
     var body: some View {
         VStack(spacing: 8) {
             Toggle(isOn: Binding { player.autoplay } set: { player.setAutoplay($0) }) {
-                Text("Автоплей").font(.system(size: 15)).foregroundStyle(Palette.text)
-                Text("Похожие треки, когда очередь кончится").font(.system(size: 12)).foregroundStyle(Palette.text2)
+                Text("Автоплей").textSize(15).foregroundStyle(Palette.text)
+                Text("Похожие треки, когда очередь кончится").textSize(12).foregroundStyle(Palette.text2)
             }.tint(Palette.accent)
             ScrollViewReader { list in
                 ScrollView {
@@ -203,8 +222,8 @@ private struct QueuePanel: View {
             HStack(spacing: 10) {
                 Cover(address: track.thumbnail, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(track.title).font(.system(size: 14)).foregroundStyle(i < player.index ? Palette.text3 : Palette.text)
-                    Text(track.artist).font(.system(size: 12)).foregroundStyle(Palette.text2)
+                    Text(track.title).textSize(14).foregroundStyle(i < player.index ? Palette.text3 : Palette.text)
+                    if !track.artist.isEmpty { Text(track.artist).textSize(12).foregroundStyle(Palette.text2) }
                 }.lineLimit(1)
                 Spacer(minLength: 0)
             }
@@ -256,7 +275,7 @@ private struct LyricsPanel: View {
                 LazyVStack(alignment: .leading, spacing: lyrics.synced ? 16 : 6) {
                     ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
                         Text(line.text.trimmingCharacters(in: .whitespaces).isEmpty ? "♪" : line.text)
-                            .font(.system(size: lyrics.synced ? 22 : 18, weight: lyrics.synced ? .bold : .regular))
+                            .textSize(lyrics.synced ? 22 : 18, lyrics.synced ? .bold : .regular)
                             .foregroundStyle(!lyrics.synced || i == current ? Palette.text : i < current ? Palette.text2 : Palette.text3)
                             .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             .onTapGesture {
@@ -278,10 +297,10 @@ private struct LyricsPanel: View {
 
     private var shifter: some View {
         HStack(spacing: 14) {
-            Button("−0,5 с") { move(shift - 0.5) }
+            Button("−0,5 с") { move(shift - 0.5) }.accessibilityLabel("Текст раньше на полсекунды")
             Button(shift == 0 ? "сдвиг 0" : "сдвиг " + String(format: "%+.1f", shift).replacingOccurrences(of: ".", with: ",")) { move(0) }
                 .foregroundStyle(shift == 0 ? Palette.text3 : Palette.text)
-            Button("+0,5 с") { move(shift + 0.5) }
+            Button("+0,5 с") { move(shift + 0.5) }.accessibilityLabel("Текст позже на полсекунды")
         }.font(.footnote).foregroundStyle(Palette.text2)
     }
 

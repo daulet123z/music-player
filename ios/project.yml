@@ -5,6 +5,7 @@ options:
   bundleIdPrefix: io.github.daulet123z
   deploymentTarget:
     iOS: "17.0"
+  developmentLanguage: ru        # иначе «Назад», «Отмена», даты и ошибки системы были бы по-английски
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -38,6 +39,8 @@ targets:
       path: MusicPlayer/Info.plist   # создаётся при сборке
       properties:
         CFBundleDisplayName: Music Player
+        CFBundleDevelopmentRegion: ru
+        CFBundleLocalizations: [ru]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

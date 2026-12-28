@@ -35,6 +35,7 @@ struct PageScreen: View {
             case .playlist(let id): PlaylistView(id: id)
             }
         }
+        .modifier(MiniPlayerRoom())
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.bg.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
@@ -47,8 +48,10 @@ struct CollectionView: View {
     let playlist: RemotePlaylist
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var player: Player
-    @State private var saved = false
     @State private var saving = false
+
+    /// Не запоминаем, а смотрим в библиотеку: его могли удалить там или добавить по ссылке.
+    private var saved: Bool { app.playlists.contains { $0.source == playlist.source && $0.remote_id == playlist.id } }
 
     var body: some View {
         let tracks = playlist.tracks
@@ -58,10 +61,10 @@ struct CollectionView: View {
                     // Открыли по ссылке — обложки у карточки нет, берём у первой песни.
                     Cover(address: item.thumbnail.isEmpty ? tracks.first { !$0.thumbnail.isEmpty }?.thumbnail ?? "" : item.thumbnail,
                           size: 200, corner: 8)
-                    Text(playlist.title.isEmpty ? item.title : playlist.title).font(.system(size: 22, weight: .bold)).foregroundStyle(Palette.text)
+                    Text(playlist.title.isEmpty ? item.title : playlist.title).textSize(22, .bold).foregroundStyle(Palette.text)
                     // В подписи карточки часто уже есть счёт — второй раз не пишем.
                     Text([item.subtitle, item.subtitle.contains("трек") ? "" : "\(tracks.count) \(tracksWord(tracks.count))"]
-                        .filter { !$0.isEmpty }.joined(separator: " • ")).font(.system(size: 14)).foregroundStyle(Palette.text2)
+                        .filter { !$0.isEmpty }.joined(separator: " • ")).textSize(14).foregroundStyle(Palette.text2)
                     HStack(spacing: 10) {
                         PillButton(title: "Слушать", icon: "play.fill") { player.play(tracks, at: 0) }
                         PillButton(title: "Вперемешку", icon: "shuffle", primary: false) { player.play(tracks.shuffled(), at: 0) }
@@ -72,10 +75,9 @@ struct CollectionView: View {
                     }
                 }
                 .multilineTextAlignment(.center).padding(16)
-                ForEach(Array(tracks.enumerated()), id: \.offset) { i, track in TrackRow(track: track) { player.play(tracks, at: i) } }
+                ForEach(listed(tracks)) { row in TrackRow(track: row.value) { player.play(tracks, at: row.index) } }
             }
         }
-        .onAppear { if playlist.saved { saved = true } }
     }
 
     private func save() {
@@ -85,7 +87,6 @@ struct CollectionView: View {
         Task {
             do {
                 try await Core.addToLibrary(playlist)
-                saved = true
                 app.say("Добавлено в библиотеку")
             } catch { app.say(error.localizedDescription) }
             saving = false
@@ -106,17 +107,15 @@ struct ArtistView: View {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 8) {
                     Cover(address: page.thumbnail, size: 160, corner: 80)
-                    Text(page.name).font(.system(size: 24, weight: .bold)).foregroundStyle(Palette.text)
-                    if !page.about.isEmpty { Text(page.about).font(.system(size: 14)).foregroundStyle(Palette.text2) }
+                    Text(page.name).textSize(24, .bold).foregroundStyle(Palette.text)
+                    if !page.about.isEmpty { Text(page.about).textSize(14).foregroundStyle(Palette.text2) }
                     PillButton(title: radioBusy ? "Подбираю…" : "Радио", icon: "dot.radiowaves.left.and.right", action: radio).padding(.top, 4)
                 }
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(16)
                 ForEach(Array(page.sections.enumerated()), id: \.offset) { _, section in
-                    Text(section.title).font(.system(size: 18, weight: .bold)).foregroundStyle(Palette.text)
+                    Text(section.title).textSize(18, .bold).foregroundStyle(Palette.text)
                         .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
-                    ForEach(Array(section.tracks.enumerated()), id: \.offset) { i, track in
-                        TrackRow(track: track) { player.play(section.tracks, at: i) }
-                    }
+                    ForEach(listed(section.tracks)) { row in TrackRow(track: row.value) { player.play(section.tracks, at: row.index) } }
                     if !section.items.isEmpty { CardRow(items: section.items) { app.open(Page(source: page.source, item: $0)) } }
                 }
             }
