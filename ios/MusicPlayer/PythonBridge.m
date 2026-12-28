@@ -7,7 +7,7 @@ static NSData *(^unprotectBlock)(NSData *);
 
 // --- Модуль _native: что Python может попросить у приложения ---
 
-static PyObject *crypt(PyObject *args, NSData *(^block)(NSData *)) {
+static PyObject *throughCipher(PyObject *args, NSData *(^block)(NSData *)) {
     const char *bytes;
     Py_ssize_t size;
     if (!PyArg_ParseTuple(args, "y#", &bytes, &size)) return NULL;
@@ -23,8 +23,8 @@ static PyObject *crypt(PyObject *args, NSData *(^block)(NSData *)) {
     return PyBytes_FromStringAndSize(output.bytes, (Py_ssize_t)output.length);
 }
 
-static PyObject *native_protect(PyObject *self, PyObject *args) { return crypt(args, protectBlock); }
-static PyObject *native_unprotect(PyObject *self, PyObject *args) { return crypt(args, unprotectBlock); }
+static PyObject *native_protect(PyObject *self, PyObject *args) { return throughCipher(args, protectBlock); }
+static PyObject *native_unprotect(PyObject *self, PyObject *args) { return throughCipher(args, unprotectBlock); }
 
 static PyMethodDef nativeMethods[] = {
     {"protect", native_protect, METH_VARARGS, NULL},

@@ -34,6 +34,15 @@ jobs:
       - name: Python, библиотеки и общий код
         run: bash prepare.sh
 
+      # Полная сборка — больше десяти минут; ошибку в коде лучше узнать сразу.
+      - name: Быстрая проверка кода
+        run: |
+          F=$(ls -d Python.xcframework/ios-*simulator)
+          T=$(uname -m)-apple-ios17.0-simulator
+          xcrun --sdk iphonesimulator clang -fsyntax-only -fobjc-arc -target "$T" -F "$F" MusicPlayer/PythonBridge.m
+          xcrun --sdk iphonesimulator swiftc -typecheck -swift-version 5 -parse-as-library -target "$T" -F "$F" \
+            -import-objc-header MusicPlayer/Bridging.h MusicPlayer/*.swift
+
       - name: Проект Xcode
         run: |
           brew install --quiet xcodegen
