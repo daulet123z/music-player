@@ -18,4 +18,8 @@ android/.idea/
 # iOS: создаётся при сборке на сервере
 ios/*.xcodeproj/
 ios/MusicPlayer/Info.plist
+ios/Python.xcframework/
+ios/app/
+ios/app_packages/
+ios/build/
 *.ipa

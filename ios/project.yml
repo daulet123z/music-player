@@ -17,6 +17,22 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.daulet123z.musicplayer
+        SWIFT_OBJC_BRIDGING_HEADER: MusicPlayer/Bridging.h
+        # Как просит инструкция Python для iOS.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ENABLE_TESTABILITY: YES
+        FRAMEWORK_SEARCH_PATHS: $(PROJECT_DIR)
+        HEADER_SEARCH_PATHS: '"$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"'
+        CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: NO
+    dependencies:
+      - framework: Python.xcframework   # кладёт prepare.sh
+        embed: true
+        codeSign: false
+    postCompileScripts:
+      - name: Python и общий код
+        path: embed_python.sh
+        shell: /bin/bash
+        basedOnDependencyAnalysis: false
     info:
       path: MusicPlayer/Info.plist   # создаётся при сборке
       properties:

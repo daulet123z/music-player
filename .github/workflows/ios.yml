@@ -29,6 +29,9 @@ jobs:
           fetch-depth: 0          # номер версии — число коммитов, как у ПК и Android
           persist-credentials: false
 
+      - name: Python, библиотеки и общий код
+        run: bash prepare.sh
+
       - name: Проект Xcode
         run: |
           brew install --quiet xcodegen
@@ -40,7 +43,7 @@ jobs:
       - name: Сборка для симулятора
         run: |
           xcodebuild -project MusicPlayer.xcodeproj -scheme MusicPlayer -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim ARCHS=arm64 \
             -quiet CODE_SIGNING_ALLOWED=NO $VERSION build
 
       - name: Запуск и снимок
@@ -51,11 +54,23 @@ jobs:
           print(found[-1]['udid'])")
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl install "$DEVICE" build/sim/Build/Products/Debug-iphonesimulator/MusicPlayer.app
-          xcrun simctl launch "$DEVICE" io.github.daulet123z.musicplayer
-          sleep 8
+          # PROBE — самопроверка (Probe.swift): поиск и игра с обеих площадок.
+          SIMCTL_CHILD_PROBE=1 xcrun simctl launch "$DEVICE" io.github.daulet123z.musicplayer
+          DATA=$(xcrun simctl get_app_container "$DEVICE" io.github.daulet123z.musicplayer data)
+          for i in $(seq 1 60); do
+            sleep 3
+            if [ "$i" = 8 ]; then xcrun simctl io "$DEVICE" screenshot build/screen-early.png; fi
+            if grep -q '"готово"' "$DATA/Documents/probe.json" 2>/dev/null; then break; fi
+          done
+          cp "$DATA/Documents/probe.json" build/ || echo "самопроверка ничего не записала"
+          cat build/probe.json || true
+          xcrun simctl spawn "$DEVICE" log show --last 5m --style compact \
+            --predicate 'process == "MusicPlayer"' > build/app.log 2>&1 || true
           xcrun simctl io "$DEVICE" screenshot build/screen.png
           # Упало сразу после запуска — это видно здесь, а не только на снимке.
           xcrun simctl spawn "$DEVICE" launchctl list | grep io.github.daulet123z.musicplayer
+          # Python обязан запуститься. Площадки с адресов серверов могут и не пустить — это не ошибка сборки.
+          grep -q '"python" : "3' build/probe.json
 
       - name: Сборка для iPhone (.ipa без подписи)
         run: |
@@ -73,6 +88,8 @@ jobs:
           name: ios
           path: |
             ios/build/MusicPlayer.ipa
-            ios/build/screen.png
+            ios/build/screen*.png
+            ios/build/probe.json
+            ios/build/app.log
           if-no-files-found: warn
           retention-days: 14

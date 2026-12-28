@@ -287,6 +287,8 @@ class YouTubeMusicSource(Source):
         self._logins: list[_Login] | None = None  # все аккаунты этого входа — узнаём, когда понадобятся
         self._owners: dict[str, str] = {}         # id плейлиста -> номер аккаунта-владельца
 
+    audio_format = "bestaudio/best"   # какой звук просить у yt-dlp; на iPhone — только AAC (ios/python/bridge.py)
+
     def search(self, query: str, limit: int = 20) -> list[Track]:
         """Поиск как на сайте YouTube Music, но только то, что можно сыграть.
 
@@ -1073,7 +1075,7 @@ class YouTubeMusicSource(Source):
                 progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
 
         opts = {
-            "format": "bestaudio/best",
+            "format": self.audio_format,
             "outtmpl": str(folder / f"{track.id}.%(ext)s"),
             "progress_hooks": [hook],
             "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
@@ -1158,7 +1160,7 @@ class YouTubeMusicSource(Source):
             cache = self._ydl_local.instances = {}
         if video not in cache:
             from yt_dlp import YoutubeDL  # лениво: импорт yt-dlp — 1–4 с, при запуске он не нужен
-            cache[video] = YoutubeDL({"format": VIDEO_FORMAT if video else "bestaudio/best",
+            cache[video] = YoutubeDL({"format": VIDEO_FORMAT if video else self.audio_format,
                                       "quiet": True, "no_warnings": True, "noplaylist": True})
         return cache[video]
 
