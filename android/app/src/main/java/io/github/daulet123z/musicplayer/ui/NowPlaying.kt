@@ -40,6 +40,9 @@ object NowPlaying {
         private set
     var playing by mutableStateOf(false)
         private set
+    /** Должно играть: и пока грузится, и пока звук придержал звонок. Нажатие поставит паузу. */
+    var active by mutableStateOf(false)
+        private set
     var buffering by mutableStateOf(false)
         private set
     var position by mutableDoubleStateOf(0.0)
@@ -114,7 +117,9 @@ object NowPlaying {
     private fun sync(p: Player) {
         index = if (p.mediaItemCount == 0) -1 else p.currentMediaItemIndex
         playing = p.isPlaying
-        buffering = p.active && !p.isPlaying   // грузится или ждёт сеть
+        active = p.active
+        // Грузится или ждёт сеть. Во время звонка звук придержан, но ждать нечего.
+        buffering = p.active && !p.isPlaying && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         if (p.isPlaying) error = ""
         repeat = p.repeatMode
         duration = p.duration.takeIf { it != C.TIME_UNSET }?.div(1000.0) ?: (track?.duration ?: 0.0)
@@ -137,7 +142,8 @@ object NowPlaying {
 
     suspend fun setAutoplay(on: Boolean) {
         autoplay = on
-        Core.setSetting("autoplay", on.toString())  // сервис читает её сам при подходе к концу очереди
+        // Память заполнена — не записалось: переключатель вернётся на место.
+        runCatching { Core.setSetting("autoplay", on.toString()) }.onFailure { autoplay = !on }  // сервис читает её сам при подходе к концу очереди
     }
 
     /** Что сыграть, как только подключимся к сервису (ссылка «Поделиться» при холодном запуске). */

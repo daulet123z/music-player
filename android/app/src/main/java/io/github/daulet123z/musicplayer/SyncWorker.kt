@@ -21,7 +21,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         Core.start(applicationContext)
         // Только тех, кого давно не обновляли: приложение могли открыть час назад.
         val synced = Core.syncAll(maxAge = 2 * 3600.0)
-        if (synced > 0) LibraryStore.changed()
+        if (synced.isNotEmpty()) LibraryStore.changed()
         return Result.success()
     }
 

@@ -22,6 +22,8 @@ import androidx.work.WorkerParameters
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Track
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +86,9 @@ object Downloads {
             .mapNotNull { info -> info.tags.firstOrNull { it.startsWith(OLD_TAG) }?.let { Track.from(JSONObject(it.removePrefix(OLD_TAG))) } }
         synchronized(this) { queued = (saved + old).filter { key(it) !in done }.associate { key(it) to (it to 0f) } + queued }
         loaded = true
-        if (old.isNotEmpty()) { save(); start(context, ExistingWorkPolicy.REPLACE) }  // прежние задачи — одной новой
+        if (old.isNotEmpty()) save()
+        // Прежние задачи — одной новой. А после переезда на новый телефон очередь есть, задачи же нет: KEEP её заведёт.
+        if (queued.isNotEmpty()) start(context, if (old.isNotEmpty()) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP)
     }
 
     /** Пишем всегда самое свежее: записи подряд могли бы обогнать друг друга. */
@@ -187,9 +191,16 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         Core.start(applicationContext)
         Downloads.load(applicationContext)
-        while (true) {
-            val track = Downloads.next() ?: return Result.success()
-            if (!Downloads.one.withLock { download(track) }) return Result.retry()
+        Downloads.one.withLock {
+            try {
+                while (true) {
+                    val track = Downloads.next() ?: return Result.success()
+                    if (!download(track)) return Result.retry()
+                }
+            } finally {
+                // Начали из фона — уведомление показали сами, и WorkManager его не уберёт.
+                applicationContext.getSystemService(NotificationManager::class.java).cancel(Downloads.NOTIFICATION_ID)
+            }
         }
     }
 
@@ -218,7 +229,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             if (saved) Downloads.finished(key, ok = true)
             throw err
         } catch (err: Exception) {
-            if (!runCatching { Core.online() }.getOrDefault(true)) return false
+            val online = runCatching { Core.online() }.getOrDefault(true)
+            currentCoroutineContext().ensureActive()   // пропала сеть — задачу остановила система: песня остаётся в очереди
+            if (!online) return false
             Downloads.finished(key, ok = false)
             Downloads.lastError = "«${track.title}» не скачалась: ${err.message}"
         }

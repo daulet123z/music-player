@@ -55,7 +55,8 @@ class MainActivity : ComponentActivity() {
         Downloads.askNotifications = ::askNotificationsOnce
         // Приложение всегда тёмное: часы и значки сверху — светлые, даже при светлой теме телефона.
         SystemBarStyle.dark(Color.TRANSPARENT).let { enableEdgeToEdge(it, it) }
-        if (savedInstanceState == null) takeShared(intent)  // после поворота экрана — не открывать повторно
+        // После поворота экрана и из «Недавних» — та же старая ссылка: не открывать повторно.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) takeShared(intent)
         SyncWorker.schedule(this)
         setContent {
             MusicTheme {

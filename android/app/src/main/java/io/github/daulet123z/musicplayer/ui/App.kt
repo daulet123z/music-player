@@ -72,7 +72,7 @@ fun App(startTab: Int = HOME_TAB) {
     LaunchedEffect(Unit) {
         NowPlaying.loadSettings()
         // Плейлисты аккаунтов — при запуске (если давно не обновлялись); дальше — фоновая работа раз в 3 часа.
-        if (runCatching { Core.syncAll(maxAge = 30 * 60.0) }.getOrDefault(0) > 0) LibraryStore.changed()
+        if (runCatching { Core.syncAll(maxAge = 30 * 60.0) }.getOrDefault(emptyMap()).isNotEmpty()) LibraryStore.changed()
     }
     // Вышла ли новая версия — каждый раз, когда приложение открывают (на GitHub — не чаще раза в день).
     androidx.lifecycle.compose.LifecycleStartEffect(Unit) {

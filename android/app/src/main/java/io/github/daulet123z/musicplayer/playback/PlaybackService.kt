@@ -1,5 +1,9 @@
 package io.github.daulet123z.musicplayer.playback
 
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CoroutineStart
+import android.media.AudioManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.PowerManager
@@ -185,7 +189,8 @@ class PlaybackService : MediaSessionService() {
                 player.prepare()
             } else {
                 val answered = generateSequence(error.cause) { it.cause }.any { it is HttpDataSource.InvalidResponseCodeException }
-                scope.launch { recover(item, answered) }
+                waiting?.cancel()
+                waiting = scope.launch(start = CoroutineStart.UNDISPATCHED) { recover(item, answered) }
             }
         }
 
@@ -193,43 +198,56 @@ class PlaybackService : MediaSessionService() {
         private fun stuck(item: MediaItem) =
             player.playbackState == Player.STATE_IDLE && player.currentMediaItem?.mediaId == item.mediaId
 
-        /** answered — сервер ответил отказом, то есть связь есть. */
+        /** Идёт одной задачей: новая ошибка отменяет прежнюю. answered — сервер ответил отказом, то есть связь есть. */
         private suspend fun recover(item: MediaItem, answered: Boolean) {
-            val local = Downloads.key(MediaItems.track(item)) in Downloads.done   // скачанной сеть не нужна
-            if (!answered && !local && !network.works()) return waitForNetwork(item)
-            if (!stuck(item)) return
-            if (retried.add(item.mediaId)) {
-                runCatching { Core.forget(MediaItems.track(item)) }
-                if (stuck(item)) player.prepare()
-            } else if (player.playWhenReady) {
-                // Три подряд не открылись — дело, скорее всего, не в треках.
-                if (player.hasNextMediaItem() && skipped++ < 3) { player.seekToNextMediaItem(); player.prepare() }
-                else player.pause()
+            // Звука нет, и телефон с погашенным экраном уснул бы — вместе с проверкой связи и ожиданием.
+            val awake = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MusicPlayer:network").apply { setReferenceCounted(false) }
+            if (player.playWhenReady) awake.acquire(NETWORK_WAIT_MS)
+            try {
+                val start = SystemClock.elapsedRealtime()
+                val local = Downloads.key(MediaItems.track(item)) in Downloads.done   // скачанной сеть не нужна
+                if (!answered && !local && !network.works()) return waitForNetwork(item, start)
+                if (!stuck(item)) return
+                if (retried.add(item.mediaId)) {
+                    runCatching { Core.forget(MediaItems.track(item)) }
+                    currentCoroutineContext().ensureActive()
+                    if (stuck(item)) resume(start)
+                } else if (player.playWhenReady) {
+                    // Три подряд не открылись — дело, скорее всего, не в треках.
+                    if (player.hasNextMediaItem() && skipped++ < 3) { player.seekToNextMediaItem(); player.prepare() }
+                    else player.pause()
+                }
+            } finally {
+                if (awake.isHeld) awake.release()
             }
         }
 
-        private fun waitForNetwork(item: MediaItem) {
-            waiting?.cancel()
-            waiting = scope.launch {
-                // Звука нет, и телефон с погашенным экраном уснул бы — вместе с нашим ожиданием.
-                val awake = getSystemService(PowerManager::class.java)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MusicPlayer:network").apply { setReferenceCounted(false) }
-                awake.acquire(NETWORK_WAIT_MS)
-                try {
-                    val end = SystemClock.elapsedRealtime() + NETWORK_WAIT_MS
-                    while (SystemClock.elapsedRealtime() < end) {
-                        withTimeoutOrNull(15_000) { network.appeared() }
-                        if (!stuck(item) || !player.playWhenReady) return@launch
-                        val works = network.works()
-                        if (!stuck(item) || !player.playWhenReady) return@launch
-                        if (works) { player.prepare(); return@launch }
-                        delay(5_000)
-                    }
-                    player.pause()
-                } finally {
-                    if (awake.isHeld) awake.release()
-                }
+        private suspend fun waitForNetwork(item: MediaItem, start: Long) {
+            while (stuck(item) && player.playWhenReady) {
+                if (SystemClock.elapsedRealtime() - start > NETWORK_WAIT_MS) return player.pause()
+                withTimeoutOrNull(15_000) { network.appeared() }
+                if (!stuck(item) || !player.playWhenReady) return
+                val works = network.works()
+                if (!stuck(item) || !player.playWhenReady) return
+                if (works) return resume(start)
+                delay(5_000)
             }
+        }
+
+        /**
+         * Открыть песню заново. Но если за это время человек включил что-то другое — не перебивать:
+         * встать на паузу, продолжит сам. Первые секунды не смотрим: там ещё наш собственный звук.
+         */
+        private fun resume(start: Long) {
+            val busy = SystemClock.elapsedRealtime() - start > 3_000 && getSystemService(AudioManager::class.java).isMusicActive
+            if (busy && player.playWhenReady) player.pause() else player.prepare()
+        }
+
+        /** «Дальше» с наушников или шторки, пока ждём сеть: сама Media3 после ошибки песню не открывает. */
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && player.playbackState == Player.STATE_IDLE &&
+                player.playWhenReady) player.prepare()
         }
     }
 

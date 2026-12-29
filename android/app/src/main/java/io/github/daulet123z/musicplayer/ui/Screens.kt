@@ -111,7 +111,13 @@ fun SearchScreen(state: SearchState) {
             // Карточки (исполнители, альбомы) — отдельно: не ждём их ради треков.
             if (kind.isEmpty()) launch {
                 val cards = runCatching { Core.searchCollections(source, query) }.getOrDefault(emptyList())
-                if (request == state.request) { state.foundSource = source; state.cards = cards }
+                if (request == state.request) {
+                    // Список держится за первую песню, и карточки, пришедшие после песен, спрятались бы над ней.
+                    val top = state.list.firstVisibleItemIndex == 0 && state.list.firstVisibleItemScrollOffset == 0
+                    state.foundSource = source
+                    state.cards = cards
+                    if (top) state.list.requestScrollToItem(0)
+                }
             }
             var found: Pair<List<Track>, List<io.github.daulet123z.musicplayer.core.BrowseItem>> = emptyList<Track>() to emptyList()
             var error = ""

@@ -256,7 +256,14 @@ fun ConnectionsScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     confirmLogout = null
-                    scope.launch { state.accounts = Core.logout(account.source); state.message = "${account.title}: отключено" }
+                    scope.launch {
+                        state.message = try {
+                            state.accounts = Core.logout(account.source)
+                            "${account.title}: отключено"
+                        } catch (err: io.github.daulet123z.musicplayer.core.CoreError) {
+                            err.message ?: "Не получилось отключить"
+                        }
+                    }
                 }) { Text("Отключить", color = Palette.Like) }
             },
             dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("Отмена", color = Palette.Text) } },

@@ -70,6 +70,7 @@ class HomeState {
         // Настроение выбрано и уже загружено — возвращение на вкладку его не сбрасывает.
         if (chip.isNotEmpty() && !force && page != null && loaded == source to chip) return
         refreshed = refresh
+        loaded = "" to ""   // на экране сейчас окажется другая страница
         error = ""
         val saved = if (chip.isEmpty()) runCatching { Core.homeSaved(source) }.getOrNull() else null
         show(saved)

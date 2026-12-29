@@ -61,7 +61,7 @@ import kotlinx.coroutines.launch
 @Composable
 private fun PlayIcon(size: androidx.compose.ui.unit.Dp, tint: androidx.compose.ui.graphics.Color) {
     if (NowPlaying.buffering) CircularProgressIndicator(color = tint, strokeWidth = 2.dp, modifier = Modifier.size(size * 0.8f))
-    else Icon(if (NowPlaying.playing) AppIcons.Pause else AppIcons.Play, if (NowPlaying.playing) "Пауза" else "Играть",
+    else Icon(if (NowPlaying.active) AppIcons.Pause else AppIcons.Play, if (NowPlaying.active) "Пауза" else "Играть",
               tint = tint, modifier = Modifier.size(size))
 }
 

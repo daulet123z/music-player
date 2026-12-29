@@ -98,7 +98,11 @@ object LibraryStore {
         syncing = true
         change(context) {
             try {
-                if (Core.syncAll() == 0) throw IllegalStateException("Подключи аккаунты на вкладке «Подключения»")
+                val report = Core.syncAll()
+                if (report.isEmpty()) throw IllegalStateException("Подключи аккаунты на вкладке «Подключения»")
+                val failed = report.filterValues { it.isNotEmpty() }
+                if (failed.isNotEmpty()) throw IllegalStateException(
+                    failed.entries.joinToString("\n") { (source, error) -> "${SOURCE_TITLES[source] ?: source}: $error" })
             } finally { syncing = false }
         }
     }
@@ -108,6 +112,15 @@ object LibraryStore {
 class LibraryState {
     internal var opened by mutableStateOf<Opened?>(null)
     val list = androidx.compose.foundation.lazy.LazyListState()
+    internal val songs = androidx.compose.foundation.lazy.LazyListState()   // внутри открытого плейлиста
+    // Здесь же и сам список: пустой после возвращения сбил бы место.
+    internal var likedCount by mutableStateOf<Int?>(null)
+    internal var playlists by mutableStateOf<List<Playlist>>(emptyList())
+
+    internal fun open(what: Opened) {
+        songs.requestScrollToItem(0)
+        opened = what
+    }
 }
 
 private val SOURCE_TITLES = mapOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud", "spotify" to "Spotify")
@@ -128,20 +141,19 @@ internal sealed interface Opened {
 @Composable
 fun LibraryScreen(state: LibraryState) {
     val context = LocalContext.current
-    var likedCount by remember { mutableStateOf<Int?>(null) }
-    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    val playlists = state.playlists
     var creating by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     LaunchedEffect(LibraryStore.version) {
-        likedCount = Core.liked().size
-        playlists = Core.playlists()
+        state.likedCount = Core.liked().size
+        state.playlists = Core.playlists()
         // Открытый плейлист могли переименовать/удалить — взять свежую запись.
-        (state.opened as? Opened.List)?.let { o -> state.opened = playlists.find { it.id == o.playlist.id }?.let { Opened.List(it) } }
+        (state.opened as? Opened.List)?.let { o -> state.opened = state.playlists.find { it.id == o.playlist.id }?.let { Opened.List(it) } }
     }
     BackHandler(enabled = state.opened != null) { state.opened = null }
 
     state.opened?.let {
-        PlaylistScreen(it, onBack = { state.opened = null })
+        PlaylistScreen(it, state.songs, onBack = { state.opened = null })
         return
     }
 
@@ -157,7 +169,7 @@ fun LibraryScreen(state: LibraryState) {
             Spacer(Modifier.height(8.dp))
         }
         item {
-            likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it ${tracksWord(it)}") { state.opened = Opened.Liked } }
+            state.likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it ${tracksWord(it)}") { state.open(Opened.Liked) } }
         }
         // Закреплённые и свои — сразу, дальше по площадкам: у каждой заголовок с её цветом.
         // Добавленный самим — тоже у своей площадки: такие первыми, последний — выше всех (как на ПК).
@@ -168,7 +180,7 @@ fun LibraryScreen(state: LibraryState) {
             if (source != null) item(key = "title:$source") { PlatformTitle(source, group.size) }
             items(group, key = { it.id }) { p ->
                 LibraryRow(AppIcons.Playlist, p.name, "${p.count} ${tracksWord(p.count)} • ${kindTitle(p)}", p.pinned, p.cover,
-                           onPin = { setPinned(context, p) }) { state.opened = Opened.List(p) }
+                           onPin = { setPinned(context, p) }) { state.open(Opened.List(p)) }
             }
         }
         if (playlists.isEmpty()) item {
@@ -248,7 +260,7 @@ private fun LibraryRow(icon: ImageVector, title: String, subtitle: String, pinne
 // --- Плейлист ----------------------------------------------------------------
 
 @Composable
-private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
+private fun PlaylistScreen(opened: Opened, state: androidx.compose.foundation.lazy.LazyListState, onBack: () -> Unit) {
     val context = LocalContext.current
     val playlist = (opened as? Opened.List)?.playlist
     var tracks by remember(playlist?.id) { mutableStateOf<List<Track>?>(null) }
@@ -271,7 +283,7 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Palette.Text2) }
             return@Column
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = state) {
             item {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text(playlist?.name ?: "Понравившиеся", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)

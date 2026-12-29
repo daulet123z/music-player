@@ -325,9 +325,12 @@ object Core {
 
     /**
      * Синхронизировать все подключённые аккаунты, синхронизированные раньше,
-     * чем maxAge секунд назад (0 — все). Ответ — сколько аккаунтов обновлено.
+     * чем maxAge секунд назад (0 — все). Ответ — площадка и текст ошибки (пустой — обновилась).
      */
-    suspend fun syncAll(maxAge: Double = 0.0): Int = call { JSONObject(py.callAttr("sync_all", maxAge).toString()).length() }
+    suspend fun syncAll(maxAge: Double = 0.0): Map<String, String> = call {
+        val report = JSONObject(py.callAttr("sync_all", maxAge).toString())
+        report.keys().asSequence().associateWith { report.getJSONObject(it).optString("error") }
+    }
 
     /** Проверка шифра телефона (записать, прочитать, удалить пробную запись). */
     suspend fun vaultSelfTest(): Boolean = call { JSONObject(py.callAttr("vault_selftest").toString()).getBoolean("ok") }
