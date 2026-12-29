@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.ui
 
+import io.github.daulet123z.musicplayer.core.CoreError
 import android.content.ComponentName
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -140,10 +141,13 @@ object NowPlaying {
         autoplay = runCatching { Core.setting("autoplay") }.getOrDefault("null") != "false"
     }
 
-    suspend fun setAutoplay(on: Boolean) {
+    /** Не в области экрана: очередь могут закрыть, пока записывается. Сервис читает настройку сам, подходя к концу очереди. */
+    fun switchAutoplay(on: Boolean) {
         autoplay = on
-        // Память заполнена — не записалось: переключатель вернётся на место.
-        runCatching { Core.setSetting("autoplay", on.toString()) }.onFailure { autoplay = !on }  // сервис читает её сам при подходе к концу очереди
+        LibraryStore.scope.launch {
+            // Память заполнена — не записалось: переключатель вернётся на место.
+            try { Core.setSetting("autoplay", on.toString()) } catch (err: CoreError) { autoplay = !on }
+        }
     }
 
     /** Что сыграть, как только подключимся к сервису (ссылка «Поделиться» при холодном запуске). */

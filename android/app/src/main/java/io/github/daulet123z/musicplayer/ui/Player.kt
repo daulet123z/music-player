@@ -39,7 +39,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +54,6 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Track
-import kotlinx.coroutines.launch
 
 /** Кнопка «играть/пауза»; пока грузится — крутилка вместо значка. */
 @Composable
@@ -288,10 +286,9 @@ private fun SeekBar(fraction: Float, enabled: Boolean, onSeeking: (Float?) -> Un
 /** Очередь: что играет и что дальше; нажатие — перейти. Сверху — автоплей. */
 @Composable
 private fun QueuePanel(modifier: Modifier) {
-    val scope = rememberCoroutineScope()
     val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = maxOf(NowPlaying.index, 0))
     Column(modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { scope.launch { NowPlaying.setAutoplay(!NowPlaying.autoplay) } }
+        Row(Modifier.fillMaxWidth().clickable { NowPlaying.switchAutoplay(!NowPlaying.autoplay) }
                 .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Автоплей", color = Palette.Text, fontSize = 15.sp)
@@ -299,7 +296,7 @@ private fun QueuePanel(modifier: Modifier) {
             }
             androidx.compose.material3.Switch(
                 checked = NowPlaying.autoplay,
-                onCheckedChange = { on -> scope.launch { NowPlaying.setAutoplay(on) } },
+                onCheckedChange = { on -> NowPlaying.switchAutoplay(on) },
                 colors = androidx.compose.material3.SwitchDefaults.colors(
                     checkedThumbColor = Palette.Bg, checkedTrackColor = Palette.Text,
                     uncheckedThumbColor = Palette.Text2, uncheckedTrackColor = Palette.Surface,

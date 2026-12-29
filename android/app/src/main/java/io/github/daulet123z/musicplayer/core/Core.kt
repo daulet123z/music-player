@@ -329,7 +329,11 @@ object Core {
      */
     suspend fun syncAll(maxAge: Double = 0.0): Map<String, String> = call {
         val report = JSONObject(py.callAttr("sync_all", maxAge).toString())
-        report.keys().asSequence().associateWith { report.getJSONObject(it).optString("error") }
+        report.keys().asSequence().associateWith {
+            val one = report.getJSONObject(it)
+            val failed = one.optInt("failed")
+            one.optString("error").ifEmpty { if (failed > 0) "не загрузилось плейлистов: $failed" else "" }
+        }
     }
 
     /** Проверка шифра телефона (записать, прочитать, удалить пробную запись). */

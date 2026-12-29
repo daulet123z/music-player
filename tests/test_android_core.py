@@ -338,6 +338,16 @@ def test_open_link(core):
         core.open_link("https://example.org/x")
 
 
+def test_silent_source_is_an_error(core, monkeypatch):
+    source = core._sources["fake"]
+    monkeypatch.setattr(type(source), "account", "я", raising=False)
+    monkeypatch.setattr(source, "get_account_playlists", lambda: ([], 3), raising=False)
+    before = core._db(lambda: core._library.get_setting("last_sync_fake"))
+    with pytest.raises(ValueError, match="не ответила"):
+        core.sync("fake")
+    assert core._db(lambda: core._library.get_setting("last_sync_fake")) == before
+
+
 def test_refresh_keeps_own_songs(core, monkeypatch):
     pid = json.loads(core.import_playlist("https://fake.example/set/PL9"))["id"]
     own = Track("fake", "own", "Своя", "Я")

@@ -515,14 +515,14 @@ def remove_from_playlist(playlist_id: int, rows_json: str, keys_json: str = "[]"
         _db(lambda: _library.remove_from_playlist(pid, rows))
 
 
-def _save_remote(remote: RemotePlaylist, refreshing: bool = False) -> dict:
+def _save_remote(remote: RemotePlaylist, refreshing: int | None = None) -> dict:
     """Импортированный плейлист — в базу; уже был — обновить, а не плодить копии
     (название не трогаем: его могли переименовать). Как на ПК, но без вопроса: песни,
     которых на площадке нет, остаются в конце — их мог добавить сам человек."""
     def save():
         pid = _library.find_remote_playlist(remote.source, remote.id)
         created = pid is None
-        if created and refreshing:
+        if refreshing is not None and pid != refreshing:
             raise ValueError("Плейлист удалили, пока он обновлялся")
         if created:
             pid = _library.create_playlist(remote.title, remote=(remote.source, remote.id))
@@ -550,7 +550,7 @@ def refresh_playlist(playlist_id: int) -> str:
     if not remote:
         raise ValueError("Этот плейлист не с площадки")
     source, ref = remote
-    return _dumps(_save_remote(_source(source).get_playlist(ref), refreshing=True))
+    return _dumps(_save_remote(_source(source).get_playlist(ref), refreshing=int(playlist_id)))
 
 
 def _open_link(text: str):
@@ -823,6 +823,8 @@ def sync(source: str) -> str:
                 return done
             try:
                 remotes, failed = src.get_account_playlists()
+                if failed and not remotes:   # SoundCloud без сети не ругается, а просто ничего не отдаёт
+                    raise ValueError("площадка не ответила — проверь интернет")
             except Exception:
                 if login_no == _login_changes.get(source, 0):
                     raise

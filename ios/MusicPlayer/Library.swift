@@ -78,8 +78,9 @@ struct LibraryScreen: View {
             do {
                 let report = try await Core.syncAll()
                 if report.isEmpty { app.say("Подключи аккаунты на вкладке «Аккаунты»") }
-                else if let failed = report.first(where: { $0.value.error != nil }) {
-                    app.say("\(sourceTitle(failed.key)): \(failed.value.error ?? "")")
+                else if let failed = report.first(where: { $0.value.error != nil || ($0.value.failed ?? 0) > 0 }) {
+                    app.say("\(sourceTitle(failed.key)): "
+                            + (failed.value.error ?? "не загрузилось плейлистов: \(failed.value.failed ?? 0)"))
                 }
             } catch { app.say(error.localizedDescription) }
             await app.reloadLibrary()

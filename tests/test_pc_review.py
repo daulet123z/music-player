@@ -187,7 +187,7 @@ def test_list_keeps_selection(app):
     assert box.set_tracks(list(songs), 1) is False   # заиграла следующая
     assert box.item(1) is first and first.data(MARK_ROLE) and not box.item(0).data(MARK_ROLE)
     assert [i.row() for i in box.selectedIndexes()] == [3]
-    box.set_tracks([t(9)] + songs, None)             # сверху появилась ещё одна
+    box.set_tracks([t(9)] + songs, None, keep_selection=True)   # сверху появилась ещё одна
     assert [i.row() for i in box.selectedIndexes()] == [4]
 
 
@@ -379,3 +379,106 @@ def test_deleted_recording_is_replaced_once():
     assert source.known_match(song).id == "old"
     assert _gone(RuntimeError("Private video. Sign in if you've been granted access to this video"))
     assert not _gone(RuntimeError("Video unavailable. This content isn't available, try again later."))
+
+
+# --- Второй круг: что нашли в самих исправлениях ------------------------------------------
+
+def test_icon_and_play_while_loading(window):
+    window.source.slow = 0.3
+    window.play_list([t(1), t(2)], 0)
+    assert window.play_btn.icon().cacheKey() == window._icon_pause.cacheKey()   # грузится — значит, заиграет
+    window.toggle_pause()
+    assert window._pause_wanted and window.play_btn.icon().cacheKey() == window._icon_play.cacheKey()
+    window.system_media._actions["play"]() if hasattr(window.system_media, "_actions") else window._pause_loading(False)
+    assert not window._pause_wanted
+
+
+def test_engine_knows_about_pause(window, monkeypatch):
+    seen = []
+    monkeypatch.setattr(window, "_retry_current", lambda: seen.append(window._pause_wanted))
+    window.track, window._loading, window._pause_wanted = t(1), False, True   # паузу сняли уже после загрузки
+    window.engine.set_paused(False)
+    window._on_engine_ended("error")
+    window.engine.set_paused(True)                   # стояла на паузе, и ссылка умерла
+    window._on_engine_ended("error")
+    assert seen == [False, True]
+
+
+def test_wrong_length_is_not_a_failure(window, monkeypatch):
+    went = []
+    monkeypatch.setattr(window, "_advance", went.append)
+    window.track, window._loading = t(1), False
+    window._song_length = window._last_position = 100.0
+    window._last_position = 12.0
+    window._retried_request, window._retried_at = window._play_request, 12.0
+    window._on_track_ended("eof")
+    assert went == ["eof"]
+    window._retried_request, window._seek_target = -1, 99.0   # перемотали в конец, а место ещё прежнее
+    window._on_track_ended("eof")
+    assert went == ["eof", "eof"]
+
+
+def test_slider_without_sound_moves_the_start(window):
+    window.track, window._loading, window._resume_position = t(1), False, 21.0
+    window.position_slider.setRange(0, 200_000)
+    window.position_slider.setValue(45_000)
+    window._on_position_released()
+    assert window._resume_position == 45.0
+
+
+def test_continued_song_is_one_play(window, monkeypatch):
+    monkeypatch.setattr(mw, "run_in_background", lambda *a: None)
+    window.play_track(t(1))
+    window._loading = False
+    window._on_position(60.0)
+    window._resume_position = 60.0                   # пропал звук, нажали Play
+    window.play_track(t(1), start=60.0)
+    window._loading = False
+    window._on_position(61.0)
+    assert [n for _, _, n in window.library.last_plays("fake")] == [1]
+    window.play_track(t(1))                          # а это — ещё раз
+    window._loading = False
+    window._on_position(60.0)
+    assert [n for _, _, n in window.library.last_plays("fake")] == [2]
+
+
+def test_selection_does_not_follow_to_another_playlist(window):
+    lib = window.library
+    a, b = lib.create_playlist("A"), lib.create_playlist("B")
+    lib.add_to_playlist(a, [t(1), t(2)])
+    lib.add_to_playlist(b, [t(3), t(4), t(1), t(5), t(1)])
+    window._playlist_id = a
+    window._refresh_playlists()
+    window.playlist_tracks.item(0).setSelected(True)
+    window._playlist_id = b
+    window._refresh_playlists()
+    assert window.playlist_tracks.selected_rows() == []
+    window.playlist_tracks.item(4).setSelected(True)
+    window.remove_from_playlist()
+    assert [x.id for x in lib.playlist_tracks(b)] == ["3", "4", "1", "5"] and window.playlist_tracks.selected_rows() == []
+
+
+def test_failed_covers_are_asked_again(app):
+    from player.ui.images import ImageLoader
+    box = TrackList(ImageLoader())
+    songs = [t(1)]
+    box.set_tracks(songs)
+    box._asked = {"u"}
+    box.set_tracks(songs, 0)
+    assert not box._asked
+
+
+def test_panel_in_narrow_window_is_temporary(window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window, "_ensure_lyrics", lambda: asked.append(window.queue_panel.isHidden()))
+    window.show()
+    for width in (1300, 1000):
+        window.resize(width, 700)
+        wait(lambda: False, 0.05)
+    window.toggle_queue_panel()
+    window.toggle_queue_panel()
+    assert window._panel_visible["other"]
+    asked.clear()
+    window.resize(1300, 700)
+    wait(lambda: False, 0.05)
+    assert asked and not window.queue_panel.isHidden()

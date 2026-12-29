@@ -168,19 +168,20 @@ class SpotifySource(Source):
 
     def _search(self, track: Track, without: Track | None = None) -> Track:
         """Подобрать запись. without — эту не предлагать: её удалили."""
+        skip = (without.source, without.id) if without else None
         # Сначала среди песен. Видео (клипы со вступлениями, перезаливы) и другие запросы —
         # пока не нашлась та, в которой нет сомнений. Не нашлась — лучшая из похожих.
         tracks: list[Track] = []
         found, value = None, 0.0
         for query, kind in ((q, k) for q in queries(track) for k in ("songs", "videos")):
-            tracks += [t for t in self._sound.find(query, kind) if t != without]
+            tracks += [t for t in self._sound.find(query, kind) if (t.source, t.id) != skip]
             found, value = best(track, tracks)
             if value >= SURE:
                 break
         if self._spare and value < DOUBT:
             for query in queries(track)[:2]:
                 try:
-                    tracks += [t for t in self._spare.search(query) if t != without]
+                    tracks += [t for t in self._spare.search(query) if (t.source, t.id) != skip]
                 except Exception as err:   # запасной не ответил — это не повод не играть найденное
                     print(f"Spotify: запасной поиск не удался: {type(err).__name__}: {err}")
                     break

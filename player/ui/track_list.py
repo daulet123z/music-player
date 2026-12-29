@@ -13,6 +13,7 @@ Music (название белым, под ним исполнитель сер�
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Callable
 
 from PySide6.QtCore import QItemSelectionModel, QPoint, QRect, QSize, Qt, QTimer, Signal
@@ -255,9 +256,11 @@ class TrackList(QListWidget):
         # Меню по правому клику строит окно (оно знает про плейлисты и лайки).
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
-    def set_tracks(self, tracks: list[Track], marked_row: int | None = None, markers: bool = False) -> bool:
+    def set_tracks(self, tracks: list[Track], marked_row: int | None = None, markers: bool = False,
+                   keep_selection: bool = False) -> bool:
         """Заполнить список; False — песни те же, и сменилась только метка: строки,
         выделение и прокрутка остались на месте. marked_row — строка играющего трека (▶ на обложке).
+        keep_selection — это тот же список, только дополненный: выделенное снова выделить.
         markers оставлен для совместимости: метка теперь рисуется на обложке."""
         shown = [self.item(row).data(TRACK_ROLE) for row in range(self.count())]
         if shown and shown == tracks:
@@ -265,9 +268,13 @@ class TrackList(QListWidget):
                 item = self.item(row)
                 if item.data(MARK_ROLE) != (row == marked_row):
                     item.setData(MARK_ROLE, row == marked_row)
+            self._asked.clear()   # не загрузилась обложка (не было сети) — спросим снова
+            self._schedule_covers()
             return False
-        # Выделенное могло понадобиться открытому меню — вернём его: в «Скачанном» песни приходят по одной.
-        keys = {(t.source, t.id) for t in (self.item(i.row()).data(TRACK_ROLE) for i in self.selectedIndexes())}
+        # В «Скачанном» песни приходят по одной, и выделение не должно пропадать. Песню, которая
+        # в списке дважды, не выделяем: неясно, какую из них выбрали.
+        times = Counter((t.source, t.id) for t in tracks) if keep_selection else {}
+        keys = {k for k in ((shown[i.row()].source, shown[i.row()].id) for i in self.selectedIndexes()) if times.get(k) == 1}
         current = shown[self.currentRow()] if 0 <= self.currentRow() < len(shown) else None
         scroll = self.verticalScrollBar().value()
         self.setUpdatesEnabled(False)  # не перерисовывать после каждой из тысяч строк
