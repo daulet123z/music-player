@@ -1055,6 +1055,8 @@ class MainWindow(QMainWindow):
         narrow = self.width() < NARROW
         if narrow == self._narrow or not hasattr(self, "queue_panel"):
             return
+        if not narrow:
+            self._scroll_queue_to_current()
         # В узком окне страница важнее панели справа, а название песни — громкости (её меняют Ctrl+↑/↓).
         # Выбор человека не трогаем: станет широким — всё вернётся.
         self._narrow = narrow
@@ -2306,7 +2308,9 @@ class MainWindow(QMainWindow):
     def refresh_playlist(self) -> None:
         playlist_id = self._playlist_id
         remote = playlist_id is not None and self.library.playlist_remote(playlist_id)
-        if remote:
+        if remote == ("spotify", "liked"):   # у «Любимых треков» нет ссылки: их приносит синхронизация
+            self.sync_account("spotify")
+        elif remote:
             mark = self.library.sync_mark()
             self._load_remote_playlist(*remote, lambda loaded: self._on_playlist_refreshed(playlist_id, mark, loaded))
 
@@ -3011,6 +3015,7 @@ class MainWindow(QMainWindow):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.downloads.cancel_all()   # иначе то, что ещё качается, появилось бы снова
+            self.downloads.delete_parts()
             self.remove_downloads(self.library.downloaded_tracks())
 
     # --- Радио -------------------------------------------------------------------

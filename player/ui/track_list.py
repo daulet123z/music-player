@@ -19,7 +19,7 @@ from PySide6.QtCore import QItemSelectionModel, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QListWidget,
+    QListView, QListWidget,
     QListWidgetItem,
     QStyle,
     QStyledItemDelegate,
@@ -245,6 +245,7 @@ class TrackList(QListWidget):
         self.currentRowChanged.connect(lambda row: self._hint(row, now=True))
         self._delegate = TrackDelegate(self)  # держим ссылку: setItemDelegate не владеет им
         self.setItemDelegate(self._delegate)
+        self.setResizeMode(QListView.ResizeMode.Adjust)   # иначе длительность уходит под полосу прокрутки
         self.setUniformItemSizes(True)        # все строки одной высоты — Qt не меряет каждую
         self.setMouseTracking(True)           # чтобы подсветка под мышью работала
         # Выделение нескольких строк через Ctrl/Shift — чтобы действовать пачкой.

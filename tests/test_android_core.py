@@ -338,6 +338,24 @@ def test_open_link(core):
         core.open_link("https://example.org/x")
 
 
+def test_refresh_keeps_own_songs(core, monkeypatch):
+    pid = json.loads(core.import_playlist("https://fake.example/set/PL9"))["id"]
+    own = Track("fake", "own", "Своя", "Я")
+    core._db(lambda: core._library.add_to_playlist(pid, [own]))
+    assert json.loads(core.refresh_playlist(pid))["count"] == 3
+    assert core._db(lambda: core._library.playlist_tracks(pid))[-1] == own
+    source = core._sources["fake"]
+    load = source.get_playlist
+
+    def deleted_meanwhile(ref):
+        core.delete_playlist(pid)
+        return load(ref)
+    monkeypatch.setattr(source, "get_playlist", deleted_meanwhile)
+    with pytest.raises(ValueError, match="удалили"):
+        core.refresh_playlist(pid)
+    assert all(p["id"] != pid for p in json.loads(core.playlists()))
+
+
 def test_import_rename_remove_delete(core):
     first = json.loads(core.import_playlist("https://fake.example/set/PL9"))
     assert first["created"] and first["count"] == 2 and first["skipped"] == 1

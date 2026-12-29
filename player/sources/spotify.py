@@ -109,9 +109,11 @@ def _gone(err: Exception) -> bool:
     if getattr(getattr(err, "response", None), "status_code", None) == 404:
         return True
     text = str(err).lower()
+    if "private video" in text:   # здесь тоже есть «sign in», но дело не в нас: видео закрыл автор
+        return True
     if any(x in text for x in ("try again", "rate-limit", "captcha", "sign in", "not a bot")):
         return False
-    return any(x in text for x in ("video unavailable", "private video", "has been removed", "video is not available", "http error 404"))
+    return any(x in text for x in ("video unavailable", "has been removed", "video is not available", "http error 404"))
 
 
 class SpotifySource(Source):

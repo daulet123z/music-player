@@ -150,6 +150,17 @@ def test_cancel_stops_the_current_one(manager):
     assert library.downloaded_keys() == {("fake", "9")} and not m.last_errors
 
 
+def test_cancel_removes_leftovers(manager):
+    m, source, library = manager
+    m.folder.joinpath("fake", "0").mkdir(parents=True)
+    part = m.folder / "fake" / "0" / "recording.webm.part"   # у Spotify файл зовётся не по id песни
+    part.write_bytes(b"1")
+    source.slow = 0.3
+    m.enqueue([t(0)])
+    m.cancel_all()
+    assert wait(lambda: m._current is None) and not part.exists()
+
+
 def test_full_disk(manager, monkeypatch):
     m, source, library = manager
     said = []
@@ -366,4 +377,5 @@ def test_deleted_recording_is_replaced_once():
     with pytest.raises(NotFound):
         source.resolve(song)
     assert source.known_match(song).id == "old"
+    assert _gone(RuntimeError("Private video. Sign in if you've been granted access to this video"))
     assert not _gone(RuntimeError("Video unavailable. This content isn't available, try again later."))

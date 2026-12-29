@@ -515,16 +515,23 @@ def remove_from_playlist(playlist_id: int, rows_json: str, keys_json: str = "[]"
         _db(lambda: _library.remove_from_playlist(pid, rows))
 
 
-def _save_remote(remote: RemotePlaylist) -> dict:
+def _save_remote(remote: RemotePlaylist, refreshing: bool = False) -> dict:
     """Импортированный плейлист — в базу; уже был — обновить, а не плодить копии
-    (название не трогаем: его могли переименовать). Как на ПК."""
+    (название не трогаем: его могли переименовать). Как на ПК, но без вопроса: песни,
+    которых на площадке нет, остаются в конце — их мог добавить сам человек."""
     def save():
         pid = _library.find_remote_playlist(remote.source, remote.id)
         created = pid is None
+        if created and refreshing:
+            raise ValueError("Плейлист удалили, пока он обновлялся")
         if created:
             pid = _library.create_playlist(remote.title, remote=(remote.source, remote.id))
-        _library.replace_playlist_tracks(pid, remote.tracks)
-        return {"id": pid, "title": remote.title, "count": len(remote.tracks),
+        tracks = list(remote.tracks)
+        if not created and not _library.playlist_synced(pid):
+            there = {_key(t) for t in tracks}
+            tracks += [t for t in _library.playlist_tracks(pid) if _key(t) not in there]
+        _library.replace_playlist_tracks(pid, tracks)
+        return {"id": pid, "title": remote.title, "count": len(tracks),
                 "skipped": remote.skipped, "created": created}
     return _db(save)
 
@@ -543,7 +550,7 @@ def refresh_playlist(playlist_id: int) -> str:
     if not remote:
         raise ValueError("Этот плейлист не с площадки")
     source, ref = remote
-    return _dumps(_save_remote(_source(source).get_playlist(ref)))
+    return _dumps(_save_remote(_source(source).get_playlist(ref), refreshing=True))
 
 
 def _open_link(text: str):

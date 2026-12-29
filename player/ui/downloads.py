@@ -232,10 +232,16 @@ class DownloadManager(QObject):
 
     def _drop_cancelled(self, track: Track) -> None:
         self._cancelled = None
-        for part in self.folder.rglob(f"*{track.id}.*") if self.folder.exists() else ():
-            if ".part" in part.name or part.name.endswith(".ytdl"):   # обрывок
-                self._delete_file(part)
+        self.delete_parts()
         self._start_next()
+
+    def delete_parts(self) -> None:
+        """Стереть обрывки. Качаем по одной песне, так что ничьих нужных среди них нет."""
+        if self._current is not None and self._cancelled is self._current:
+            return   # ещё останавливается — сотрём, когда остановится
+        for part in list(self.folder.rglob("*")) if self.folder.exists() else ():
+            if ".part" in part.name or part.name.endswith(".ytdl"):
+                self._delete_file(part)
 
     def _emit_status(self) -> None:
         if self._current is None or self._cancelled is self._current:
