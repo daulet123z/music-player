@@ -484,6 +484,8 @@ class TrackList(QListWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.scheduleDelayedItemsLayout()   # сам Qt раскладывает строки заново, только если сменилась высота
         self._schedule_covers()
 
     def showEvent(self, event) -> None:

@@ -482,3 +482,37 @@ def test_panel_in_narrow_window_is_temporary(window, monkeypatch):
     window.resize(1300, 700)
     wait(lambda: False, 0.05)
     assert asked and not window.queue_panel.isHidden()
+
+
+def test_rows_follow_the_width(app):
+    from player.ui.images import ImageLoader
+    box = TrackList(ImageLoader())
+    box.set_tracks([t(i) for i in range(100)])
+    box.resize(900, 400)
+    box.show()
+    wait(lambda: False, 0.05)
+    box.resize(500, 400)
+    wait(lambda: False, 0.05)
+    assert box.visualItemRect(box.item(0)).width() <= box.viewport().width()
+
+
+def test_play_command_does_not_wake_the_previous_song(window, monkeypatch):
+    calls = []
+    window.engine.set_paused(True)
+    monkeypatch.setattr(type(window.engine), "finished", property(lambda self: False))
+    monkeypatch.setattr(window.engine, "set_paused", calls.append)
+    window.source.slow = 0.3
+    window.play_track(t(2))
+    window._pause_loading(True)
+    window._pause_loading(False)
+    assert calls == [True]
+
+
+def test_break_after_seeking_back_is_still_a_break(window, monkeypatch):
+    went = []
+    monkeypatch.setattr(window, "_advance", went.append)
+    monkeypatch.setattr(mw, "online", lambda: False)
+    window.track, window._loading, window._song_length = t(1), False, 120.0
+    window._retried_request, window._retried_at, window._last_position = window._play_request, 80.0, 20.0
+    window._on_track_ended("eof")
+    assert wait(lambda: "Нет интернета" in window.statusBar().currentMessage()) and not went

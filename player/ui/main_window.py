@@ -227,9 +227,11 @@ class MainWindow(QMainWindow):
         self._errors_in_row = 0           # защита от бесконечного пропуска битых треков
         self._retried_request = -1        # номер запуска, который уже повторяли после ошибки
         self._retried_at = 0.0            # с какого места повторяли
+        self._was_paused = False          # прежняя песня стояла на паузе, когда выбрали новую
         self._pause_wanted = False        # паузу нажали, пока песня грузилась
         self._engine_serial = 0           # какой файл mpv мы запустили последним (Engine.serial)
         self._song_length = 0.0           # длина играющей: в конце песни mpv её уже не помнит
+        self._last_reason = ""            # чем закончилась играющая: "eof" — доиграла
         self._seek_target: float | None = None  # куда перемотали, пока оттуда не пришло место
         self._saved_position = 0.0        # какое место уже в базе
         self._saved_queue: list[Track] | None = None  # какая очередь уже в базе
@@ -1625,7 +1627,7 @@ class MainWindow(QMainWindow):
             return
         if reason == "eof" and self.track is not None and self.track.source != "local" \
                 and self._song_length - max(self._last_position, self._seek_target or 0) > CUT_SHORT \
-                and not (self._retried_request == self._play_request and self._last_position - self._retried_at < 2):
+                and not (self._retried_request == self._play_request and abs(self._last_position - self._retried_at) < 2):
             # Оборвалась связь: для mpv это тоже «файл кончился». А если и повтор кончился тут же —
             # значит, песня и правда короче, чем заявлено.
             reason = "error"
@@ -1681,6 +1683,7 @@ class MainWindow(QMainWindow):
 
     def _advance(self, reason: str) -> None:
         """Дальше по очереди: трек доиграл (eof) или не открылся (error)."""
+        self._last_reason = reason
         if reason == "error":
             self._errors_in_row += 1
             if self._errors_in_row >= max(len(self.queue), 1):
@@ -1777,6 +1780,7 @@ class MainWindow(QMainWindow):
                 self._pause_loading(True)
             elif self.track is not None and self.engine.finished:
                 self._pause_wanted = True   # ждали сеть — появится, и песня откроется, но не заиграет
+                self._autoplay_play_when_ready = False   # и то, что ещё подбирается, — тоже
             elif self.track is not None and not self.engine.paused:
                 self.engine.toggle_pause()
         self.media_keys = GlobalMediaKeys({
@@ -1787,7 +1791,8 @@ class MainWindow(QMainWindow):
         # громкости и виджетов рабочего стола, и их кнопки.
         def play() -> None:
             if self._loading:
-                self._pause_loading(False)
+                if self._pause_wanted:
+                    self._pause_loading(False)
             elif self.track is None or self.engine.paused or self.engine.finished or self._resume_position is not None:
                 self.toggle_pause()
 
@@ -1796,6 +1801,7 @@ class MainWindow(QMainWindow):
                 self._pause_loading(True)
             elif self.track is not None and self.engine.finished:
                 self._pause_wanted = True
+                self._autoplay_play_when_ready = False   # и то, что ещё подбирается, — тоже
             elif self.track is not None and not self.engine.paused:
                 self.engine.toggle_pause()
 
@@ -1861,7 +1867,8 @@ class MainWindow(QMainWindow):
         if self.track is not None:
             mini.set_track(self.track.title, self.track.artist)
             self._load_mini_cover(self.track)
-        mini.set_playing(self.track is not None and not self.engine.paused and not self.engine.finished)
+        mini.set_playing(not self._pause_wanted if self._loading else
+                         self.track is not None and not self.engine.paused and not self.engine.finished)
         mini.set_duration(self.position_slider.maximum() / 1000 if self.position_slider.isEnabled() else 0)
         mini.set_position(self.position_slider.value() / 1000)
 
@@ -2804,7 +2811,13 @@ class MainWindow(QMainWindow):
         if not quiet:
             self.statusBar().showMessage(f"{source.title}: синхронизирую плейлисты…")
         login, mark = self._login_changes.get(name, 0), self.library.sync_mark()
-        run_in_background(source.get_account_playlists,
+
+        def load() -> tuple:
+            remotes, failed = source.get_account_playlists()
+            if failed and not remotes:   # SoundCloud без сети не ругается, а просто ничего не отдаёт
+                raise RuntimeError("площадка не ответила — проверь интернет")
+            return remotes, failed
+        run_in_background(load,
                           lambda result: self._on_account_synced(name, *result, login, mark),
                           lambda error: self._on_account_sync_failed(name, error, login))
 
@@ -3262,6 +3275,8 @@ class MainWindow(QMainWindow):
             # по пробелу/Play он продолжит с того же места.
             self.track = current.track
             self._resume_position = self.library.get_setting("position", 0.0) or None
+            if listened(self._resume_position or 0, self.track.duration):
+                self._noted_request = self._play_request   # уже записана в прошлый раз
             self._show_track_info(self.track)
             self.time_label.setText(fmt(self._resume_position or 0))
             self.duration_label.setText(fmt(self.track.duration or 0))
@@ -3423,7 +3438,10 @@ class MainWindow(QMainWindow):
         self._resume_position = None
         self._last_position = start or 0.0
         self._seek_target = None
+        if not self._loading:
+            self._was_paused = self.engine.paused
         self._play_request += 1
+        self._last_reason = ""
         if noted:
             self._noted_request = self._play_request
         request = self._play_request
@@ -3537,7 +3555,7 @@ class MainWindow(QMainWindow):
     def _pause_loading(self, on: bool) -> None:
         """Пауза, пока песня грузится: прежняя замолкает сразу, новая откроется, но не заиграет."""
         self._pause_wanted = on
-        if not self.engine.finished:
+        if not self.engine.finished and (on or not self._was_paused):   # прежнюю, стоявшую на паузе, не включаем
             self.engine.set_paused(on)
         self._update_play_icon(on)
 
@@ -3559,6 +3577,8 @@ class MainWindow(QMainWindow):
             self.engine.seek_to(seconds)
         elif self._resume_position is not None or self.engine.finished:
             # Ничего не играет: ждём сеть, нет звука, очередь кончилась. Play начнёт отсюда.
+            if self._resume_position is None and self._last_reason == "eof":
+                self._noted_request = -1   # доиграла и запускается снова — новое прослушивание
             self._resume_position = self._last_position = seconds
             self.time_label.setText(fmt(seconds))
         else:
