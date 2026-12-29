@@ -61,7 +61,7 @@ fun DownloadsScreen() {
     LazyColumn(Modifier.fillMaxSize()) {
         item { ScreenTitle("Скачанное") }
         item {
-            Text("${tracks.size} треков • ${formatSize(size)} • играют без интернета",
+            Text("${tracks.size} ${tracksWord(tracks.size)} • ${formatSize(size)} • играют без интернета",
                  color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
             Row(Modifier.fillMaxWidth().clickable { Downloads.setWifiOnly(context, !Downloads.wifiOnly) }
                     .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -124,7 +124,7 @@ fun DownloadsScreen() {
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Удалить всё скачанное?") },
-        text = { Text("${tracks.size} треков (${formatSize(size)}) удалятся с телефона. В плейлистах они останутся и будут играть из интернета.") },
+        text = { Text("${tracks.size} ${tracksWord(tracks.size)} (${formatSize(size)}) удалятся с телефона. В плейлистах они останутся и будут играть из интернета.") },
         confirmButton = {
             TextButton(onClick = {
                 confirmDelete = false

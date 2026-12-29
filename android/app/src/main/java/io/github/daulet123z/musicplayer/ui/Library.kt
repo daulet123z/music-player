@@ -199,7 +199,7 @@ fun LibraryScreen(state: LibraryState) {
         LibraryStore.changed()
         val verb = if (result.created) "Добавлен" else "Обновлён"
         val skipped = if (result.skipped > 0) " (недоступных пропущено: ${result.skipped})" else ""
-        Toast.makeText(context, "$verb «${result.title}»: ${result.count} треков$skipped", Toast.LENGTH_LONG).show()
+        Toast.makeText(context, "$verb «${result.title}»: ${result.count} ${tracksWord(result.count)}$skipped", Toast.LENGTH_LONG).show()
     }
 }
 
@@ -539,7 +539,7 @@ fun TrackMenuSheet() {
             ) { openInSoundCloud() }
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(playlists, key = { it.id }) { p ->
-                    MenuItem(AppIcons.Playlist, p.name, "${p.count} треков • ${kindTitle(p)}") { addTo(p.id, p.name); TrackMenu.close() }
+                    MenuItem(AppIcons.Playlist, p.name, "${p.count} ${tracksWord(p.count)} • ${kindTitle(p)}") { addTo(p.id, p.name); TrackMenu.close() }
                 }
             }
         }
