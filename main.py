@@ -114,8 +114,16 @@ def main() -> None:
         # Плеер уже работает (или ещё грузится, или спрятан в трее) — показываем
         # его, а файл из командной строки открываем в нём же. Второй не запускаем,
         # даже если не дождались ответа.
-        send_to_running(f"open\t{file_arg}" if file_arg else "show", wait=30)
-        sys.exit(0)
+        # Прежний как раз закрывается — ждём, пока он уйдёт, и запускаемся сами.
+        message, end = f"open\t{file_arg}" if file_arg else "show", time.monotonic() + 30
+        while True:
+            if send_to_running(message):
+                sys.exit(0)
+            if is_first_instance():
+                break
+            if time.monotonic() > end:
+                sys.exit(0)
+            time.sleep(0.3)
     # Только теперь, когда ясно, что мы — единственный плеер: журнал открывается
     # на перезапись, и второй запуск не должен стирать журнал первого.
     redirect_output_to_log("player.log")
@@ -131,8 +139,11 @@ def main() -> None:
     # ярлыку, пока плеер грузится, запустил бы второй плеер. Пришедшие сейчас
     # сообщения Qt отдаст только в app.exec() — окно к тому времени уже есть
     # (on_message берёт window в момент вызова, а не создания).
-    server = InstanceServer(on_message)  # noqa: F841 — живёт, пока работает программа
+    server = InstanceServer(on_message)
 
+    # Фоновые дела почти всё время ждут сеть. По умолчанию их идёт не больше, чем ядер (четыре):
+    # пока обновлялись плейлисты и качалась песня, выбранная ждала бы своей очереди.
+    QThreadPool.globalInstance().setMaxThreadCount(32)
     apply_dark_theme(app)
     data_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
     library = Library(data_dir / "library.db")
@@ -152,6 +163,7 @@ def main() -> None:
         window.open_path(file_arg)
 
     code = app.exec()
+    server.close()   # на сообщения отвечать уже некому: новый запуск пусть не ждёт ответа
     library.close()
     finish(code)
 

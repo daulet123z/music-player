@@ -263,7 +263,10 @@ class ReportDialog(QDialog):
     # --- Отправка ---
 
     def _send(self) -> None:
-        text = self.edit.toPlainText().strip()[:2000]
+        text = self.edit.toPlainText().strip()
+        if len(text) > 2000:   # столько принимает сервер; молча отрезать конец нельзя
+            self._fail(f"Слишком длинно: {len(text)} из 2000 знаков. Сократи или отправь двумя обращениями")
+            return
         kind, contact, photos = self.kind, self.contact.text().strip(), list(self.photos)
         log = self.log if self.with_log.isChecked() else ""
         self._set_busy(True)

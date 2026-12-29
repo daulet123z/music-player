@@ -36,6 +36,7 @@ def browser(monkeypatch, tmp_path):
     monkeypatch.setattr(bl.tempfile, "mkdtemp", lambda prefix: str((tmp_path / (prefix + "1")).mkdir() or tmp_path / (prefix + "1")))
     started = []
     monkeypatch.setattr(bl.subprocess, "Popen", lambda args: started.append(args) or Process())
+    monkeypatch.setattr(bl, "_die_with_us", lambda process: None)
 
     def make(source, script):
         window = BrowserLogin(SITES[source], r"C:\x\chrome.exe", poll=0.001)

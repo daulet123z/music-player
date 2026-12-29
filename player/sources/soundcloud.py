@@ -588,6 +588,7 @@ class SoundCloudSource(Source):
     def logout(self) -> None:
         with self._auth_lock:
             self._access = self._refresh = ""
+            self._session_dead = False
         with self._lock:
             self._account, self._user_id = "", 0
 

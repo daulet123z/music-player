@@ -13,6 +13,7 @@ QNetworkAccessManager асинхронный САМ по себе — запро
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from typing import Callable
 
 from PySide6.QtCore import QObject, QStandardPaths, QUrl, Qt
@@ -60,6 +61,13 @@ def square(pixmap: QPixmap) -> QPixmap:
     return pixmap.copy(x, y, side, side)
 
 
+MEMORY_LIMIT = 100 * 1024 * 1024   # байты распакованных картинок
+
+
+def _size(pixmap: QPixmap) -> int:
+    return pixmap.width() * pixmap.height() * 4
+
+
 class ImageLoader(QObject):
     def __init__(self) -> None:
         super().__init__()
@@ -69,13 +77,16 @@ class ImageLoader(QObject):
         cache.setCacheDirectory(f"{cache_dir}/images")
         cache.setMaximumCacheSize(100 * 1024 * 1024)
         self._net.setCache(cache)
-        self._memory: dict[str, QPixmap] = {}
+        self._memory: OrderedDict[str, QPixmap] = OrderedDict()   # недавние — в конце
+        self._bytes = 0
         # url -> кто ждёт эту картинку. Если одна обложка нужна в поиске и в
         # очереди одновременно, качаем её один раз.
         self._waiting: dict[str, list[Callable[[QPixmap], None]]] = {}
         self._large: tuple[str, QPixmap] | None = None  # крупная — только последняя: они тяжёлые
 
     def cached(self, url: str) -> QPixmap | None:
+        if url in self._memory:
+            self._memory.move_to_end(url)
         return self._memory.get(url)
 
     def load(self, url: str, callback: Callable[[QPixmap], None]) -> None:
@@ -83,8 +94,8 @@ class ImageLoader(QObject):
         Если уже в памяти — сразу. При ошибке callback не вызывается."""
         if not url:
             return
-        if url in self._memory:
-            callback(self._memory[url])
+        if (ready := self.cached(url)) is not None:
+            callback(ready)
             return
         if url in self._waiting:
             self._waiting[url].append(callback)
@@ -136,6 +147,9 @@ class ImageLoader(QObject):
             return
         pixmap = square(pixmap)
         self._memory[url] = pixmap
+        self._bytes += _size(pixmap)
+        while self._bytes > MEMORY_LIMIT and len(self._memory) > 1:   # давние — есть на диске
+            self._bytes -= _size(self._memory.popitem(last=False)[1])
         for callback in callbacks:
             callback(pixmap)
 

@@ -16,19 +16,19 @@ from ..engine import Engine
 
 
 class EngineBridge(QObject):
-    position_changed = Signal(float)   # секунды
+    position_changed = Signal(float, int)   # секунды и номер файла (Engine.serial)
     duration_changed = Signal(float)   # секунды (0, если неизвестно)
     pause_changed = Signal(bool)
     volume_changed = Signal(float)
     idle_changed = Signal(bool)
-    track_ended = Signal(str)          # "eof" или "error"
+    track_ended = Signal(str)          # "eof", "error" или "audio"
 
     def __init__(self, engine: Engine) -> None:
         super().__init__()
         # mpv присылает None, когда файла нет (ещё не открыт или доиграл).
         # Такие значения не пересылаем: пусть окно показывает последний трек,
         # а не «00:00 / 00:00». Да и Signal(float) не принимает None.
-        engine.on_position(lambda v: v is not None and self.position_changed.emit(v))
+        engine.on_position(lambda v: v is not None and self.position_changed.emit(v, engine.serial))
         engine.on_duration(lambda v: v is not None and self.duration_changed.emit(v))
         engine.on_pause(lambda v: self.pause_changed.emit(bool(v)))
         engine.on_volume(lambda v: self.volume_changed.emit(v or 0.0))

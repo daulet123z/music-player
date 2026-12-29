@@ -103,6 +103,17 @@ def to_track(wrapper: dict | None) -> Track | None:
                  artists=tuple((name, "") for name in names))  # "" — страницу исполнителя ищем по имени
 
 
+def _gone(err: Exception) -> bool:
+    """Записи на площадке больше нет? С теми же словами YouTube отвечает и тогда, когда просто
+    просит подождать, — такие ответы не в счёт: иначе за час подобрали бы заново весь плейлист."""
+    if getattr(getattr(err, "response", None), "status_code", None) == 404:
+        return True
+    text = str(err).lower()
+    if any(x in text for x in ("try again", "rate-limit", "captcha", "sign in", "not a bot")):
+        return False
+    return any(x in text for x in ("video unavailable", "private video", "has been removed", "video is not available", "http error 404"))
+
+
 class SpotifySource(Source):
     name = "spotify"
     title = "Spotify"
@@ -151,25 +162,30 @@ class SpotifySource(Source):
         known = self.known_match(track)
         if known:
             return known
+        return self._search(track)
+
+    def _search(self, track: Track, without: Track | None = None) -> Track:
+        """Подобрать запись. without — эту не предлагать: её удалили."""
         # Сначала среди песен. Видео (клипы со вступлениями, перезаливы) и другие запросы —
         # пока не нашлась та, в которой нет сомнений. Не нашлась — лучшая из похожих.
         tracks: list[Track] = []
         found, value = None, 0.0
         for query, kind in ((q, k) for q in queries(track) for k in ("songs", "videos")):
-            tracks += self._sound.find(query, kind)
+            tracks += [t for t in self._sound.find(query, kind) if t != without]
             found, value = best(track, tracks)
             if value >= SURE:
                 break
         if self._spare and value < DOUBT:
             for query in queries(track)[:2]:
                 try:
-                    tracks += self._spare.search(query)
+                    tracks += [t for t in self._spare.search(query) if t != without]
                 except Exception as err:   # запасной не ответил — это не повод не играть найденное
                     print(f"Spotify: запасной поиск не удался: {type(err).__name__}: {err}")
                     break
             found, value = best(track, tracks)
         if found is not None and value >= GOOD:
-            self._remember(track, found, by_hand=False)
+            if without is None:
+                self._remember(track, found, by_hand=False)
             return found
         raise NotFound(f"Не нашёл «{track.title}». Правый клик по песне → «Выбрать другую запись»")
 
@@ -199,9 +215,30 @@ class SpotifySource(Source):
 
     # --- Звук и всё, что к нему относится — у той площадки, где нашли ---------------------------------
 
-    def resolve(self, track: Track, video: bool = False) -> Stream:
+    def _play(self, track: Track, action: Callable[[Track], Any]) -> Any:
+        """Сделать что-то с подобранной записью. Её удалили с площадки — один раз подобрать другую;
+        запомним новую, только когда она откроется."""
         found = self.match(track)
-        return self._players[found.source].resolve(found, video)
+        try:
+            return action(found)
+        except Exception as err:
+            if not _gone(err):
+                raise
+            with self._lock:
+                by_hand = (self._matches.get(track.id) or {}).get("by_hand")
+            if by_hand:
+                raise NotFound(f"Запись, которую ты выбрал для «{track.title}», удалили. "
+                               "Правый клик по песне → «Выбрать другую запись»") from err
+            try:
+                other = self._search(track, without=found)
+            except NotFound:
+                raise err from None
+            result = action(other)
+            self._remember(track, other, by_hand=False)
+            return result
+
+    def resolve(self, track: Track, video: bool = False) -> Stream:
+        return self._play(track, lambda found: self._players[found.source].resolve(found, video))
 
     def is_ready(self, track: Track, video: bool = False) -> bool:
         known = self.known_match(track)
@@ -226,8 +263,8 @@ class SpotifySource(Source):
 
     def download(self, track: Track, folder: Path, progress: Callable[[float], None]) -> Path:
         # Своя папка: та же песня, скачанная из YouTube Music, — другой файл, и удаляют их порознь.
-        found = self.match(track)
-        return self._players[found.source].download(found, folder / self.name / track.id, progress)
+        return self._play(track, lambda found: self._players[found.source].download(
+            found, folder / self.name / track.id, progress))
 
     def get_related(self, track: Track, limit: int = 20) -> list[Track]:
         found = self.match(track)

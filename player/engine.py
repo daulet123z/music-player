@@ -24,6 +24,7 @@ from .equalizer import EqualizerSettings, audio_filters
 from .sources import Stream
 
 FADE_STEP = 0.05     # с: громкость при переходе меняем 20 раз в секунду
+AUDIO_FAILED = -14   # MPV_ERROR_AO_INIT_FAILED
 SILENT_DB = -90.0    # ниже этого — уже не слышно
 
 
@@ -56,6 +57,7 @@ class Engine:
         self._fade_stop: threading.Event | None = None
         self._fade_thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self.serial = 0   # номер запущенного файла: место прежнего, пришедшее с опозданием, — не место нового
 
     def _new_player(self) -> mpv.MPV:
         # video=False: нам нужен только звук, окно видео mpv не откроет.
@@ -89,6 +91,16 @@ class Engine:
         """start — с какой секунды начать (продолжить после перезапуска плеера)."""
         self.finish_fade()
         self._load(self._mpv, stream, start)
+        self.serial += 1
+
+    def stop(self) -> None:
+        """Замолчать: новая песня не открылась, а прежняя уже не та, что на экране."""
+        self.finish_fade()
+        self._mpv.command("stop")
+
+    def set_paused(self, on: bool) -> None:
+        self.finish_fade()
+        self._mpv.pause = on
 
     def crossfade(self, stream: Stream, seconds: float) -> None:
         """Запустить stream, плавно сменив им текущий трек за seconds секунд.
@@ -105,6 +117,7 @@ class Engine:
         new.volume_gain = in_db
         new.pause = False
         self._load(new, stream, None)
+        self.serial += 1
         stop = threading.Event()
         self._fade_stop = stop
         self._fade_thread = threading.Thread(
@@ -287,7 +300,8 @@ class Engine:
         self._observe("idle-active", callback)
 
     def on_track_end(self, callback: Callable[[str], None]) -> None:
-        """Трек закончился сам: "eof" — доиграл, "error" — не смог играть.
+        """Трек закончился сам: "eof" — доиграл, "error" — не смог играть, "audio" —
+        играть некуда: наушники сели, монитор со звуком выключили.
 
         Почему не idle: idle ничего не говорит о ПРИЧИНЕ. А нам важно отличить
         «доиграл» (пора следующий) от «трек заменили новым» (ничего не делать).
@@ -305,6 +319,8 @@ class Engine:
         @player.event_callback("end-file")
         def handler(event) -> None:
             reason = reasons.get(event.data.reason)
+            if reason == "error" and event.data.error == AUDIO_FAILED:
+                reason = "audio"
             if reason and player is self._mpv:
                 for callback in self._end_callbacks:
                     callback(reason)

@@ -188,7 +188,7 @@ def test_offline_keeps_place_in_queue(monkeypatch, tmp_path):
         wait(lambda: False, 0.6)
         assert w.queue.current_row == 7 and w.track == t(7)
         started = []
-        monkeypatch.setattr(w, "play_track", lambda track, start=None: started.append((track, start)))
+        monkeypatch.setattr(w, "play_track", lambda track, start=None, again=False: started.append((track, start)))
         w._last_position = w._resume_position = 42.0
         source.up = True
         assert wait(lambda: started) and started[0] == (t(7), 42.0)

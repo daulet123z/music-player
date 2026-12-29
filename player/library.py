@@ -267,16 +267,20 @@ class Library:
         return row is not None
 
     def set_liked(self, track: Track, liked: bool) -> None:
+        self.set_liked_many([track], liked)
+
+    def set_liked_many(self, tracks: list[Track], liked: bool) -> None:
         # `with self._db` — транзакция: либо все команды внутри выполнятся,
-        # либо (при ошибке) ни одна.
+        # либо (при ошибке) ни одна. И запись на диск одна, а не на каждую песню.
         with self._db:
-            if liked:
-                self._save_track(track)
-                self._db.execute(
-                    "INSERT OR IGNORE INTO likes VALUES (?, ?, ?)", (track.source, track.id, time.time())
-                )
-            else:
-                self._db.execute("DELETE FROM likes WHERE source = ? AND id = ?", (track.source, track.id))
+            for track in tracks:
+                if liked:
+                    self._save_track(track)
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO likes VALUES (?, ?, ?)", (track.source, track.id, time.time())
+                    )
+                else:
+                    self._db.execute("DELETE FROM likes WHERE source = ? AND id = ?", (track.source, track.id))
 
     def liked_tracks(self) -> list[Track]:
         """Сначала новые — как «Понравившаяся музыка» в YouTube Music."""
@@ -328,6 +332,9 @@ class Library:
         """Взять перед загрузкой плейлистов с площадки и отдать в sync_playlists:
         плейлисты, которые изменили здесь за время загрузки, она не тронет."""
         return self._edits
+
+    def edited_since(self, playlist_id: int, mark: int) -> bool:
+        return self._edited_at.get(playlist_id, 0) > mark
 
     def _edited(self, playlist_id: int) -> None:
         self._edits += 1
@@ -384,8 +391,11 @@ class Library:
                     created += 1
                 else:
                     playlist_id = row[0]
-                    if since is not None and self._edited_at.get(playlist_id, 0) > since:
+                    if since is not None and self.edited_since(playlist_id, since):
                         seen.add(playlist_id)
+                        continue
+                    if self._own_songs(playlist_id, remote):
+                        seen.add(playlist_id)   # добавлен по ссылке, и в нём свои песни: площадка их стёрла бы
                         continue
                     if self._synced_unchanged(playlist_id, remote):
                         seen.add(playlist_id)
@@ -409,6 +419,13 @@ class Library:
                         self._db.execute("DELETE FROM playlists WHERE id = ?", (playlist_id,))
                         deleted += 1
         return SyncResult(created, updated, deleted, frozenset(changed))
+
+    def _own_songs(self, playlist_id: int, remote) -> bool:
+        """Плейлист не из аккаунта, и в нём есть песни, которых нет на площадке?"""
+        if self.playlist_synced(playlist_id):
+            return False
+        there = {(t.source, t.id) for t in remote.tracks}
+        return any((t.source, t.id) not in there for t in self.playlist_tracks(playlist_id))
 
     def _synced_unchanged(self, playlist_id: int, remote) -> bool:
         """Название, состав, порядок и данные треков — те же, что пришли?"""
@@ -641,12 +658,19 @@ class Library:
 
     def forget_download(self, track: Track) -> Path | None:
         """Убрать запись о скачанном; вернуть путь, чтобы вызывающий удалил файл."""
-        row = self._db.execute(
-            "SELECT path FROM downloads WHERE source = ? AND id = ?", (track.source, track.id)
-        ).fetchone()
+        return next(iter(self.forget_downloads([track])), None)
+
+    def forget_downloads(self, tracks: list[Track]) -> list[Path]:
+        """То же для многих — одной записью на диск."""
+        paths = []
         with self._db:
-            self._db.execute("DELETE FROM downloads WHERE source = ? AND id = ?", (track.source, track.id))
-        return Path(row[0]) if row else None
+            for track in tracks:
+                key = (track.source, track.id)
+                row = self._db.execute("SELECT path FROM downloads WHERE source = ? AND id = ?", key).fetchone()
+                if row:
+                    paths.append(Path(row[0]))
+                    self._db.execute("DELETE FROM downloads WHERE source = ? AND id = ?", key)
+        return paths
 
     def downloaded_keys(self) -> set[tuple[str, str]]:
         """(source, id) всех скачанных — чтобы быстро отметить их в списках."""

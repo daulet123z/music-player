@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -254,9 +254,20 @@ class TrackList(QListWidget):
         # Меню по правому клику строит окно (оно знает про плейлисты и лайки).
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
-    def set_tracks(self, tracks: list[Track], marked_row: int | None = None, markers: bool = False) -> None:
-        """Заполнить список заново. marked_row — строка играющего трека (▶ на обложке).
+    def set_tracks(self, tracks: list[Track], marked_row: int | None = None, markers: bool = False) -> bool:
+        """Заполнить список; False — песни те же, и сменилась только метка: строки,
+        выделение и прокрутка остались на месте. marked_row — строка играющего трека (▶ на обложке).
         markers оставлен для совместимости: метка теперь рисуется на обложке."""
+        shown = [self.item(row).data(TRACK_ROLE) for row in range(self.count())]
+        if shown and shown == tracks:
+            for row in range(self.count()):
+                item = self.item(row)
+                if item.data(MARK_ROLE) != (row == marked_row):
+                    item.setData(MARK_ROLE, row == marked_row)
+            return False
+        # Выделенное могло понадобиться открытому меню — вернём его: в «Скачанном» песни приходят по одной.
+        keys = {(t.source, t.id) for t in (self.item(i.row()).data(TRACK_ROLE) for i in self.selectedIndexes())}
+        current = shown[self.currentRow()] if 0 <= self.currentRow() < len(shown) else None
         scroll = self.verticalScrollBar().value()
         self.setUpdatesEnabled(False)  # не перерисовывать после каждой из тысяч строк
         self.clear()
@@ -270,9 +281,19 @@ class TrackList(QListWidget):
                 item.setToolTip(f"Альбом: {track.album}")
             self.addItem(item)
             self._set_cover(item, row, track)
+        if keys:
+            flags = QItemSelectionModel.SelectionFlag
+            blocked = self.blockSignals(True)
+            for row, track in enumerate(tracks):
+                if (track.source, track.id) in keys:
+                    self.item(row).setSelected(True)
+            if current in tracks:
+                self.selectionModel().setCurrentIndex(self.model().index(tracks.index(current), 0), flags.NoUpdate)
+            self.blockSignals(blocked)
         self.setUpdatesEnabled(True)
         self.verticalScrollBar().setValue(scroll)  # чтобы список не прыгал наверх
         self._schedule_covers()
+        return True
 
     # --- Ссылки на исполнителей ------------------------------------------------
 

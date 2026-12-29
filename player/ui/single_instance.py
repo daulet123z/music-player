@@ -37,8 +37,13 @@ def is_first_instance() -> bool:
         return True
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     _mutex = kernel32.CreateMutexW(None, False, "Local\\" + NAME)
-    return ctypes.get_last_error() != ERROR_ALREADY_EXISTS
+    if ctypes.get_last_error() != ERROR_ALREADY_EXISTS:
+        return True
+    kernel32.CloseHandle(_mutex)   # иначе чужой флажок держали бы и мы, и следующий запуск считал бы нас плеером
+    _mutex = None
+    return False
 
 
 def send_to_running(message: str, wait: float = 0.0) -> bool:

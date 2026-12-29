@@ -266,6 +266,11 @@ class LoginDialog(QDialog):
             self.easy.hide()
             self.login_btn.setDefault(True)
             self.resize(620, 560)
+            if source.name not in LOGIN_HELP:   # вручную сюда не войти
+                self.manual.hide()
+                self.login_btn.hide()
+                self._show_error(f"Для {source.title} нужен Chrome или Edge. Установи один из них и попробуй снова")
+                self.resize(520, 160)
         # Плеер закрывают посреди входа — окно браузера закрыть, иначе он будет его ждать.
         QApplication.instance().aboutToQuit.connect(self._close_window)
 

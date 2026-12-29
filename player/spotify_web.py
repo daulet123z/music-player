@@ -19,12 +19,11 @@ import os
 import subprocess
 import tempfile
 import time
-from ctypes import wintypes
 from typing import Any
 
 import requests
 
-from .browser_login import _free_port, _remove, _remove_old_profiles, find_browser
+from .browser_login import _die_with_us, _free_port, _remove, _remove_old_profiles, find_browser
 from .spotify_page import PAGE_TIMEOUT, QUERY_TIMEOUT, SITE, SignedOut, SpotifyPage, SpotifyWebError  # noqa: F401
 
 PROFILE_PREFIX = "musicplayer-web-"
@@ -229,36 +228,3 @@ class SpotifyWeb(SpotifyPage):
 
 
 # --- Чтобы невидимый браузер не остался без хозяина ---------------------------------------
-
-class _BasicLimits(ctypes.Structure):
-    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
-
-
-class _ExtendedLimits(ctypes.Structure):
-    _fields_ = [("Basic", _BasicLimits), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
-                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-
-def _die_with_us(process: subprocess.Popen):
-    """Плеер закрыли или он упал — Windows сама закроет и этот браузер: он в «задании»
-    (job object), которое держим мы. Окна у него нет, руками его не закрыть."""
-    if os.name != "nt":
-        return None
-    kernel = ctypes.windll.kernel32
-    kernel.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    job = kernel.CreateJobObjectW(None, None)
-    limits = _ExtendedLimits()
-    limits.Basic.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if job and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
-            and kernel.AssignProcessToJobObject(job, int(process._handle)):
-        return job
-    if job:
-        kernel.CloseHandle(job)
-    return None

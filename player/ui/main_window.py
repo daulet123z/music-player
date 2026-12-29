@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import random
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -101,6 +102,9 @@ LYRICS_SHIFT_STEP = 0.5  # шаг сдвига текста песни, с
 LYRICS_SHIFT_MAX = 30.0
 NETWORK_POLL_MS = 5000   # пропал интернет — как часто проверять, не появился ли
 NETWORK_WAIT = 600       # с: сколько ждать, чтобы продолжить песню самим
+CUT_SHORT = 10         # с: песня «кончилась» раньше настолько — это обрыв связи
+SAVE_PLACE_EVERY = 15  # с: как часто записывать место в песне, пока она играет
+NARROW = 1200          # точек: уже — прячем панель справа и ползунок громкости
 RESTART_AFTER = 3      # «предыдущий» позже 3 с от начала = перемотать текущий в начало
 NOW_PLAYING_ICON = 48  # обложка в панели плеера
 
@@ -222,6 +226,12 @@ class MainWindow(QMainWindow):
         self._loading = False             # идёт resolve — конец старого трека игнорируем
         self._errors_in_row = 0           # защита от бесконечного пропуска битых треков
         self._retried_request = -1        # номер запуска, который уже повторяли после ошибки
+        self._retried_at = 0.0            # с какого места повторяли
+        self._pause_wanted = False        # паузу нажали, пока песня грузилась
+        self._engine_serial = 0           # какой файл mpv мы запустили последним (Engine.serial)
+        self._song_length = 0.0           # длина играющей: в конце песни mpv её уже не помнит
+        self._saved_position = 0.0        # какое место уже в базе
+        self._saved_queue: list[Track] | None = None  # какая очередь уже в базе
         self._last_position = 0.0         # позиция текущего трека — для повтора с того же места
         self._lyrics_track: Track | None = None  # чей текст показан (или грузится) в панели
         self._lyrics_loading: set = set()        # чей текст сейчас ищется в сети
@@ -234,12 +244,12 @@ class MainWindow(QMainWindow):
         self._preparing = 0               # сколько «догадок» (_prepare) грузится сейчас
         self._resume_position: float | None = None  # где остановились в прошлый раз
         self._playlist_id: int | None = None        # плейлист, открытый на странице
+        self._shown_playlist: int | None = None     # какой сейчас нарисован: у другого — прокрутка с начала
         self._playlist_cover_url = ""
-        # Страница исполнителя: стопка шагов, откуда пришли и номер запроса
-        # (ответ на устаревший запрос — пользователь уже ушёл — выбрасываем).
+        self._narrow = False                        # окно узкое: панель справа спрятана
+        # Страница исполнителя: стопка шагов и откуда пришли.
         self._browse_stack: list[BrowseState] = []
         self._browse_origin = PAGE_SEARCH
-        self._browse_request = 0
         self._browse_cover_url = ""
         self._closing = False
         self.tray: TrayIcon | None = None  # значок в трее — создаётся в _setup_tray
@@ -263,6 +273,7 @@ class MainWindow(QMainWindow):
         # Автоплей: от какого трека уже подбирали похожие (чтобы не спрашивать
         # дважды) и надо ли сразу играть, когда они придут (очередь уже кончилась).
         self._autoplay_seed: str | None = None
+        self._autoplay_waiting: str | None = None   # от какого трека ответ ещё не пришёл
         self._autoplay_play_when_ready = False
         # Играет радио: очередь продолжается похожими, даже если автоплей выключен.
         # Сбрасывается, когда очередь заменили чем-то другим (плейлист, очистка).
@@ -371,6 +382,11 @@ class MainWindow(QMainWindow):
         # («Загрузка…», «Автоплей…») его не затирают.
         self.download_label = QLabel()
         self.statusBar().addPermanentWidget(self.download_label)
+        self.cancel_downloads_btn = QToolButton(text="Отменить", objectName="CancelDownloads")
+        self.cancel_downloads_btn.setToolTip("Остановить скачивание. Уже скачанное останется")
+        self.cancel_downloads_btn.clicked.connect(self.cancel_downloads)
+        self.cancel_downloads_btn.hide()
+        self.statusBar().addPermanentWidget(self.cancel_downloads_btn)
         self.downloads.status.connect(self._on_download_status)
         self.downloads.changed.connect(self._on_downloads_changed)
 
@@ -1034,6 +1050,18 @@ class MainWindow(QMainWindow):
             self._set_panel_visible(True)
             self._show_panel_tab(1)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        narrow = self.width() < NARROW
+        if narrow == self._narrow or not hasattr(self, "queue_panel"):
+            return
+        # В узком окне страница важнее панели справа, а название песни — громкости (её меняют Ctrl+↑/↓).
+        # Выбор человека не трогаем: станет широким — всё вернётся.
+        self._narrow = narrow
+        self.queue_panel.setHidden(narrow or not self._panel_visible[self._panel_place()])
+        for widget in (self.volume_icon, self.volume_slider, self.open_btn):
+            widget.setHidden(narrow)
+
     def _panel_place(self) -> str:
         return "now" if self.pages.currentIndex() == PAGE_NOW else "other"
 
@@ -1336,6 +1364,8 @@ class MainWindow(QMainWindow):
         if opened and self.queue_panel.isHidden():
             self._show_panel_tab(0)
         self._set_panel_visible(self._panel_visible[self._panel_place()])
+        if self._narrow:
+            self.queue_panel.hide()
         self._sync_page_video()
         if page == PAGE_HOME:
             self.load_home()
@@ -1513,9 +1543,15 @@ class MainWindow(QMainWindow):
         self.bridge.idle_changed.connect(self._on_idle)
         self.bridge.track_ended.connect(self._on_track_ended)
 
-    def _on_position(self, seconds: float) -> None:
+    def _on_position(self, seconds: float, serial: int | None = None) -> None:
+        if serial is not None and serial != self._engine_serial:
+            return  # место прежней песни, застрявшее в очереди сигналов
         if not self._loading:
             self._last_position = seconds
+            if abs(seconds - self._saved_position) > SAVE_PLACE_EVERY:
+                self._save_place()   # выключат компьютер — песня продолжится почти отсюда
+            if self._retried_request == self._play_request and seconds > self._retried_at + 30:
+                self._retried_request = -1   # после повтора играет уже полминуты: следующий сбой — новый
             self._note_listened(seconds)
             if self._lyrics_track is not None and self._lyrics_track == self.track:
                 self.lyrics_view.set_position(seconds)
@@ -1543,6 +1579,8 @@ class MainWindow(QMainWindow):
         if self.mini is not None:
             self.mini.set_duration(seconds)
         if seconds > 0:
+            if not self._loading:
+                self._song_length = seconds
             self._errors_in_row = 0  # трек реально заиграл
             self._offline_since = None
 
@@ -1567,6 +1605,15 @@ class MainWindow(QMainWindow):
             # Старый трек доиграл, пока грузился выбранный пользователем новый.
             # Если сейчас переключиться дальше по очереди — перебьём его выбор.
             return
+        if reason == "audio":
+            # Играть некуда — песня ни при чём: остаёмся на ней, иначе пролистали бы всю очередь.
+            self._resume_position = self._last_position
+            self._update_play_icon(True)
+            self.statusBar().showMessage("Нет устройства для звука. Подключи наушники или колонки и нажми Play.")
+            return
+        if reason == "eof" and self.track is not None and self.track.source != "local" \
+                and self._song_length - self._last_position > CUT_SHORT:
+            reason = "error"   # оборвалась связь: для mpv это тоже «файл кончился»
         if reason == "error" and self.track is not None and self._retried_request != self._play_request:
             # Первая ошибка этого трека: часто виноват сам поток (ссылка протухла,
             # YouTube отклонил именно её). Берём свежую ссылку и пробуем ещё раз
@@ -1590,7 +1637,11 @@ class MainWindow(QMainWindow):
             return
         # Остаёмся на этой песне и на этом месте; Play тоже продолжит отсюда.
         self._resume_position = self._last_position
+        self.position_slider.setValue(int(self._last_position * 1000))
         self._update_play_icon(True)
+        if self._pause_wanted:
+            self.statusBar().showMessage("Нет интернета. Появится — нажми Play, песня продолжится с этого места.")
+            return
         if self._offline_since is None:
             self._offline_since = time.monotonic()
         if time.monotonic() - self._offline_since > NETWORK_WAIT:
@@ -1610,7 +1661,7 @@ class MainWindow(QMainWindow):
             else:
                 self._offline_since = None
                 position = self._resume_position or 0
-                self.play_track(self.track, start=position if position > 1 else None)
+                self.play_track(self.track, start=position if position > 1 else None, again=True)
         run_in_background(online, checked, lambda _: checked(False))
 
     def _advance(self, reason: str) -> None:
@@ -1620,8 +1671,12 @@ class MainWindow(QMainWindow):
             if self._errors_in_row >= max(len(self.queue), 1):
                 self.statusBar().showMessage("Не удалось воспроизвести ни один трек подряд — остановлено.")
                 return
+            if self._pause_wanted:   # нажали паузу, пока песня грузилась, — следующую сами не включаем
+                self._update_play_icon(True)
+                self.statusBar().showMessage("Песня не открылась.")
+                return
             self.statusBar().showMessage("Ошибка воспроизведения, пропускаю трек…", 5000)
-        track = self.queue.next(auto=True)
+        track = self.queue.next(auto=reason == "eof")   # не открылась — «повтор одной» её не повторяет
         if track is None:
             if reason == "eof" and self._autoplay_fetch(play_when_ready=True):
                 self.statusBar().showMessage("Подбираю похожие треки…")
@@ -1654,9 +1709,9 @@ class MainWindow(QMainWindow):
         track = self.track
         position = self._last_position  # где этот трек играл до ошибки
         self.sources[track.source].forget(track)
-        self.play_track(track, start=position if position > 1 else None, offline=False)
+        self.play_track(track, start=position if position > 1 else None, offline=False, again=True)
         # Запоминаем номер ЭТОГО запуска: если и он упадёт — повтора не будет.
-        self._retried_request = self._play_request
+        self._retried_request, self._retried_at = self._play_request, position
         self.statusBar().showMessage("Поток не открылся — пробую ещё раз со свежей ссылкой…")
 
     def _update_play_icon(self, show_play: bool) -> None:
@@ -1699,7 +1754,9 @@ class MainWindow(QMainWindow):
 
     def _setup_media_keys(self) -> None:
         def stop() -> None:  # «Стоп» = пауза: останавливать совсем незачем
-            if self.track is not None and not self.engine.paused and not self.engine.finished:
+            if self._loading:
+                self._pause_loading(True)
+            elif self.track is not None and not self.engine.paused and not self.engine.finished:
                 self.engine.toggle_pause()
         self.media_keys = GlobalMediaKeys({
             "play_pause": self.toggle_pause, "next": self.next_track,
@@ -1712,13 +1769,15 @@ class MainWindow(QMainWindow):
                 self.toggle_pause()
 
         def pause() -> None:
-            if self.track is not None and not self._loading and not self.engine.paused and not self.engine.finished:
+            if self._loading:
+                self._pause_loading(True)
+            elif self.track is not None and not self.engine.paused and not self.engine.finished:
                 self.engine.toggle_pause()
 
         def system_stop() -> None:  # «Стоп» из Windows/виджета: пауза и в начало трека
             pause()
             if self.track is not None and not self._loading and not self.engine.finished:
-                self.engine.seek_to(0)
+                self._seek_to(0)
             self._system_stopped = True
             self.system_media.set_state("stopped")
 
@@ -1760,11 +1819,11 @@ class MainWindow(QMainWindow):
             self.mini.seek.connect(self._mini_seek)
             self._sync_mini()
         pos = self.library.get_setting("mini_pos")
+        self.mini.adjustSize()   # до первого показа Qt считает его высоким, и он «не помещался» бы внизу
         if pos:
             self.mini.move(*pos)
         else:  # первый раз — в правый нижний угол экрана, над панелью задач
             area = self.screen().availableGeometry()
-            self.mini.adjustSize()
             self.mini.move(area.right() - self.mini.width() - 24, area.bottom() - self.mini.height() - 24)
         self._keep_on_screen(self.mini)
         self.mini.show()
@@ -1787,7 +1846,7 @@ class MainWindow(QMainWindow):
         def apply(pixmap: QPixmap) -> None:
             if self.track is track and self.mini is not None:
                 self.mini.set_cover(pixmap)
-        self.images.load(sized(track.thumbnail, 544), apply)
+        self.images.load(sized(track.thumbnail, 226), apply)
 
     @staticmethod
     def _keep_on_screen(widget: QWidget) -> None:
@@ -1810,11 +1869,12 @@ class MainWindow(QMainWindow):
 
     def _mini_seek(self, seconds: float) -> None:
         if self.track is not None and not self._loading and not self.engine.finished:
-            self.engine.seek_to(seconds)
+            self._seek_to(seconds)
 
     def show_window(self) -> None:
         self._hide_mini()
-        self.showNormal() if self.isMinimized() else self.show()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)   # showNormal снял бы и «развёрнуто»
+        self.show()
         self.raise_()
         self.activateWindow()
 
@@ -1937,7 +1997,8 @@ class MainWindow(QMainWindow):
             f"Найдено: {len(tracks)}. Двойной клик — играть, Ctrl+Enter — в очередь, правый клик — меню.", 8000
         )
         if tracks:
-            self.results_list.setFocus()
+            if self.search_edit.text().strip() == self._search_query:   # уже печатают следующий запрос — не мешаем
+                self.results_list.setFocus()
             self.results_list.setCurrentRow(0)
 
     def _on_search_failed(self, request: int, error: str) -> None:
@@ -1952,8 +2013,7 @@ class MainWindow(QMainWindow):
     # =========================================================================
 
     def set_liked(self, tracks: list[Track], liked: bool) -> None:
-        for track in tracks:
-            self.library.set_liked(track, liked)
+        self.library.set_liked_many(tracks, liked)
         self._refresh_liked()
         word = "Добавлено в понравившиеся" if liked else "Убрано из понравившихся"
         self.statusBar().showMessage(f"{word}: {len(tracks)} тр.", 3000)
@@ -1982,12 +2042,12 @@ class MainWindow(QMainWindow):
         playlist_id = self.library.create_playlist(name.strip())
         if tracks:
             self.library.add_to_playlist(playlist_id, tracks)
-        self._playlist_id = playlist_id
         if not tracks:
+            self._playlist_id = playlist_id
             # Создали кнопкой в меню — сразу открываем. Из меню трека — остаёмся,
             # где были (например, в результатах поиска).
             self.pages.setCurrentIndex(PAGE_PLAYLIST)
-        self._refresh_playlists()
+        self._refresh_playlists(reload_open=not tracks)
         self.statusBar().showMessage(f"Создан плейлист «{name.strip()}»", 3000)
 
     def open_on_platform(self, track: Track) -> None:
@@ -2042,23 +2102,24 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"В плейлист «{name}» добавлено: {len(tracks)} тр.", 3000)
 
     def rename_playlist(self) -> None:
-        if self._playlist_id is None:
+        playlist_id = self._playlist_id   # пока окно открыто, фоновый ответ может открыть другой плейлист
+        if playlist_id is None:
             return
-        current = next(n for pid, n, _ in self.library.playlists() if pid == self._playlist_id)
+        current = next(n for pid, n, _ in self.library.playlists() if pid == playlist_id)
         name, ok = QInputDialog.getText(self, "Переименовать плейлист", "Название:", text=current)
         if ok and name.strip():
-            self.library.rename_playlist(self._playlist_id, name.strip())
+            self.library.rename_playlist(playlist_id, name.strip())
             self._refresh_playlists()
 
     def delete_playlist(self) -> None:
-        if self._playlist_id is None:
+        playlist_id = self._playlist_id   # см. rename_playlist
+        if playlist_id is None:
             return
-        name = next(n for pid, n, _ in self.library.playlists() if pid == self._playlist_id)
+        name = next(n for pid, n, _ in self.library.playlists() if pid == playlist_id)
         answer = QMessageBox.question(self, "Удалить плейлист", f"Удалить плейлист «{name}»?")
         if answer == QMessageBox.StandardButton.Yes:
-            self.library.delete_playlist(self._playlist_id)
-            self._playlist_id = None
-            self._refresh_playlists()
+            self.library.delete_playlist(playlist_id)
+            self._refresh_playlists()   # открытого больше нет — выберет другой сам
 
     def remove_from_playlist(self) -> None:
         if self._playlist_id is not None and self._readonly_playlist_hint():
@@ -2207,6 +2268,9 @@ class MainWindow(QMainWindow):
             kind = f"Плейлист • {self._source_title(remote[0])} • добавлен тобой" if remote else "Плейлист"
         self.playlist_header.set_info(kind, name, tracks)
         self.playlist_tracks.set_tracks(tracks)
+        if self._playlist_id != self._shown_playlist:   # другой плейлист — с начала, а не с места прежнего
+            self._shown_playlist = self._playlist_id
+            self.playlist_tracks.scrollToTop()
         # «Обновить» имеет смысл только для плейлистов с площадки. Свой состав и
         # название синхронизированного ведёт площадка — менять их здесь нельзя.
         self.refresh_playlist_btn.setVisible(remote is not None)
@@ -2240,16 +2304,30 @@ class MainWindow(QMainWindow):
             self._load_remote_playlist(source, text.strip())
 
     def refresh_playlist(self) -> None:
-        remote = self._playlist_id is not None and self.library.playlist_remote(self._playlist_id)
+        playlist_id = self._playlist_id
+        remote = playlist_id is not None and self.library.playlist_remote(playlist_id)
         if remote:
-            self._load_remote_playlist(*remote)
+            mark = self.library.sync_mark()
+            self._load_remote_playlist(*remote, lambda loaded: self._on_playlist_refreshed(playlist_id, mark, loaded))
 
-    def _load_remote_playlist(self, source_name: str, ref: str) -> None:
+    def _on_playlist_refreshed(self, playlist_id: int, mark: int, remote: RemotePlaylist) -> None:
+        """Обновлённый — на место, а человека не дёргаем: он мог открыть другой, удалить этот или поменять его."""
+        if self._closing or all(pid != playlist_id for pid, _, _ in self.library.playlists()):
+            return
+        if self.library.playlist_synced(playlist_id) and self.library.edited_since(playlist_id, mark):
+            self.statusBar().showMessage(f"«{remote.title}» изменился, пока обновлялся, — попробуй ещё раз", 8000)
+            return
+        _, message = self._store_remote_playlist(remote)
+        self._refresh_playlists(reload_open=self._playlist_id == playlist_id)
+        self.statusBar().showMessage(message, 8000)
+
+    def _load_remote_playlist(self, source_name: str, ref: str,
+                              on_done: Callable[[RemotePlaylist], None] | None = None) -> None:
         self.statusBar().showMessage("Загружаю плейлист…")
         source = self.sources[source_name]
         run_in_background(
             lambda: source.get_playlist(ref),
-            self._on_remote_playlist_loaded,
+            on_done or self._on_remote_playlist_loaded,
             lambda error: self.statusBar().showMessage(f"Не удалось загрузить плейлист: {error}"),
         )
 
@@ -2268,11 +2346,25 @@ class MainWindow(QMainWindow):
         if playlist_id is None:
             playlist_id = self.library.create_playlist(remote.title, remote=(remote.source, remote.id))
             verb = "Добавлен в библиотеку"
-        self.library.replace_playlist_tracks(playlist_id, remote.tracks)
+        self.library.replace_playlist_tracks(playlist_id, remote.tracks + self._own_additions(playlist_id, remote))
         message = f"{verb}: «{remote.title}», {len(remote.tracks)} {tracks_word(len(remote.tracks))}"
         if remote.skipped:
             message += f" (недоступных пропущено: {remote.skipped})"
         return playlist_id, message
+
+    def _own_additions(self, playlist_id: int, remote: RemotePlaylist) -> list[Track]:
+        """Песни, которых на площадке нет: добавил сам или их убрал автор. Что с ними делать, знает только человек."""
+        if self.library.playlist_synced(playlist_id):
+            return []   # плейлист аккаунта ведёт площадка
+        there = {(t.source, t.id) for t in remote.tracks}
+        extra = [t for t in self.library.playlist_tracks(playlist_id) if (t.source, t.id) not in there]
+        if not extra:
+            return []
+        answer = QMessageBox.question(
+            self, "Обновить плейлист",
+            f"В плейлисте «{remote.title}» есть песни, которых на площадке нет: {len(extra)}.\n\n"
+            "Оставить их в конце списка?")
+        return extra if answer == QMessageBox.StandardButton.Yes else []
 
     def _add_to_library(self, remote: RemotePlaylist) -> None:
         """Добавить и остаться на той же странице: дальше, может, смотрят другие плейлисты."""
@@ -2340,9 +2432,12 @@ class MainWindow(QMainWindow):
             self.open_artist(track.source, artist_id, name)
 
     def _begin_browse(self) -> None:
-        if self.pages.currentIndex() != PAGE_ARTIST:
+        page = self.pages.currentIndex()
+        if page == PAGE_NOW:   # большой экран песни — поверх страницы, с которой его открыли
+            page = self._now_origin
+        if page != PAGE_ARTIST:
             # Пришли с обычной страницы — новая «стопка», «Назад» вернёт туда.
-            self._browse_origin = self.pages.currentIndex()
+            self._browse_origin = page
             self._browse_stack = []
 
     def open_artist(self, source_name: str, artist_id: str, name: str) -> None:
@@ -2353,7 +2448,8 @@ class MainWindow(QMainWindow):
         top = self._browse_stack[-1] if self._browse_stack else None
         if top and top.kind == "artist" and top.artist and top.source == source_name \
                 and artist_id and top.artist.id == artist_id:
-            return  # уже на его странице
+            self._open_page(PAGE_ARTIST)   # уже на его странице (или под большим экраном песни)
+            return
         state = BrowseState("artist", source_name, name)
         self._browse_stack.append(state)
         self._open_page(PAGE_ARTIST)
@@ -2388,26 +2484,26 @@ class MainWindow(QMainWindow):
                           lambda playlist: setattr(state, "playlist", playlist))
 
     def _browse_load(self, state: BrowseState, fn: Callable, store: Callable) -> None:
-        self._browse_request += 1
-        request = self._browse_request
+        def shown() -> bool:   # пока грузилось, могли уйти дальше или вернуться
+            return bool(self._browse_stack) and self._browse_stack[-1] is state
 
         def done(result) -> None:
             store(result)
-            if request == self._browse_request:
+            if shown():
                 self._render_browse()
 
         def failed(error: str) -> None:
             state.error = error.split(": ", 1)[-1] if error.startswith(("LookupError", "Exception")) else error
-            if request == self._browse_request:
+            if shown():
                 self._render_browse()
         run_in_background(fn, done, failed)
 
     def browse_back(self) -> None:
-        self._browse_request += 1  # то, что ещё грузится для текущего шага, уже не нужно
         if self._browse_stack:
             self._browse_stack.pop()
         if self._browse_stack:
             self._render_browse()
+            self.artist_tracks.scrollToTop()
         else:
             self._open_page(self._browse_origin)
 
@@ -2637,14 +2733,19 @@ class MainWindow(QMainWindow):
             "уберутся из меню. Скачанные треки останутся.")
         if answer != QMessageBox.StandardButton.Yes:
             return
-        source.logout()
-        self._login_changed(name)
-        self.vault.delete(name)
-        self.library.remove_synced_playlists(name)
-        self.library.set_setting(f"last_sync_{name}", None)
-        self._sync_detail[name] = ""
-        self._update_connection_card(name)
-        self._refresh_playlists()
+
+        def done(_=None) -> None:
+            if self._closing:
+                return
+            self._login_changed(name)
+            self.vault.delete(name)
+            self.library.remove_synced_playlists(name)
+            self.library.set_setting(f"last_sync_{name}", None)
+            self._sync_detail[name] = ""
+            self._update_connection_card(name)
+            self._refresh_playlists()
+        # Выход может ждать, пока обновится токен. Остальное — после него: иначе обновлённый вход записался бы обратно.
+        run_in_background(source.logout, done, done)
 
     def _login_changed(self, name: str) -> None:
         """Вошли или вышли: синхронизация, которая сейчас идёт, — уже не про этот вход."""
@@ -2719,6 +2820,7 @@ class MainWindow(QMainWindow):
         """Вставить после текущего и сразу играть первый (для поиска)."""
         if not tracks:
             return
+        self._radio_request += 1   # радио, которое ещё подбирается, этот выбор уже не перебьёт
         new = self.queue.insert_next(tracks)
         self.play_track(self.queue.jump(self.queue.entries.index(new[0])))
 
@@ -2727,6 +2829,8 @@ class MainWindow(QMainWindow):
         source — откуда список, для строки «Источник» над очередью."""
         if tracks and 0 <= start_row < len(tracks):
             self._radio = False
+            self._radio_request += 1
+            self._autoplay_play_when_ready = False
             self._queue_source = source
             self.play_track(self.queue.replace(tracks, start_row))
 
@@ -2758,6 +2862,7 @@ class MainWindow(QMainWindow):
 
     def play_from_queue(self, row: int) -> None:
         if 0 <= row < len(self.queue):
+            self._radio_request += 1
             self.play_track(self.queue.jump(row))
 
     def queue_remove_selected(self) -> None:
@@ -2784,6 +2889,7 @@ class MainWindow(QMainWindow):
         self.queue.clear()  # текущий трек доиграет, но дальше ничего не будет
         self._queue_source = ""
         self._radio = False
+        self._radio_request += 1
         self._refresh_queue()
 
     def set_shuffle(self, on: bool) -> None:
@@ -2798,8 +2904,8 @@ class MainWindow(QMainWindow):
         """Перерисовать очередь и сохранить её (чтобы пережила даже падение)."""
         selected = self.queue_list.currentRow()
         scroll = self.queue_list.verticalScrollBar().value()
-        self.queue_list.set_tracks([e.track for e in self.queue.entries], self.queue.current_row, markers=True)
-        if self.queue_list.count():
+        changed = self.queue_list.set_tracks([e.track for e in self.queue.entries], self.queue.current_row, markers=True)
+        if changed and self.queue_list.count():
             self.queue_list.setCurrentRow(min(max(selected, 0), self.queue_list.count() - 1))
             self.queue_list.clearSelection()
             self.queue_list.verticalScrollBar().setValue(scroll)  # setCurrentRow прокрутил к выделенной
@@ -2858,8 +2964,13 @@ class MainWindow(QMainWindow):
         removed = self.downloads.remove(tracks)
         self.statusBar().showMessage(f"Удалено скачанных: {removed}.", 4000)
 
+    def cancel_downloads(self) -> None:
+        left = self.downloads.cancel_all()
+        self.statusBar().showMessage(f"Скачивание остановлено, осталось нескачанных: {left}.", 5000)
+
     def _on_download_status(self, text: str) -> None:
         self.download_label.setText(text)
+        self.cancel_downloads_btn.setVisible(self.downloads.busy)
         self.download_label.setToolTip("\n".join(self.downloads.last_errors))
         if text and not self.downloads.busy:
             # Итог пачки («Скачано: 20») висит 10 с, потом исчезает.
@@ -2899,7 +3010,8 @@ class MainWindow(QMainWindow):
             "Из лайков и плейлистов они не пропадут — просто снова будут играть через интернет.",
         )
         if answer == QMessageBox.StandardButton.Yes:
-            self.remove_downloads(tracks)
+            self.downloads.cancel_all()   # иначе то, что ещё качается, появилось бы снова
+            self.remove_downloads(self.library.downloaded_tracks())
 
     # --- Радио -------------------------------------------------------------------
 
@@ -2960,11 +3072,15 @@ class MainWindow(QMainWindow):
         seed = self.track
         if not (self.autoplay_btn.isChecked() or self._radio) or seed is None or self.queue.repeat is not Repeat.OFF:
             return False  # с повтором очередь и так не кончается
+        if self.queue.current is None:
+            return False  # очередь очистили: к песне вне её похожие не нужны
+        if self._autoplay_seed == seed.id:
+            waiting = self._autoplay_waiting == seed.id   # уже спросили: ждём или ответ был и ничего не дал
+            self._autoplay_play_when_ready = waiting and (play_when_ready or self._autoplay_play_when_ready)
+            return waiting
         if play_when_ready:
             self._autoplay_play_when_ready = True
-        if self._autoplay_seed == seed.id:
-            return self._autoplay_play_when_ready  # уже спросили; ждём ответ
-        self._autoplay_seed = seed.id
+        self._autoplay_seed = self._autoplay_waiting = seed.id
         source = self.sources[seed.source]
         run_in_background(lambda: source.get_related(seed),
                           lambda tracks: self._on_related(seed, tracks),
@@ -2974,9 +3090,16 @@ class MainWindow(QMainWindow):
     def _on_related(self, seed: Track, tracks: list[Track]) -> None:
         if self._closing:
             return
+        mine = self._autoplay_waiting == seed.id
+        if mine:
+            self._autoplay_waiting = None
+        silent = mine and self._autoplay_play_when_ready and self.engine.finished and not self._loading
         if all(e.track != seed for e in self.queue.entries):
             # Пока подбирали, очередь заменили (включили плейлист, поиск…) —
             # похожие на старый трек в новую очередь не нужны.
+            if silent:
+                self._autoplay_play_when_ready = False
+                self.statusBar().showMessage("Очередь закончилась.", 5000)
             return
         known = {e.track.id for e in self.queue.entries}  # уже было в очереди — не повторяем
         fresh = [t for t in tracks if t.id not in known]
@@ -2984,6 +3107,8 @@ class MainWindow(QMainWindow):
             self._autoplay_play_when_ready = False
             if tracks:  # пустой ответ — источник не умеет (локальные файлы): молчим
                 self.statusBar().showMessage("Автоплей: новых похожих треков не нашлось.", 5000)
+            elif silent:
+                self.statusBar().showMessage("Очередь закончилась.", 5000)
             return
         self.queue.add(fresh)
         self.statusBar().showMessage(f"Автоплей: добавлено {len(fresh)} похожих на «{seed.title}».", 6000)
@@ -2998,7 +3123,9 @@ class MainWindow(QMainWindow):
     def _on_related_failed(self, seed: Track, error: str) -> None:
         if self._closing:
             return
-        self._autoplay_seed = None  # в следующий раз попробуем снова
+        if self._autoplay_waiting != seed.id:
+            return  # это был вопрос к прежней очереди
+        self._autoplay_seed = self._autoplay_waiting = None  # в следующий раз попробуем снова
         self._autoplay_play_when_ready = False
         self.statusBar().showMessage(f"Автоплей: не удалось подобрать похожие ({error}).", 6000)
 
@@ -3032,24 +3159,38 @@ class MainWindow(QMainWindow):
     # =========================================================================
 
     def _save_queue(self) -> None:
-        self.library.save_queue([e.track for e in self.queue.entries])
-        self.library.set_setting("queue_state", {
-            "current_row": self.queue.current_row,
-            "shuffle": self.queue.shuffle,
-            "repeat": self.queue.repeat.value,
-            "source": self._queue_source,
-        })
+        try:
+            tracks = [e.track for e in self.queue.entries]
+            if tracks != self._saved_queue:   # сменилась только играющая — тысячи песен заново не пишем
+                self.library.save_queue(tracks)
+                self._saved_queue = tracks
+            self.library.set_setting("queue_state", {
+                "current_row": self.queue.current_row,
+                "shuffle": self.queue.shuffle,
+                "repeat": self.queue.repeat.value,
+                "source": self._queue_source,
+            })
+            self._save_place()   # вместе с номером песни: место от другой песни хуже, чем никакого
+        except sqlite3.Error as err:   # место на диске кончилось — играть это не мешает
+            print(f"Очередь не сохранена: {err}")
+            self.statusBar().showMessage("На диске нет места — очередь не сохранена", 8000)
+
+    def _save_place(self) -> None:
+        if self._resume_position is not None:
+            position = self._resume_position          # трек так и не запускали после старта
+        elif self.engine.finished and not self._loading:
+            position = 0.0                            # доиграл — в следующий раз сначала
+        else:
+            position = self._last_position
+        self._saved_position = position
+        try:
+            self.library.set_setting("position", round(position, 2))
+        except sqlite3.Error as err:
+            print(f"Место в песне не сохранено: {err}")
 
     def _save_state(self) -> None:
         """При закрытии: очередь + где остановились + громкость."""
         self._save_queue()
-        if self._resume_position is not None:
-            position = self._resume_position          # трек так и не запускали после старта
-        elif self.engine.finished:
-            position = 0.0                            # доиграл — в следующий раз сначала
-        else:
-            position = self.engine.position or 0.0
-        self.library.set_setting("position", round(position, 2))
         self.library.set_setting("volume", self.volume_slider.value())
         self.library.set_setting("queue_visible", self._panel_visible["other"])
         self.library.set_setting("queue_visible_now", self._panel_visible["now"])
@@ -3070,7 +3211,7 @@ class MainWindow(QMainWindow):
         # setHidden, а не setVisible(True): до показа окна «видимых» виджетов нет.
         self._panel_visible = {"now": bool(self.library.get_setting("queue_visible_now", True)),
                                "other": bool(self.library.get_setting("queue_visible", True))}
-        self.queue_panel.setHidden(not self._panel_visible["other"])
+        self.queue_panel.setHidden(self._narrow or not self._panel_visible["other"])
         self.autoplay_btn.blockSignals(True)  # восстановление — не повод сразу подбирать
         self.autoplay_btn.setChecked(self.library.get_setting("autoplay", True))
         self.autoplay_btn.blockSignals(False)
@@ -3104,6 +3245,9 @@ class MainWindow(QMainWindow):
         if home_sources:
             self.set_home_source(home_source if home_source in home_sources else home_sources[0])
         self._start_account_sync()
+        QTimer.singleShot(5000, self.downloads.resume)   # что не успело скачаться в прошлый раз
+        # Windows выключают: closeEvent при этом не приходит.
+        QApplication.instance().commitDataRequest.connect(lambda _: self._closing or self._save_state())
 
     # =========================================================================
     # Текст песни
@@ -3183,7 +3327,7 @@ class MainWindow(QMainWindow):
         if self._resume_position is not None or self.engine.finished:
             self.play_track(self.track, start=seconds)  # ещё не играл после запуска / доиграл
         else:
-            self.engine.seek_to(seconds)
+            self._seek_to(seconds)
 
     # =========================================================================
     # Воспроизведение
@@ -3212,7 +3356,7 @@ class MainWindow(QMainWindow):
         self.cover_label.setPixmap(placeholder(NOW_PLAYING_ICON))
         if not track.thumbnail:
             return
-        url = sized(track.thumbnail, 544)  # крупнее — для чёткости на больших экранах
+        url = sized(track.thumbnail, 226)  # крупнее 48 точек — для чёткости на больших экранах
 
         def apply(pixmap: QPixmap) -> None:
             if self.track is track:  # пока грузилось, могли переключить трек
@@ -3231,10 +3375,15 @@ class MainWindow(QMainWindow):
         self.images.load_large(track.thumbnail, apply)
 
     def play_track(self, track: Track, start: float | None = None, offline: bool = True,
-                   crossfade: bool = False) -> None:
+                   crossfade: bool = False, again: bool = False) -> None:
         """Получить поток (в фоне — это может идти в сеть) и начать играть.
-        offline=False — не брать скачанный файл (повтор после ошибки: вдруг он битый)."""
+        offline=False — не брать скачанный файл (повтор после ошибки: вдруг он битый).
+        again — та же песня ещё раз после сбоя: нажатая тем временем пауза остаётся в силе."""
+        if not again:
+            self._pause_wanted = False
+            self._autoplay_seed = None   # ту же последнюю песню включили снова — подберём похожие снова
         self.track = track
+        self._song_length = 0.0
         self._resume_position = None
         self._last_position = start or 0.0
         self._play_request += 1
@@ -3253,8 +3402,13 @@ class MainWindow(QMainWindow):
         # Скачан — играем с диска: без сети и без ~5 с ожидания ссылки. Клип —
         # всё равно из сети: скачиваем только звук.
         path = self.library.download_path(track) if offline and not video else None
+
+        def load() -> Stream | None:
+            if request != self._play_request:
+                return None   # пока ждали свободный поток, выбрали другую: эта уже не нужна
+            return Stream(uri=str(path)) if path else source.resolve(track, video=video)
         run_in_background(
-            lambda: Stream(uri=str(path)) if path else source.resolve(track, video=video),
+            load,
             lambda stream: self._on_resolved(request, stream, start, crossfade),
             lambda error: self._on_resolve_failed(request, error),
         )
@@ -3266,13 +3420,16 @@ class MainWindow(QMainWindow):
         if stream.video and not self._video_mode:
             # Клип выключили, пока он грузился: играем из того же ответа только звук.
             stream = Stream(uri=stream.audio_uri or stream.uri, headers=stream.headers)
+        if self._pause_wanted:
+            self.engine.set_paused(True)   # до запуска: чтобы не прозвучало ни мгновения
         if crossfade:
             self.engine.crossfade(stream, self.sound.crossfade)  # сам сыграет обычно, если старый уже доиграл
         else:
             self.engine.play(stream, start=start)
+        self._engine_serial = self.engine.serial
         self._video_loaded = self.track if stream.video else None
         self._show_video_state()
-        if self.engine.paused:
+        if self.engine.paused and not self._pause_wanted:
             self.engine.toggle_pause()
         self.statusBar().clearMessage()
         if self._video_mode and not stream.video:
@@ -3281,6 +3438,7 @@ class MainWindow(QMainWindow):
     def _on_resolve_failed(self, request: int, error: str) -> None:
         if request != self._play_request or self._closing:
             return
+        self.engine.stop()   # прежняя песня ещё звучит, а на экране уже эта
         self._loading = False
         self._show_video_state()
         if error.startswith("NotFound: "):   # сеть есть, песни нет: повторять незачем
@@ -3299,8 +3457,8 @@ class MainWindow(QMainWindow):
         # Как в большинстве плееров: если трек играет больше 3 с, «назад»
         # сначала возвращает в его начало, и только повторное нажатие — к предыдущему.
         position = self.engine.position
-        if self.track and not self.engine.finished and position and position > RESTART_AFTER:
-            self.engine.seek_to(0)
+        if self.track and not self._loading and not self.engine.finished and position and position > RESTART_AFTER:
+            self._seek_to(0)
             return
         track = self.queue.previous()
         if track is not None:
@@ -3328,7 +3486,7 @@ class MainWindow(QMainWindow):
             else:
                 self.focus_search()      # нечего играть — предлагаем поискать
         elif self._loading:
-            return  # трек ещё грузится — пауза подождёт
+            self._pause_loading(not self._pause_wanted)
         elif self._resume_position is not None:
             self.play_track(self.track, start=self._resume_position)  # продолжить после перезапуска
         elif self.engine.finished:
@@ -3336,14 +3494,28 @@ class MainWindow(QMainWindow):
         else:
             self.engine.toggle_pause()
 
+    def _pause_loading(self, on: bool) -> None:
+        """Пауза, пока песня грузится: прежняя замолкает сразу, новая откроется, но не заиграет."""
+        self._pause_wanted = on
+        if not self.engine.finished:
+            self.engine.set_paused(on)
+        self._update_play_icon(on)
+
+    def _seek_to(self, seconds: float) -> None:
+        self._last_position = seconds   # перемотали к самому концу — это не обрыв связи
+        self.engine.seek_to(seconds)
+
     def seek_relative(self, seconds: float) -> None:
         if self.track is not None and not self.engine.finished:
+            if not self._loading:
+                self._last_position = max(0.0, self._last_position + seconds)
             self.engine.seek(seconds)
 
     def _on_position_released(self) -> None:
         # Срабатывает и после перетаскивания ручки, и после простого клика:
         # JumpSlider ставит ручку в точку клика и ведёт себя как «нажал-отпустил».
-        self.engine.seek_to(self.position_slider.value() / 1000)
+        self._seek_to(self.position_slider.value() / 1000) if not self._loading \
+            else self.engine.seek_to(self.position_slider.value() / 1000)
 
     def _on_volume_slider(self, value: int) -> None:
         self.engine.volume = value
@@ -3361,9 +3533,13 @@ class MainWindow(QMainWindow):
         # Сначала сохраняем (нужна позиция из ещё живого mpv), потом гасим mpv,
         # чтобы его поток не слал сигналы в удалённое окно. Запоздалые фоновые
         # ответы игнорируются по флагу _closing.
-        self._save_state()
-        self._hide_mini()  # заодно запомнит, где стоял мини-плеер
+        try:
+            self._save_state()
+            self._hide_mini()  # заодно запомнит, где стоял мини-плеер
+        except sqlite3.Error as err:   # нет места на диске — это не повод не закрыться
+            print(f"Состояние не сохранено: {err}")
         self._closing = True
+        self.downloads.close()
         self.media_keys.unregister()
         self.system_media.close()
         self.desktop_lyrics.clear()

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QRect, QSize, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QAbstractItemView, QListView, QListWidget, QListWidgetItem
 
@@ -165,7 +165,7 @@ class LyricsView(QListWidget):
         anim.valueChanged.connect(lambda c, row=row: self.item(row) and self.item(row).setForeground(c))
         anim.finished.connect(lambda row=row, a=anim: self._fades.get(row) is a and self._fades.pop(row))
         self._fades[row] = anim
-        anim.start()
+        anim.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)   # иначе копились бы с каждой строкой
 
     def _scroll_to_center(self, item: QListWidgetItem) -> None:
         bar = self.verticalScrollBar()

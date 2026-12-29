@@ -99,9 +99,10 @@ class PlayQueue:
         entry = self._entries.pop(row)
         i = self._order.index(entry.uid)
         del self._order[i]
-        if i < self._pos:
+        # Играющую уже убрали: _pos стоит на песне перед дырой, и если уходит и она — дыра сдвигается.
+        if i < self._pos or (i == self._pos and self._detached):
             self._pos -= 1
-        elif i == self._pos and not self._detached:
+        elif i == self._pos:
             self._pos -= 1
             self._detached = True
 

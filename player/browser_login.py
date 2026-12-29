@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -134,6 +136,7 @@ class BrowserLogin:
         self._http.trust_env = False   # к своему же компьютеру — мимо системного прокси
         self._base = ""
         self._process: subprocess.Popen | None = None
+        self._job = None
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -161,6 +164,7 @@ class BrowserLogin:
                 private, "--new-window", "--window-size=1000,800", self._site.start_url])
         except OSError as err:
             raise BrowserLoginError("Не получилось открыть браузер") from err
+        self._job = _die_with_us(self._process)
 
     def _wait(self, status: Callable[[str], None]) -> str:
         opened, silent, said = False, time.monotonic(), ""
@@ -168,7 +172,8 @@ class BrowserLogin:
             pages = self._pages()
             if not pages:
                 # Окна нет: ещё открывается, или его уже закрыли.
-                if opened and (self._process.poll() is not None or time.monotonic() - silent > 3):
+                # Ответа нет вовсе (None) — браузер задумался: ждём дольше, чем пустого списка.
+                if opened and (self._process.poll() is not None or time.monotonic() - silent > (30 if pages is None else 3)):
                     raise Cancelled("Окно входа закрыто")
                 if not opened and time.monotonic() - silent > 40:
                     raise BrowserLoginError("Браузер не открылся. Попробуй ещё раз")
@@ -188,11 +193,12 @@ class BrowserLogin:
                 status(text)
         raise Cancelled("Вход отменён")
 
-    def _pages(self) -> list[dict]:
+    def _pages(self) -> list[dict] | None:
+        """Открытые страницы; None — браузер не ответил."""
         try:
             targets = self._http.get(self._base + "/json/list", timeout=3).json()
         except (requests.RequestException, ValueError):
-            return []
+            return None
         return [t for t in targets if t.get("type") == "page"]
 
     def _cookies(self, page: dict) -> dict[str, str]:
@@ -217,6 +223,9 @@ class BrowserLogin:
             process.wait(5)
         except subprocess.TimeoutExpired:
             process.terminate()  # это наш процесс с временным профилем, не браузер пользователя
+        if self._job:
+            ctypes.windll.kernel32.CloseHandle(self._job)
+            self._job = None
 
 
 def _command(url: str, method: str, params: dict) -> dict:
@@ -241,3 +250,37 @@ def _remove_old_profiles(prefix: str = PROFILE_PREFIX) -> None:
     """Профили, оставшиеся, если плеер закрылся посреди входа (открытое окно свои файлы удалить не даст)."""
     for old in Path(tempfile.gettempdir()).glob(prefix + "*"):
         shutil.rmtree(old, ignore_errors=True)
+
+
+class _BasicLimits(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    _fields_ = [("Basic", _BasicLimits), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+def _die_with_us(process: subprocess.Popen):
+    """Плеер закрыли или он упал — Windows сама закроет и этот браузер: он в «задании»
+    (job object), которое держим мы. Иначе остался бы открытым вместе с портом отладки."""
+    if os.name != "nt":
+        return None
+    kernel = ctypes.windll.kernel32
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    limits = _ExtendedLimits()
+    limits.Basic.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if job and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
+            and kernel.AssignProcessToJobObject(job, int(process._handle)):
+        return job
+    if job:
+        kernel.CloseHandle(job)
+    return None
