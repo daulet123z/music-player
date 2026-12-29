@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -71,6 +72,7 @@ def start(data_dir: str, cipher: Cipher, sources: dict[str, Source] | None = Non
     home_store = JsonStore(data / "home.json")
     _home = HomeCache(home_store.get, home_store.set)
     _library = _db(lambda: Library(data / "library.db"))
+    _db(lambda: _library.downloads_moved(_downloads_dir))
     _vault = Vault(data / "accounts", cipher)
     if sources is None:
         from player.sources.soundcloud import SoundCloudSource
@@ -316,7 +318,13 @@ def downloaded_keys() -> str:
 
 def delete_download(track_json: str) -> None:
     track = track_from_json(track_json)
-    path = _db(lambda: _library.forget_download(track))
+    try:
+        path = _db(lambda: _library.forget_download(track))
+    except sqlite3.OperationalError:   # память полна — базе некуда писать; удалим файл, и место появится
+        path = _db(lambda: _library.download_path(track))
+        if path:
+            path.unlink(missing_ok=True)
+        _db(lambda: _library.forget_download(track))
     if path:
         path.unlink(missing_ok=True)
         if path.parent != _downloads_dir:   # у песен Spotify — своя папка на каждую
@@ -361,6 +369,12 @@ def forget(track_json: str) -> None:
     """Ссылка протухла (плеер получил 403) — следующий resolve возьмёт свежую."""
     track = track_from_json(track_json)
     _source(track.source).forget(track)
+
+
+def online() -> bool:
+    """Интернет действительно есть, а не только значок сети. Без него ответ — через несколько секунд."""
+    from player import net
+    return net.online()
 
 
 # --- Тексты песен -----------------------------------------------------------
@@ -767,7 +781,8 @@ def choose_account(source: str, choice_id: str) -> str:
 def _login_changed(source: str) -> None:
     _login_changes[source] = _login_changes.get(source, 0) + 1
     _home.drop(source)  # главная была для прежнего входа
-    _db(lambda: _library.set_setting(f"last_sync_{source}", None))  # и плейлисты — тоже: загрузить заново
+    _db(lambda: (_library.set_setting(f"last_sync_{source}", None),   # и плейлисты — тоже: загрузить заново
+                 _library.set_setting(f"last_try_{source}", None)))
 
 
 def logout(source: str) -> str:
@@ -831,6 +846,11 @@ def sync_all(max_age: float = 0) -> str:
             continue
         if max_age and now - last < max(max_age, src.sync_pause - 600):  # Spotify — не при каждом открытии
             continue
+        if src.sync_pause:   # и не при каждом, если в прошлый раз не вышло: это окно с сайтом на минуту
+            tried = _db(lambda: _library.get_setting(f"last_try_{name}")) or 0
+            if max_age and (src.login_dead or now - tried < 3600):
+                continue
+            _db(lambda: _library.set_setting(f"last_try_{name}", now))
         try:
             report[name] = json.loads(sync(name))
         except Exception as err:  # noqa: BLE001 — отчёт, а не падение

@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -62,7 +63,8 @@ fun RecordingSheet() {
     var found by remember(track) { mutableStateOf<List<Track>?>(null) }
     var current by remember(track) { mutableStateOf("") }
     var error by remember(track) { mutableStateOf("") }
-    LaunchedEffect(track, asked) {
+    var attempt by remember(track) { mutableIntStateOf(0) }  // тот же запрос ещё раз — после ошибки сети
+    LaunchedEffect(track, asked, attempt) {
         found = null
         error = ""
         try {
@@ -99,7 +101,7 @@ fun RecordingSheet() {
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(query, { query = it }, singleLine = true, colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
                               keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                              keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); if (query.isNotBlank()) asked = query.trim() }))
+                              keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); if (query.isNotBlank()) { asked = query.trim(); attempt++ } }))
             Spacer(Modifier.height(8.dp))
             val list = found
             when {

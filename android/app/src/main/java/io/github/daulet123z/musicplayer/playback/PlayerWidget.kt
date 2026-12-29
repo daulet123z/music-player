@@ -28,6 +28,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+/** Играет или вот-вот заиграет: грузится, ждёт сеть. Тогда кнопка — «пауза». */
+val Player.active get() = playWhenReady && playbackState != Player.STATE_ENDED && mediaItemCount > 0
+
+fun Player.playOrPause() {
+    if (active) return pause()
+    if (playbackState == Player.STATE_IDLE) prepare()  // после ошибки
+    if (playbackState == Player.STATE_ENDED) seekTo(currentMediaItemIndex, 0)
+    play()
+}
+
 /**
  * Виджет на рабочий стол: обложка, что играет, ⏮ ⏯ ⏭.
  *
@@ -60,10 +70,7 @@ class PlayerWidget : AppWidgetProvider() {
                         if (state != null) setMediaItems(state.items, state.index, state.positionMs)
                     }
                     when (action) {
-                        PLAY_PAUSE -> if (isPlaying) pause() else {
-                            if (playbackState == Player.STATE_IDLE) prepare()
-                            play()
-                        }
+                        PLAY_PAUSE -> playOrPause()
                         PREV -> { if (playbackState == Player.STATE_IDLE) prepare(); seekToPrevious() }
                         NEXT -> { if (playbackState == Player.STATE_IDLE) prepare(); seekToNext() }
                     }
@@ -144,7 +151,7 @@ class WidgetUpdater(private val context: Context, private val player: Player, pr
 
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.containsAny(Player.EVENT_MEDIA_METADATA_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
-                               Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) refresh()
+                               Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) refresh()
     }
 
     fun release() = PlayerWidget.paused(context)
@@ -169,6 +176,6 @@ class WidgetUpdater(private val context: Context, private val player: Player, pr
     private fun show() {
         val meta = player.mediaMetadata
         if (player.mediaItemCount == 0) return PlayerWidget.paused(context)  // пусто — оставляем прежнюю песню
-        PlayerWidget.update(context, meta.title?.toString(), meta.artist?.toString() ?: "", cover, playing = player.playWhenReady)
+        PlayerWidget.update(context, meta.title?.toString(), meta.artist?.toString() ?: "", cover, playing = player.active)
     }
 }

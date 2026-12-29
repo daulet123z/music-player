@@ -628,7 +628,7 @@ class Library:
     def downloads_moved(self, folder: Path) -> None:
         """Папка скачанного переехала: на iPhone её путь новый после каждой установки приложения.
         Файлы внутри лежат как лежали — поправить записи. А о файлах, которых нет, забыть: из
-        резервной копии iPhone база возвращается, а скачанное — нет."""
+        резервной копии телефона база возвращается, а скачанное — нет."""
         with self._db:
             for source, track_id, old in self._db.execute("SELECT source, id, path FROM downloads").fetchall():
                 path, parts = Path(old), Path(old).parts

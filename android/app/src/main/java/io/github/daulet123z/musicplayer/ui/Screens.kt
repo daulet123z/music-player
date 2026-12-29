@@ -67,6 +67,11 @@ class SearchState {
     var kind by mutableStateOf("")
     /** Найденное с фильтром «Плейлисты», «Альбомы», «Исполнители». */
     var items by mutableStateOf<List<io.github.daulet123z.musicplayer.core.BrowseItem>>(emptyList())
+    /** Чьё найденное на экране: кнопку площадки могли уже переключить. */
+    var foundSource = "ytmusic"
+    /** Последний запрос: поле могли очистить, а площадку или фильтр — сменить. */
+    var asked = ""
+    val list = androidx.compose.foundation.lazy.LazyListState()
     /** Номер поиска: ответ на прежний, пришедший позже, не нужен. */
     var request = 0
     var cards by mutableStateOf<List<io.github.daulet123z.musicplayer.core.BrowseItem>>(emptyList())
@@ -82,14 +87,15 @@ val HOME_SOURCES = SOURCES + ("spotify" to "Spotify")
 
 @Composable
 fun SearchScreen(state: SearchState) {
-    val scope = rememberCoroutineScope()
+    val scope = LibraryStore.scope  // уйдут на другую вкладку — поиск закончится, а не оборвётся
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // Клавиатура иначе закрывает результаты и мини-плеер.
     fun hideKeyboard() { focus.clearFocus(); keyboard?.hide() }
     fun run() {
-        val query = state.query.trim()
+        val query = state.query.trim().ifEmpty { state.asked }
         if (query.isEmpty()) return
+        state.asked = query
         hideKeyboard()
         state.loading = true
         state.error = ""
@@ -97,13 +103,15 @@ fun SearchScreen(state: SearchState) {
         val request = ++state.request
         scope.launch {
             state.cards = emptyList()
-            state.kinds = runCatching { Core.searchKinds(source) }.getOrDefault(emptyList())
+            val kinds = runCatching { Core.searchKinds(source) }.getOrDefault(emptyList())
+            if (request != state.request) return@launch
+            state.kinds = kinds
             if (state.kinds.none { it.first == state.kind }) state.kind = ""  // видео в SoundCloud, например, нет
             val kind = state.kind
             // Карточки (исполнители, альбомы) — отдельно: не ждём их ради треков.
             if (kind.isEmpty()) launch {
                 val cards = runCatching { Core.searchCollections(source, query) }.getOrDefault(emptyList())
-                if (request == state.request) state.cards = cards
+                if (request == state.request) { state.foundSource = source; state.cards = cards }
             }
             var found: Pair<List<Track>, List<io.github.daulet123z.musicplayer.core.BrowseItem>> = emptyList<Track>() to emptyList()
             var error = ""
@@ -115,6 +123,8 @@ fun SearchScreen(state: SearchState) {
                 error = err.message ?: "Ошибка поиска"
             }
             if (request != state.request) return@launch
+            state.foundSource = source
+            state.list.requestScrollToItem(0)
             state.results = found.first
             state.items = found.second
             state.error = error
@@ -156,7 +166,7 @@ fun SearchScreen(state: SearchState) {
             SOURCES.forEach { (name, title) ->
                 FilterChip(
                     selected = state.source == name,
-                    onClick = { if (state.source != name) { state.source = name; if (state.searched) run() } },
+                    onClick = { if (state.source != name) { state.source = name; if (state.searched || state.loading) run() } },
                     label = { Text(title) },
                     shape = RoundedCornerShape(16.dp),
                     colors = FilterChipDefaults.filterChipColors(
@@ -188,14 +198,14 @@ fun SearchScreen(state: SearchState) {
             state.error.isNotEmpty() -> EmptyState(AppIcons.Search, "Не получилось", state.error)
             state.searched && state.results.isEmpty() && state.items.isEmpty() -> EmptyState(AppIcons.Search, "Ничего не нашлось", "Попробуй написать иначе")
             !state.searched -> EmptyState(AppIcons.Search, "Что послушаем?", "Ищи на YouTube Music и SoundCloud")
-            else -> LazyColumn(Modifier.fillMaxSize()) {
+            else -> LazyColumn(Modifier.fillMaxSize(), state = state.list) {
                 if (state.cards.isNotEmpty()) item(key = "cards") {
                     Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
-                        CardRow(state.cards) { state.pages = state.pages + pageFor(state.source, it) }
+                        CardRow(state.cards) { state.pages = state.pages + pageFor(state.foundSource, it) }
                     }
                 }
                 itemsIndexed(state.items, key = { i, it -> "card$i:${it.id}" }) { _, item ->
-                    BrowseRow(item) { hideKeyboard(); state.pages = state.pages + pageFor(state.source, item) }
+                    BrowseRow(item) { hideKeyboard(); state.pages = state.pages + pageFor(state.foundSource, item) }
                 }
                 itemsIndexed(state.results, key = { i, t -> "$i:${t.id}" }) { i, track ->
                     TrackRow(track, current = NowPlaying.track == track) { hideKeyboard(); NowPlaying.play(state.results, i) }

@@ -1,5 +1,10 @@
 package io.github.daulet123z.musicplayer.ui
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.NonCancellable
+import android.webkit.RenderProcessGoneDetail
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.view.ViewGroup
@@ -79,7 +84,6 @@ val LOGIN_SITES = listOf(
         source = "spotify", title = "Вход в Spotify",
         startUrl = "https://accounts.spotify.com/login?continue=" + Uri.encode("https://open.spotify.com/"),
         read = ::spotifyCookie,
-        failure = "Spotify не подтвердил вход. Проверь интернет и войди ещё раз",
     ),
 ).associateBy { it.source }
 
@@ -90,7 +94,11 @@ fun WebLogin(site: LoginSite, onDone: (List<Account>) -> Unit, onCancel: () -> U
     var host by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var web by remember { mutableStateOf<WebView?>(null) }
-    BackHandler { web?.takeIf { it.canGoBack() && !busy }?.goBack() ?: onCancel() }
+    // Начатую проверку входа не прервать. Ушли на другую вкладку — пусть закончится как обычно,
+    // нажали «Отмена» — после неё сразу выходим из аккаунта.
+    val cancelled = remember { booleanArrayOf(false) }
+    val cancel = { cancelled[0] = true; onCancel() }
+    BackHandler { web?.takeIf { it.canGoBack() && !busy }?.goBack() ?: cancel() }
     DisposableEffect(Unit) { onDispose { clearWebSession() } }
     // Сайты — одностраничные приложения: после входа страница может не перезагрузиться,
     // поэтому cookie проверяем раз в секунду.
@@ -108,11 +116,16 @@ fun WebLogin(site: LoginSite, onDone: (List<Account>) -> Unit, onCancel: () -> U
             busy = true
             status = "Вход выполнен, проверяю…"
             try {
-                onDone(Core.login(site.source, login))
+                withContext(NonCancellable) {
+                    val before = Core.accounts().any { it.source == site.source && it.connected }
+                    val accounts = Core.login(site.source, login)
+                    if (cancelled[0] && !before) Core.logout(site.source) else onDone(accounts)
+                }
                 return@LaunchedEffect
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
+                currentCoroutineContext().ensureActive()   // окна уже нет — трогать нечего
                 status = site.failure ?: err.message ?: "Не получилось войти"
                 clearWebSession { view.loadUrl(site.startUrl) }
                 busy = false
@@ -121,7 +134,7 @@ fun WebLogin(site: LoginSite, onDone: (List<Account>) -> Unit, onCancel: () -> U
     }
     Column(Modifier.fillMaxSize().background(Palette.Bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onCancel) { Icon(AppIcons.Clear, "Отмена", tint = Palette.Text) }
+            IconButton(onClick = cancel) { Icon(AppIcons.Clear, "Отмена", tint = Palette.Text) }
             Column(Modifier.weight(1f)) {
                 // Адрес виден всегда: перед вводом пароля можно убедиться, чья это страница.
                 Text(if (host.isEmpty()) site.title else "${site.title} · $host", color = Palette.Text, fontSize = 15.sp)
@@ -140,6 +153,11 @@ fun WebLogin(site: LoginSite, onDone: (List<Account>) -> Unit, onCancel: () -> U
                     settings.domStorageEnabled = true
                     webViewClient = object : WebViewClient() {
                         // Обычные ссылки — здесь же; «открыть в приложении» (intent://, market://) не нужны.
+                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                            onCancel()   // страница упала; не ответить true — закрылось бы всё приложение
+                            return true
+                        }
+
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                             request.url.scheme != "https"
                     }

@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.core
 
+import java.io.File
 import android.content.Context
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
@@ -30,7 +31,12 @@ object Core {
      */
     suspend fun start(context: Context): List<Account> = startLock.withLock {
         call {
-            if (!Python.isStarted()) Python.start(AndroidPlatform(context.applicationContext))
+            if (!Python.isStarted()) {
+                // Приложение могли закрыть, пока было открыто окно площадки, — cookie входа остались бы на диске.
+                // Здесь ещё ни одного окна нет, а нужны они только на время работы.
+                File(context.applicationInfo.dataDir, "app_webview").deleteRecursively()
+                Python.start(AndroidPlatform(context.applicationContext))
+            }
             py = Python.getInstance().getModule("core")
             accounts(py.callAttr("start", context.filesDir.absolutePath, KeystoreCipher(), null, SpotifyWindow(context)).toString())
         }
@@ -178,9 +184,11 @@ object Core {
 
     suspend fun deletePlaylist(id: Int) = call { py.callAttr("delete_playlist", id); Unit }
 
-    /** rows — номера строк в плейлисте (одна песня может стоять в нём дважды). */
-    suspend fun removeFromPlaylist(id: Int, rows: List<Int>) =
-        call { py.callAttr("remove_from_playlist", id, JSONArray(rows).toString()); Unit }
+    /** row — номер строки: одна песня может стоять в плейлисте дважды. */
+    suspend fun removeFromPlaylist(id: Int, row: Int, track: Track) = call {
+        val key = JSONArray(listOf("${track.source}:${track.id}")).toString()  // плейлист мог обновиться — ядро сверит, та ли это песня
+        py.callAttr("remove_from_playlist", id, "[$row]", key); Unit
+    }
 
     /** Импорт плейлиста/альбома по ссылке (уже был — обновится, а не задвоится). */
     suspend fun importPlaylist(text: String): ImportResult = call { importResult(py.callAttr("import_playlist", text).toString()) }
@@ -208,6 +216,9 @@ object Core {
     }
 
     /** Скачанные треки (новые сверху) и сколько байт они занимают. */
+    /** Открываются ли площадки на самом деле. Без связи ответ — через несколько секунд. */
+    suspend fun online(): Boolean = call { py.callAttr("online").toBoolean() }
+
     suspend fun downloads(): Pair<List<Track>, Long> = call {
         val o = JSONObject(py.callAttr("downloads").toString())
         Track.list(o.getJSONArray("tracks").toString()) to o.getLong("size")

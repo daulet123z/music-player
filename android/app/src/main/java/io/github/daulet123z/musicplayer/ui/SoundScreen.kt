@@ -55,12 +55,12 @@ fun SoundSheet(onClose: () -> Unit) {
             Spacer(Modifier.height(8.dp))
 
             Toggle("Эквалайзер", c.eq.preset.takeIf { c.eq.enabled } ?: "Выключен", c.eq.enabled) { on ->
-                scope.launch { Sound.setEqualizer(on) }
+                scope.launch { runCatching { Sound.setEqualizer(on) } }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 c.presets.keys.forEach { name ->
-                    Chip(name, c.eq.enabled && c.eq.preset == name) { scope.launch { Sound.setEqualizer(true, preset = name) } }
+                    Chip(name, c.eq.enabled && c.eq.preset == name) { scope.launch { runCatching { Sound.setEqualizer(true, preset = name) } } }
                 }
             }
             c.bands.forEachIndexed { i, freq ->
@@ -74,7 +74,7 @@ fun SoundSheet(onClose: () -> Unit) {
                             val g = (v * 2).roundToInt() / 2.0  // шаг 0,5 дБ
                             Sound.preview(c.eq.gains.toMutableList().also { it[i] = g })
                         },
-                        onValueChangeFinished = { scope.launch { Sound.setEqualizer(true, gains = Sound.config?.eq?.gains) } },
+                        onValueChangeFinished = { scope.launch { runCatching { Sound.setEqualizer(true, gains = Sound.config?.eq?.gains) } } },
                         valueRange = -c.maxGain.toFloat()..c.maxGain.toFloat(),
                         colors = SliderDefaults.colors(
                             thumbColor = Palette.Text,
@@ -90,7 +90,7 @@ fun SoundSheet(onClose: () -> Unit) {
 
             Spacer(Modifier.height(12.dp))
             Toggle("Выравнивать громкость", "Тихие и громкие песни звучат ровнее", c.normalize) { on ->
-                scope.launch { Sound.setNormalize(on) }
+                scope.launch { runCatching { Sound.setNormalize(on) } }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -98,7 +98,7 @@ fun SoundSheet(onClose: () -> Unit) {
             Text("Конец песни затихает, следующая нарастает", color = Palette.Text2, fontSize = 12.sp)
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CROSSFADE.forEach { s ->
-                    Chip(if (s == 0) "Выкл." else "$s с", c.crossfade == s) { scope.launch { Sound.setCrossfade(s) } }
+                    Chip(if (s == 0) "Выкл." else "$s с", c.crossfade == s) { scope.launch { runCatching { Sound.setCrossfade(s) } } }
                 }
             }
         }

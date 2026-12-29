@@ -99,9 +99,9 @@ fun MiniPlayer(track: Track, onOpen: () -> Unit) {
 @Composable
 fun FullPlayer(onClose: () -> Unit) {
     val track = NowPlaying.track ?: return onClose()
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var liked by remember(track) { mutableStateOf(false) }
-    LaunchedEffect(track) { liked = Core.isLiked(track) }
+    LaunchedEffect(track, LibraryStore.version) { liked = Core.isLiked(track) }
     var dragged by remember { mutableFloatStateOf(0f) }
     // Пока палец на ползунке — показываем его положение, а перематываем, когда отпустил.
     var seeking by remember { mutableStateOf<Float?>(null) }
@@ -144,10 +144,11 @@ fun FullPlayer(onClose: () -> Unit) {
         } else if (showLyrics) {
             LyricsPanel(track, Modifier.weight(3f))
         } else {
-            Spacer(Modifier.weight(1f))
-            val square = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp))
-            if (VideoMode.on && track.hasVideo) ClipView(track, square) else BigCover(track.thumbnail, square)
-            Spacer(Modifier.weight(1f))
+            // Квадрат — по меньшей стороне: на лежащем телефоне по ширине он вытеснил бы кнопки с экрана.
+            Box(Modifier.fillMaxWidth().weight(3f), contentAlignment = Alignment.Center) {
+                val square = Modifier.aspectRatio(1f).clip(RoundedCornerShape(8.dp))
+                if (VideoMode.on && track.hasVideo) ClipView(track, square) else BigCover(track.thumbnail, square)
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -162,7 +163,7 @@ fun FullPlayer(onClose: () -> Unit) {
             IconButton(onClick = {
                 val value = !liked
                 liked = value
-                scope.launch { Core.setLiked(track, value) }  // лайк настоящий — в базе, как на ПК
+                LibraryStore.change(context) { Core.setLiked(track, value) }  // лайк настоящий — в базе, как на ПК
             }) {
                 Icon(if (liked) AppIcons.HeartFilled else AppIcons.Heart, "Нравится",
                      tint = if (liked) Palette.Like else Palette.Text, modifier = Modifier.size(28.dp))
@@ -172,8 +173,9 @@ fun FullPlayer(onClose: () -> Unit) {
         SeekBar(
             fraction = if (duration > 0) (shown / duration).toFloat() else 0f,
             enabled = duration > 0,
-            onSeeking = { seeking = (it * duration).toFloat() },
-            onSeekDone = { NowPlaying.seek(it * duration); seeking = null },
+            // Длину берём в миг касания: обработчики жестов живут дольше одной песни.
+            onSeeking = { part -> seeking = part?.let { (it * NowPlaying.duration).toFloat() } },
+            onSeekDone = { NowPlaying.seek(it * NowPlaying.duration); seeking = null },
         )
         Row {
             Text(formatTime(shown), color = Palette.Text2, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -255,7 +257,7 @@ private fun VideoSwitch(track: Track, onChoose: () -> Unit) {
  * точка. Тянуть пальцем или нажать в нужное место; перемотка — когда отпустил.
  */
 @Composable
-private fun SeekBar(fraction: Float, enabled: Boolean, onSeeking: (Float) -> Unit, onSeekDone: (Float) -> Unit) {
+private fun SeekBar(fraction: Float, enabled: Boolean, onSeeking: (Float?) -> Unit, onSeekDone: (Float) -> Unit) {
     var width by remember { mutableFloatStateOf(1f) }
     var drag by remember { mutableStateOf<Float?>(null) }
     val f = (drag ?: fraction).coerceIn(0f, 1f)
@@ -270,7 +272,7 @@ private fun SeekBar(fraction: Float, enabled: Boolean, onSeeking: (Float) -> Uni
                         onDragStart = { drag = at(it.x); onSeeking(drag!!) },
                         onHorizontalDrag = { change, _ -> drag = at(change.position.x); onSeeking(drag!!) },
                         onDragEnd = { drag?.let(onSeekDone); drag = null },
-                        onDragCancel = { drag = null },
+                        onDragCancel = { drag = null; onSeeking(null) },
                     )
                 }),
         contentAlignment = Alignment.CenterStart,

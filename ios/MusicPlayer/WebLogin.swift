@@ -44,7 +44,6 @@ struct LoginSite: Identifiable {
 
     private static let spotify = LoginSite(
         source: "spotify", start: "https://accounts.spotify.com/login?continue=" + escaped("https://open.spotify.com/"),
-        failure: "Spotify не подтвердил вход. Проверь интернет и войди ещё раз",
         read: { page, cookies in
             guard page.host?.hasSuffix("spotify.com") == true else { return nil }
             // sp_dc сайт ставит только вошедшим; берём ровно то, по чему он узнаёт аккаунт.

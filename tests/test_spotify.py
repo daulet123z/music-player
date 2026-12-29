@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from player import spotify_page as sp, spotify_web as sw
-from player.sources import Source, Stream, Track
+from player.sources import RemotePlaylist, Source, Stream, Track
 from player.sources.spotify import LIKED_ID, LoginError, NotFound, SpotifySource, parse_cookies, to_track
 
 
@@ -188,6 +188,20 @@ def test_one_broken_playlist_does_not_stop_the_rest(spotify):
     web.broken = (A,)
     playlists, failed = source.get_account_playlists()
     assert failed == 1 and [p.id for p in playlists] == [LIKED_ID, B]
+
+
+def test_too_often_ends_reading_but_keeps_what_was_read(spotify, monkeypatch):
+    source, web, *_ = spotify
+    asked = []
+
+    def playlist(site, playlist_id, title=""):
+        asked.append(playlist_id)
+        raise sp.TooOften("Spotify просит подождать")
+    monkeypatch.setattr(source, "_liked", lambda *_: replace_liked)
+    replace_liked = RemotePlaylist("spotify", LIKED_ID, "Любимые", [])
+    monkeypatch.setattr(source, "_playlist", playlist)
+    playlists, failed = source.get_account_playlists()
+    assert [p.id for p in playlists] == [LIKED_ID] and failed == 2 and len(asked) == 1
 
 
 def test_missing_songs_are_not_an_empty_playlist(spotify):

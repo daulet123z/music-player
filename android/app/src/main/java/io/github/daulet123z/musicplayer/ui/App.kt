@@ -67,6 +67,7 @@ fun App(startTab: Int = HOME_TAB) {
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     val search = remember { SearchState() }
     val home = remember { HomeState() }
+    val library = remember { LibraryState() }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
         NowPlaying.loadSettings()
@@ -127,7 +128,7 @@ fun App(startTab: Int = HOME_TAB) {
                 when (tab) {
                     HOME_TAB -> HomeScreen(home, onLogin = { tab = CONNECTIONS_TAB })
                     SEARCH_TAB -> SearchScreen(search)
-                    LIBRARY_TAB -> LibraryScreen()
+                    LIBRARY_TAB -> LibraryScreen(library)
                     DOWNLOADS_TAB -> DownloadsScreen()
                     else -> ConnectionsScreen()
                 }
@@ -160,5 +161,6 @@ fun App(startTab: Int = HOME_TAB) {
         if (!Updates.asking) ReportNewsDialog()  // два окна сразу — путаница
     }
     // «Назад» (жест с края экрана) сначала сворачивает плеер, а не закрывает приложение.
-    BackHandler(enabled = fullPlayer) { fullPlayer = false }
+    // Появляется вместе с плеером: из нескольких обработчиков срабатывает тот, что добавлен последним.
+    if (fullPlayer && NowPlaying.track != null) BackHandler { fullPlayer = false }
 }

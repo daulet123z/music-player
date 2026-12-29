@@ -9,6 +9,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import io.github.daulet123z.musicplayer.core.Core
+import io.github.daulet123z.musicplayer.core.CoreError
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.first
 
 /** Ответы сервера «эта ссылка не годится»: помогает только новая ссылка. */
 val EXPIRED_LINK = setOf(403, 404, 410)
@@ -23,32 +28,33 @@ class LinkErrorPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         val refused = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
             .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().any { it.responseCode in EXPIRED_LINK }
-        return if (refused) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+        // Ядро само уже пробовало по-всякому: один повтор, если моргнула сеть, а дальше решает Recovery.
+        val hopeless = loadErrorInfo.errorCount >= 2 &&
+            generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.any { it is CoreError }
+        return if (refused || hopeless) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
     }
 }
 
-/** Есть ли интернет, и сигнал, когда он появится (одноразовый). */
+/** Есть ли интернет и когда он появится. */
 class NetworkWaiter(context: Context) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
-    private var callback: ConnectivityManager.NetworkCallback? = null
 
-    fun online(): Boolean = manager.getNetworkCapabilities(manager.activeNetwork)
+    private fun validated(): Boolean = manager.getNetworkCapabilities(manager.activeNetwork)
         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
-    /** onOnline придёт из системного потока. */
-    fun await(onOnline: () -> Unit) {
-        cancel()
-        val waiting = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) onOnline()
-            }
-        }
-        callback = waiting
-        manager.registerDefaultNetworkCallback(waiting)
-    }
+    /** Работает ли он на деле: в метро и лифте значок сети есть ещё долго после того, как связь пропала. */
+    suspend fun works(): Boolean = validated() && runCatching { Core.online() }.getOrDefault(true)
 
-    fun cancel() {
-        callback?.let { runCatching { manager.unregisterNetworkCallback(it) } }
-        callback = null
+    /** Дождаться, пока система решит, что интернет есть. Есть уже сейчас — вернётся сразу. */
+    suspend fun appeared() {
+        callbackFlow {
+            val waiting = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) trySend(Unit)
+                }
+            }
+            manager.registerDefaultNetworkCallback(waiting)
+            awaitClose { manager.unregisterNetworkCallback(waiting) }
+        }.first()
     }
 }

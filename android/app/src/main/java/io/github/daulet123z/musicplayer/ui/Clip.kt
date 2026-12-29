@@ -74,7 +74,7 @@ fun ClipView(track: Track, modifier: Modifier) {
     var error by remember(track) { mutableStateOf("") }
     var ratio by remember(track) { mutableFloatStateOf(16f / 9) }
 
-    LaunchedEffect(NowPlaying.playing) { view.keepScreenOn = NowPlaying.playing }  // клип смотрят — экран не гаснет
+    LaunchedEffect(NowPlaying.playing, error) { view.keepScreenOn = NowPlaying.playing && error.isEmpty() }  // клип смотрят — экран не гаснет
     LaunchedEffect(track) {
         // Свернули приложение или погасили экран — блок отменяется, вернулись — начинается снова.
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

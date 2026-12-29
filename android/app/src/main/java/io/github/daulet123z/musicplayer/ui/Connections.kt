@@ -1,5 +1,7 @@
 package io.github.daulet123z.musicplayer.ui
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -161,7 +163,8 @@ fun ConnectionsScreen() {
         switching = true
         scope.launch {
             try {
-                state.connected(Core.chooseAccount(account.source, choice.id))
+                // Ушли на другую вкладку — ядро всё равно доведёт до конца, и плейлисты надо загрузить.
+                state.connected(withContext(NonCancellable) { Core.chooseAccount(account.source, choice.id) })
                 LibraryStore.changed()
             } catch (err: CancellationException) {
                 throw err
@@ -212,6 +215,7 @@ fun ConnectionsScreen() {
                         if (account.canSwitch && !account.dead) {
                             PillButton(if (switching) "Подожди…" else "Сменить аккаунт", AppIcons.Edit, primary = false) { loadChoices(account) }
                         }
+                        if (account.dead) PillButton("QR с ПК", AppIcons.Search, primary = false) { state.scanQr(context) }
                         PillButton("Отключить", AppIcons.Clear, primary = false) { confirmLogout = account }
                     } else {
                         LOGIN_SITES[account.source]?.let { site -> PillButton("Войти", AppIcons.Link) { state.message = ""; webLogin = site } }

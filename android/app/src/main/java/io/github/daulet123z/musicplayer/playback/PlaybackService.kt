@@ -2,6 +2,7 @@ package io.github.daulet123z.musicplayer.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -23,12 +24,15 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.daulet123z.musicplayer.MainActivity
 import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.LastError
+import io.github.daulet123z.musicplayer.downloads.Downloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Сервис воспроизведения: играет, пока экран выключен или приложение свёрнуто.
@@ -70,12 +74,11 @@ class PlaybackService : MediaSessionService() {
         player.addListener(History(player))
         effects = SoundEffects(player, scope).also(player::addListener)
         widget = WidgetUpdater(this, player, scope).also(player::addListener)
-        player.addListener(ResumeSaver(this))
+        player.addListener(ResumeSaver(this, player, scope))
         // Сервис мог подняться без экрана (виджет, наушники) — ядро запускаем сами.
         scope.launch {
             runCatching { Core.start(this@PlaybackService); Sound.load() }
-            if (io.github.daulet123z.musicplayer.downloads.Downloads.done.isEmpty())
-                runCatching { io.github.daulet123z.musicplayer.downloads.Downloads.load(this@PlaybackService) }
+            runCatching { Downloads.load(this@PlaybackService) }
         }
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -98,7 +101,6 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         session?.player?.let { Resume.save(this, it) }
         scope.cancel()
-        network.cancel()
         effects?.release()
         effects = null
         widget?.release()
@@ -115,8 +117,12 @@ class PlaybackService : MediaSessionService() {
     private class Callback(private val service: PlaybackService) : MediaSession.Callback {
         override fun onAddMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
-        ): ListenableFuture<MutableList<MediaItem>> =
-            Futures.immediateFuture(mediaItems.map(MediaItems::complete).toMutableList())
+        ): ListenableFuture<MutableList<MediaItem>> {
+            // Голосовая команда «включи …» приходит сюда же, но без трека: её не понимаем — пусть играет что играло.
+            val items = mediaItems.mapNotNull { runCatching { MediaItems.complete(it) }.getOrNull() }
+            return if (items.isEmpty() && mediaItems.isNotEmpty()) Futures.immediateFailedFuture(UnsupportedOperationException())
+                   else Futures.immediateFuture(items.toMutableList())
+        }
 
         /** Экран блокировки, наушники, Now Bar просят продолжить, а очередь пуста — берём сохранённую. */
         override fun onPlaybackResumption(
@@ -137,19 +143,28 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * Что делать при ошибке:
-     *  - ссылка протухла (403/404/410) — забыть её и открыть трек заново (один раз);
      *  - SoundCloud прислал не HLS, а обычный файл — переоткрыть как файл; песня
-     *    Spotify нашлась в SoundCloud — наоборот, как HLS;
-     *  - нет сети — остаться на этой песне и продолжить, когда сеть появится
+     *    Spotify нашлась в SoundCloud или скачанное удалили — наоборот, как HLS;
+     *  - нет связи — остаться на этой песне и продолжить, когда она появится
      *    (не позже чем через 10 минут: музыка не должна внезапно заиграть через час);
-     *  - остальное (трек недоступен) — перейти к следующему, но не больше трёх подряд.
+     *  - связь есть — забыть ссылку (она могла протухнуть) и один раз открыть песню заново;
+     *  - не помогло (трек недоступен) — перейти к следующему, но не больше трёх подряд.
+     * Нажатая пауза остаётся в силе: сами ничего не включаем.
      */
     private inner class Recovery(private val player: ExoPlayer) : Player.Listener {
         private val retried = mutableSetOf<String>()
         private var skipped = 0  // сколько треков подряд пропустили из-за ошибок
+        private var calm: Job? = null
+        private var waiting: Job? = null
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) { retried.clear(); skipped = 0; network.cancel() }
+            calm?.cancel()
+            if (!isPlaying) return
+            skipped = 0
+            waiting?.cancel()
+            // Играет уже полминуты — следующий сбой снова заслуживает второй попытки. Сразу нельзя:
+            // файл, битый в одном месте, открывался бы заново без конца.
+            calm = scope.launch { delay(30_000); retried.clear() }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -157,45 +172,62 @@ class PlaybackService : MediaSessionService() {
             MediaItems.track(item).let { LastError.save(this@PlaybackService, "Песня ${it.source}:${it.id}", error) }
             val index = player.currentMediaItemIndex
             val position = player.currentPosition
-            val http = generateSequence(error.cause) { it.cause }
-                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
-            when {
-                http != null && http.responseCode in EXPIRED_LINK && retried.add(item.mediaId) -> scope.launch {
-                    withContext(Dispatchers.IO) { Core.forget(MediaItems.track(item)) }
-                    // Пока забывали, могли включить другую песню — назад не возвращаем.
-                    if (player.currentMediaItem?.mediaId == item.mediaId) player.seekTo(player.currentMediaItemIndex, position)
-                    player.prepare()
-                }
-                http == null && !network.online() -> waitForNetwork(item)
-                error.errorCode in PARSE_ERRORS && item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8 -> {
-                    player.replaceMediaItem(index, MediaItems.progressive(item))
-                    player.seekTo(index, position)
-                    player.prepare()
-                }
-                error.errorCode in PARSE_ERRORS && item.localConfiguration?.mimeType == null
-                    && MediaItems.track(item).source == "spotify" -> {
-                    player.replaceMediaItem(index, MediaItems.hls(item))
-                    player.seekTo(index, position)
-                    player.prepare()
-                }
-                error.errorCode in NETWORK_ERRORS -> Unit  // экран покажет ошибку; «играть» — попробует снова
-                // Три подряд не открылись — дело, скорее всего, не в треках (нет сети в ядре и т.п.).
-                player.hasNextMediaItem() && skipped++ < 3 -> {
-                    player.seekToNextMediaItem()
-                    player.prepare()
-                    player.play()
-                }
+            val hls = item.localConfiguration?.mimeType == MimeTypes.APPLICATION_M3U8
+            val other = when {
+                error.errorCode !in PARSE_ERRORS -> null
+                hls -> MediaItems.progressive(item)
+                MediaItems.track(item).source in setOf("spotify", "soundcloud") && retried.add("hls:" + item.mediaId) -> MediaItems.hls(item)
+                else -> null
+            }
+            if (other != null) {
+                player.replaceMediaItem(index, other)
+                player.seekTo(index, position)
+                player.prepare()
+            } else {
+                val answered = generateSequence(error.cause) { it.cause }.any { it is HttpDataSource.InvalidResponseCodeException }
+                scope.launch { recover(item, answered) }
+            }
+        }
+
+        /** Плеер всё ещё стоит на этой ошибке: песню не сменили и не открыли заново. */
+        private fun stuck(item: MediaItem) =
+            player.playbackState == Player.STATE_IDLE && player.currentMediaItem?.mediaId == item.mediaId
+
+        /** answered — сервер ответил отказом, то есть связь есть. */
+        private suspend fun recover(item: MediaItem, answered: Boolean) {
+            val local = Downloads.key(MediaItems.track(item)) in Downloads.done   // скачанной сеть не нужна
+            if (!answered && !local && !network.works()) return waitForNetwork(item)
+            if (!stuck(item)) return
+            if (retried.add(item.mediaId)) {
+                runCatching { Core.forget(MediaItems.track(item)) }
+                if (stuck(item)) player.prepare()
+            } else if (player.playWhenReady) {
+                // Три подряд не открылись — дело, скорее всего, не в треках.
+                if (player.hasNextMediaItem() && skipped++ < 3) { player.seekToNextMediaItem(); player.prepare() }
+                else player.pause()
             }
         }
 
         private fun waitForNetwork(item: MediaItem) {
-            val since = SystemClock.elapsedRealtime()
-            network.await {
-                scope.launch {
-                    network.cancel()
-                    // Плеер сам помнит песню и место; трогаем, только если он всё ещё стоит на той же ошибке.
-                    if (player.playbackState == Player.STATE_IDLE && player.currentMediaItem?.mediaId == item.mediaId
-                        && SystemClock.elapsedRealtime() - since < NETWORK_WAIT_MS) player.prepare()
+            waiting?.cancel()
+            waiting = scope.launch {
+                // Звука нет, и телефон с погашенным экраном уснул бы — вместе с нашим ожиданием.
+                val awake = getSystemService(PowerManager::class.java)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MusicPlayer:network").apply { setReferenceCounted(false) }
+                awake.acquire(NETWORK_WAIT_MS)
+                try {
+                    val end = SystemClock.elapsedRealtime() + NETWORK_WAIT_MS
+                    while (SystemClock.elapsedRealtime() < end) {
+                        withTimeoutOrNull(15_000) { network.appeared() }
+                        if (!stuck(item) || !player.playWhenReady) return@launch
+                        val works = network.works()
+                        if (!stuck(item) || !player.playWhenReady) return@launch
+                        if (works) { player.prepare(); return@launch }
+                        delay(5_000)
+                    }
+                    player.pause()
+                } finally {
+                    if (awake.isHeld) awake.release()
                 }
             }
         }
@@ -215,7 +247,8 @@ class PlaybackService : MediaSessionService() {
             if (!events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED,
                                     Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) return
             val item = player.currentMediaItem ?: return
-            if (player.hasNextMediaItem() || player.repeatMode != Player.REPEAT_MODE_OFF || seed == item.mediaId) return
+            if (player.hasNextMediaItem()) { seed = null; return }  // к этой песне могут вернуться — подберём снова
+            if (player.repeatMode != Player.REPEAT_MODE_OFF || seed == item.mediaId) return
             seed = item.mediaId
             scope.launch {
                 val enabled = runCatching { Core.setting("autoplay") }.getOrDefault("null") != "false"
@@ -296,10 +329,6 @@ class PlaybackService : MediaSessionService() {
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
-        )
-        val NETWORK_ERRORS = setOf(
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
         )
     }
 }

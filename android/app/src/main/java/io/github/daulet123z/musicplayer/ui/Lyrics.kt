@@ -95,7 +95,7 @@ fun LyricsPanel(track: Track, modifier: Modifier) {
                         fun move(step: Double?) {
                             shift = if (step == null) 0.0 else Math.round((shift + step) * 10) / 10.0
                             val value = shift
-                            scope.launch { Core.setLyricsShift(track, value) }
+                            scope.launch { runCatching { Core.setLyricsShift(track, value) } }
                         }
                         TextButton(onClick = { move(-SHIFT_STEP) }) { Text("−0,5 с", color = Palette.Text2, fontSize = 13.sp) }
                         // Нажать на сдвиг — сбросить.

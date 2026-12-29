@@ -275,6 +275,7 @@ class SpotifySource(Source):
     def logout(self) -> None:
         with self._lock:
             self._cookies, self._account, self._dead = {}, "", False
+        self.stop()   # недочитанные плейлисты прежнего входа не нужны, а окно одно: новый вход ждал бы их
 
     def account_warning(self) -> str:
         return "Вход в Spotify больше не действует — войди заново" if self._dead else ""
@@ -366,13 +367,16 @@ class SpotifySource(Source):
                 if playlists and not web.wait_for("fetchPlaylist", timeout=0):
                     # Как сайт спрашивает плейлист, узнаём, открыв первый из них.
                     web.open("/playlist/" + playlists[0][0])
-                for playlist_id, title in playlists:
+                for number, (playlist_id, title) in enumerate(playlists):
                     try:
                         result.append(self._playlist(web, playlist_id, title))
                     except Exception as err:
                         if type(err).__name__ == "SignedOut":
                             raise
                         print(f"Spotify: плейлист не загрузился: {type(err).__name__}: {err}")
+                        if type(err).__name__ == "TooOften":   # остальные — в другой раз, прочитанное сохраним
+                            failed += len(playlists) - number
+                            break
                         failed += 1
                 fresh = web.cookies()
         except Exception as err:

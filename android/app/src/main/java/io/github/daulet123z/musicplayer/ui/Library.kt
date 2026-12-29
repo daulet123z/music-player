@@ -75,6 +75,39 @@ object LibraryStore {
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
 
     fun changed() { version++ }
+
+    /** Поменять что-то в библиотеке: сделать, сказать об этом (об ошибке — всегда) и перечитать списки. */
+    fun change(context: android.content.Context, done: String = "", work: suspend () -> Unit) = scope.launch {
+        try {
+            work()
+            if (done.isNotEmpty()) Toast.makeText(context, done, Toast.LENGTH_SHORT).show()
+        } catch (err: kotlinx.coroutines.CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            Toast.makeText(context, err.message ?: "Не получилось", Toast.LENGTH_LONG).show()
+        }
+        changed()
+    }
+
+    /** Идёт «Обновить» — кнопка помнит это и после ухода на другую вкладку. */
+    var syncing by mutableStateOf(false)
+        private set
+
+    fun sync(context: android.content.Context) {
+        if (syncing) return
+        syncing = true
+        change(context) {
+            try {
+                if (Core.syncAll() == 0) throw IllegalStateException("Подключи аккаунты на вкладке «Подключения»")
+            } finally { syncing = false }
+        }
+    }
+}
+
+/** Живёт выше экрана: ушёл на другую вкладку и вернулся — тот же плейлист и то же место в списке. */
+class LibraryState {
+    internal var opened by mutableStateOf<Opened?>(null)
+    val list = androidx.compose.foundation.lazy.LazyListState()
 }
 
 private val SOURCE_TITLES = mapOf("ytmusic" to "YouTube Music", "soundcloud" to "SoundCloud", "spotify" to "Spotify")
@@ -87,58 +120,44 @@ fun tracksWord(n: Int) = when {
     else -> "треков"
 }
 
-private sealed interface Opened {
+internal sealed interface Opened {
     data object Liked : Opened
     data class List(val playlist: Playlist) : Opened
 }
 
 @Composable
-fun LibraryScreen() {
-    val scope = rememberCoroutineScope()
+fun LibraryScreen(state: LibraryState) {
     val context = LocalContext.current
     var likedCount by remember { mutableStateOf<Int?>(null) }
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
-    var opened by remember { mutableStateOf<Opened?>(null) }
     var creating by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
-    var syncing by remember { mutableStateOf(false) }
     LaunchedEffect(LibraryStore.version) {
         likedCount = Core.liked().size
         playlists = Core.playlists()
         // Открытый плейлист могли переименовать/удалить — взять свежую запись.
-        (opened as? Opened.List)?.let { o -> opened = playlists.find { it.id == o.playlist.id }?.let { Opened.List(it) } }
+        (state.opened as? Opened.List)?.let { o -> state.opened = playlists.find { it.id == o.playlist.id }?.let { Opened.List(it) } }
     }
-    BackHandler(enabled = opened != null) { opened = null }
+    BackHandler(enabled = state.opened != null) { state.opened = null }
 
-    opened?.let {
-        PlaylistScreen(it, onBack = { opened = null })
+    state.opened?.let {
+        PlaylistScreen(it, onBack = { state.opened = null })
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = state.list) {
         item { ScreenTitle("Библиотека") }
         item {
             FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillButton("Новый", AppIcons.Add, primary = false) { creating = true }
                 PillButton("По ссылке", AppIcons.Link, primary = false) { importing = true }
-                PillButton(if (syncing) "Обновляю…" else "Обновить", AppIcons.Refresh, primary = false) {
-                    if (syncing) return@PillButton
-                    syncing = true
-                    scope.launch {
-                        val n = runCatching { Core.syncAll() }.getOrElse {
-                            Toast.makeText(context, it.message, Toast.LENGTH_LONG).show(); -1
-                        }
-                        if (n == 0) Toast.makeText(context, "Подключи аккаунты на вкладке «Подключения»", Toast.LENGTH_LONG).show()
-                        syncing = false
-                        LibraryStore.changed()
-                    }
-                }
+                PillButton(if (LibraryStore.syncing) "Обновляю…" else "Обновить", AppIcons.Refresh, primary = false) { LibraryStore.sync(context) }
             }
             Spacer(Modifier.height(8.dp))
         }
         item {
-            likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it ${tracksWord(it)}") { opened = Opened.Liked } }
+            likedCount?.let { LibraryRow(AppIcons.HeartFilled, "Понравившиеся", "$it ${tracksWord(it)}") { state.opened = Opened.Liked } }
         }
         // Закреплённые и свои — сразу, дальше по площадкам: у каждой заголовок с её цветом.
         // Добавленный самим — тоже у своей площадки: такие первыми, последний — выше всех (как на ПК).
@@ -149,7 +168,7 @@ fun LibraryScreen() {
             if (source != null) item(key = "title:$source") { PlatformTitle(source, group.size) }
             items(group, key = { it.id }) { p ->
                 LibraryRow(AppIcons.Playlist, p.name, "${p.count} ${tracksWord(p.count)} • ${kindTitle(p)}", p.pinned, p.cover,
-                           onPin = { setPinned(p) }) { opened = Opened.List(p) }
+                           onPin = { setPinned(context, p) }) { state.opened = Opened.List(p) }
             }
         }
         if (playlists.isEmpty()) item {
@@ -161,10 +180,7 @@ fun LibraryScreen() {
 
     if (creating) NameDialog("Новый плейлист", "", "Создать", onDismiss = { creating = false }) { name ->
         creating = false
-        scope.launch {
-            runCatching { Core.createPlaylist(name) }.onFailure { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
-            LibraryStore.changed()
-        }
+        LibraryStore.change(context) { Core.createPlaylist(name) }
     }
     if (importing) ImportDialog(onDismiss = { importing = false }) { result ->
         importing = false
@@ -182,10 +198,8 @@ private fun kindTitle(p: Playlist) = when {
 }
 
 /** Закрепить или открепить: закреплённые идут в списке первыми. */
-private fun setPinned(p: Playlist) = LibraryStore.scope.launch {
-    Core.setPlaylistPinned(p.id, !p.pinned)
-    LibraryStore.changed()
-}
+private fun setPinned(context: android.content.Context, p: Playlist) =
+    LibraryStore.change(context) { Core.setPlaylistPinned(p.id, !p.pinned) }
 
 /** Заголовок площадки в библиотеке: цветная метка, название и сколько плейлистов — как в меню на ПК. */
 @Composable
@@ -235,10 +249,9 @@ private fun LibraryRow(icon: ImageVector, title: String, subtitle: String, pinne
 
 @Composable
 private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val playlist = (opened as? Opened.List)?.playlist
-    var tracks by remember(opened) { mutableStateOf<List<Track>?>(null) }
+    var tracks by remember(playlist?.id) { mutableStateOf<List<Track>?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -282,16 +295,13 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                             PillButton(if (refreshing) "Обновляю…" else "Обновить", AppIcons.Refresh, primary = false) {
                                 if (refreshing) return@PillButton
                                 refreshing = true
-                                scope.launch {
-                                    runCatching { Core.refreshPlaylist(playlist.id) }
-                                        .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
-                                    refreshing = false
-                                    LibraryStore.changed()
+                                LibraryStore.change(context) {
+                                    try { Core.refreshPlaylist(playlist.id) } finally { refreshing = false }
                                 }
                             }
                         }
                         if (playlist != null) PillButton(if (playlist.pinned) "Открепить" else "Закрепить", AppIcons.Pin,
-                                                         primary = false) { setPinned(playlist) }
+                                                         primary = false) { setPinned(context, playlist) }
                         if (playlist != null && playlist.own) {
                             PillButton("Переименовать", AppIcons.Edit, primary = false) { renaming = true }
                             PillButton("Удалить", AppIcons.Clear, primary = false) { deleting = true }
@@ -309,21 +319,9 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
                 // площадке), в «Понравившихся» — снять лайк.
                 val remove: (() -> Unit)? = if (playlist != null && !playlist.editable) null
                 else if (playlist == null) {
-                    { LibraryStore.scope.launch { Core.setLiked(t, false); LibraryStore.changed() } }
+                    { LibraryStore.change(context) { Core.setLiked(t, false) } }
                 } else {
-                    {
-                        LibraryStore.scope.launch {
-                            try {
-                                Core.removeFromPlaylist(playlist.id, listOf(i))
-                                Toast.makeText(context, "Убрано из «${playlist.name}»", Toast.LENGTH_SHORT).show()
-                            } catch (err: kotlinx.coroutines.CancellationException) {
-                                throw err
-                            } catch (err: Exception) {
-                                Toast.makeText(context, err.message ?: "Не получилось убрать", Toast.LENGTH_LONG).show()
-                            }
-                            LibraryStore.changed()
-                        }
-                    }
+                    { LibraryStore.change(context, "Убрано из «${playlist.name}»") { Core.removeFromPlaylist(playlist.id, i, t) } }
                 }
                 TrackRow(t, NowPlaying.track == t, onLongClick = { TrackMenu.open(t, remove) }) { NowPlaying.play(list, i) }
             }
@@ -333,10 +331,7 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
 
     if (renaming && playlist != null) NameDialog("Переименовать", playlist.name, "Сохранить", onDismiss = { renaming = false }) { name ->
         renaming = false
-        scope.launch {
-            runCatching { Core.renamePlaylist(playlist.id, name) }.onFailure { Toast.makeText(context, it.message, Toast.LENGTH_LONG).show() }
-            LibraryStore.changed()
-        }
+        LibraryStore.change(context) { Core.renamePlaylist(playlist.id, name) }
     }
     if (deleting && playlist != null) AlertDialog(
         onDismissRequest = { deleting = false },
@@ -345,7 +340,7 @@ private fun PlaylistScreen(opened: Opened, onBack: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 deleting = false
-                scope.launch { Core.deletePlaylist(playlist.id); onBack(); LibraryStore.changed() }
+                LibraryStore.change(context) { Core.deletePlaylist(playlist.id); onBack() }
             }) { Text("Удалить", color = Palette.Like) }
         },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена", color = Palette.Text) } },
@@ -508,7 +503,7 @@ fun TrackMenuSheet() {
             val key = Downloads.key(track)
             when {
                 key in Downloads.done -> MenuItem(AppIcons.Clear, "Удалить скачанное") {
-                    scope.launch { Downloads.delete(track) }; toast("Удалено с телефона"); TrackMenu.close()
+                    LibraryStore.change(context, "Удалено с телефона") { Downloads.delete(track) }; TrackMenu.close()
                 }
                 key in Downloads.queued -> {}
                 else -> MenuItem(AppIcons.Download, "Скачать") {
@@ -518,7 +513,7 @@ fun TrackMenuSheet() {
             liked?.let { isLiked ->
                 MenuItem(if (isLiked) AppIcons.HeartFilled else AppIcons.Heart,
                          if (isLiked) "Убрать из понравившихся" else "Нравится") {
-                    scope.launch { Core.setLiked(track, !isLiked); LibraryStore.changed() }
+                    LibraryStore.change(context) { Core.setLiked(track, !isLiked) }
                     TrackMenu.close()
                 }
             }
@@ -541,11 +536,8 @@ fun TrackMenuSheet() {
 
     if (creating) NameDialog("Новый плейлист", "", "Создать", onDismiss = { creating = false }) { name ->
         creating = false
-        scope.launch {
-            val id = Core.createPlaylist(name)
-            addTo(id, name).join()
-            TrackMenu.close()
-        }
+        TrackMenu.close()
+        LibraryStore.change(context, "Добавлено в «$name»") { Core.addToPlaylist(Core.createPlaylist(name), listOf(track)) }
     }
 }
 

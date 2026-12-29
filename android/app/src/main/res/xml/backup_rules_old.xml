@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- То же для Android 11 и старше, см. backup_rules.xml -->
+<full-backup-content>
+    <exclude domain="file" path="downloads" />
+    <exclude domain="file" path="engine" />
+    <exclude domain="file" path="accounts" />
+    <exclude domain="file" path="chaquopy" />
+    <exclude domain="file" path="cache" />
+    <exclude domain="root" path="app_webview" />
+</full-backup-content>

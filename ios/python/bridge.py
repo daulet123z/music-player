@@ -50,7 +50,6 @@ def start(data_dir: str) -> str:
     # AVPlayer не играет WebM/Opus, который YouTube отдаёт первым, — просим AAC в MP4.
     YouTubeMusicSource.audio_format = "bestaudio[ext=m4a]/best[ext=mp4]/bestaudio/best"
     core.start(data_dir, KeychainCipher(), web=SpotifyWindow())
-    core._db(lambda: core._library.downloads_moved(core._downloads_dir))
     return sys.version.split()[0]
 
 

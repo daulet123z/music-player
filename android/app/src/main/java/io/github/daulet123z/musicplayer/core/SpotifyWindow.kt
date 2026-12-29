@@ -1,5 +1,7 @@
 package io.github.daulet123z.musicplayer.core
 
+import java.util.concurrent.TimeoutException
+import android.webkit.RenderProcessGoneDetail
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
@@ -78,6 +80,14 @@ class SpotifyWindow(context: Context) {
             view.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.scheme != "https"
 
+                /** Страница упала или её закрыла система. Не ответить true — закрылось бы всё приложение. */
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (web === view) web = null
+                    view.destroy()
+                    answers.values.forEach { it.complete("") }
+                    return true
+                }
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     if (!request.isForMainFrame && block.containsMatchIn(request.url.toString()))
                         WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
@@ -92,7 +102,11 @@ class SpotifyWindow(context: Context) {
                 ready.complete(Unit)
             }
         }
-        ready.get(20, TimeUnit.SECONDS)
+        try {
+            ready.get(20, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            throw IllegalStateException("Окно Spotify не открылось. Попробуй ещё раз")
+        }
     }
 
     fun open(url: String) {
@@ -108,14 +122,14 @@ class SpotifyWindow(context: Context) {
         answers[id] = answer
         main.post {
             val view = web
-            if (view == null) answer.complete("")
+            if (view == null) answer.completeExceptionally(IllegalStateException("Окно Spotify закрылось"))
             else view.evaluateJavascript(
                 "Promise.resolve().then(() => ($code)).then(v => MusicPlayerBridge.done('$id', JSON.stringify(v) || ''), " +
                     "() => MusicPlayerBridge.done('$id', ''));0", null)
         }
         return try {
             answer.get(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-        } catch (_: Exception) {
+        } catch (_: TimeoutException) {
             ""
         } finally {
             answers.remove(id)

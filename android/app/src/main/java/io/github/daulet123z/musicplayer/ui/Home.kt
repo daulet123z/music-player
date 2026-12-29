@@ -1,5 +1,6 @@
 package io.github.daulet123z.musicplayer.ui
 
+import androidx.compose.runtime.remember
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ class HomeState {
     var pages by mutableStateOf<List<Page>>(emptyList())
     val list = LazyListState()
     private var refreshed = 0
+    private var loaded = "" to ""   // для какой площадки и настроения страница на экране
 
     /** Сразу показать прошлую главную, а если она старая — подгрузить свежую. */
     suspend fun load() {
@@ -65,6 +67,8 @@ class HomeState {
             return  // эффект запустится снова: сменилась площадка
         }
         val force = refresh != refreshed
+        // Настроение выбрано и уже загружено — возвращение на вкладку его не сбрасывает.
+        if (chip.isNotEmpty() && !force && page != null && loaded == source to chip) return
         refreshed = refresh
         error = ""
         val saved = if (chip.isEmpty()) runCatching { Core.homeSaved(source) }.getOrNull() else null
@@ -72,7 +76,9 @@ class HomeState {
         if (saved != null && saved.fresh && !force) { loading = false; return }
         loading = true
         try {
+            val asked = source to chip
             show(Core.home(source, chip))
+            loaded = asked
         } catch (err: CancellationException) {
             throw err
         } catch (err: Exception) {
@@ -81,13 +87,13 @@ class HomeState {
         loading = false
     }
 
-    private suspend fun show(new: HomePage?) {
+    private fun show(new: HomePage?) {
         if (new != null && chip.isEmpty()) chips = new.chips
         // Свои ряды показали сразу, остальные приехали ниже — список с места не двигаем.
         val shown = page?.rows?.map { it.title }.orEmpty()
         val same = new?.source == page?.source && shown.isNotEmpty() && new?.rows?.take(shown.size)?.map { it.title } == shown
         page = new
-        if (!same) list.scrollToItem(0)
+        if (!same) list.requestScrollToItem(0)   // scrollToItem ждал бы, пока список появится, — и загрузка встала бы
     }
 
     fun pick(name: String) {
@@ -113,7 +119,15 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 /** Главная площадки — те же ряды, что на её сайте. */
 @Composable
 fun HomeScreen(state: HomeState, onLogin: () -> Unit) {
-    LaunchedEffect(state.source, state.chip, state.refresh) { state.load() }
+    // Приложение свернули и открыли снова: подборки могли устареть (load сам решит, пора ли в сеть).
+    var returns by remember { mutableIntStateOf(0) }
+    val away = remember { booleanArrayOf(false) }
+    androidx.lifecycle.compose.LifecycleStartEffect(Unit) {
+        if (away[0]) returns++
+        away[0] = false
+        onStopOrDispose { away[0] = true }
+    }
+    LaunchedEffect(state.source, state.chip, state.refresh, returns) { state.load() }
     LaunchedEffect(state.source) {
         if (state.source.isNotEmpty()) runCatching { Core.setSetting("home_source", "\"${state.source}\"") }
     }

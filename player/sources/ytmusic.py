@@ -245,13 +245,17 @@ class _AccountYT(YTMusic):
     signed_out = False
 
     def _send_request(self, endpoint, body, additionalParams="", **kwargs):  # noqa: N803 — имя из ytmusicapi
-        response = super()._send_request(endpoint, body, additionalParams, **kwargs)
+        try:
+            response = super()._send_request(endpoint, body, additionalParams, **kwargs)
+        except requests.RequestException as err:
+            raise requests.ConnectionError(NO_CONNECTION) from err
         logged_in = _logged_in(response)
         if logged_in is not None:
             self.signed_out = not logged_in
         return response
 
 
+NO_CONNECTION = "Нет связи с YouTube Music — попробуй ещё раз"
 DEAD_LOGIN = "Вход в YouTube Music больше не действует — войди заново"
 # В подписи карточки рядом с исполнителем стоит «4 млн просмотров» — это не исполнитель.
 _VIEWS = re.compile(r"^\d.*(просмотр|прослушив|views|plays)", re.IGNORECASE)
@@ -357,6 +361,11 @@ class YouTubeMusicSource(Source):
         # догружает их порциями по 100 (так же листает и сайт).
         # Со входом — через аккаунт: так открываются и приватные плейлисты.
         data = (self._account_client() or self._yt).get_playlist(playlist_id, limit=None)
+        # Строки приходят по 100. Следующая порция не пришла — ytmusicapi молча отдаёт то, что есть, и
+        # синхронизация обрезала бы плейлист. Небольшая разница — скрытые песни, это не обрыв.
+        rows, count = len(data.get("tracks") or []), data.get("trackCount") or 0
+        if rows and rows % 100 == 0 and count > rows + 5:
+            raise ValueError("YouTube Music отдал плейлист не целиком — попробуй позже")
         tracks, skipped = [], 0
         for item in data.get("tracks") or []:
             # Удалённые и недоступные в регионе треки остаются в плейлисте
@@ -889,14 +898,23 @@ class YouTubeMusicSource(Source):
     def _account_client(self) -> YTMusic | None:
         """Клиент со входом (None — входа нет). Сеть при первом вызове — только из фона."""
         with self._lock:
-            if self._account_yt is None and self._account_headers:
-                self._account_yt = self._make_account_client(self._account_headers)
+            client, headers = self._account_yt, self._account_headers
+        if client is not None or not headers:
+            return client
+        # Клиент сразу идёт в сеть (до 30 с, если связь плохая), а замок нужен и тем, кто сеть не ждёт, —
+        # поэтому создаём без него. Создали вдвоём — не беда.
+        client = self._make_account_client(headers)
+        with self._lock:
+            if self._account_headers is headers and self._account_yt is None:
+                self._account_yt = client
             return self._account_yt
 
     @staticmethod
     def _make_account_client(headers: dict, language: str = "en") -> YTMusic:
         try:
             return _AccountYT(auth=dict(headers), language=language)
+        except requests.RequestException as err:   # вход ни при чём
+            raise requests.ConnectionError(NO_CONNECTION) from err
         except Exception as err:
             raise LoginError(f"Данные входа не подошли: {err}") from err
         finally:
@@ -914,7 +932,8 @@ class YouTubeMusicSource(Source):
             raise LoginError(DEAD_LOGIN)
         ids = [LIKED_ID] + [i["playlistId"] for i in items
                             if i.get("playlistId") and i["playlistId"] not in SKIP_LIBRARY_IDS | {LIKED_ID}]
-        playlists, failed = [], 0
+        # Пустой список — скорее незнакомый ответ, чем пустая библиотека: считаем неудачей, чтобы ничего не удалить.
+        playlists, failed = [], 0 if items else 1
         for playlist_id in ids:
             try:
                 remote = self.get_playlist(playlist_id)

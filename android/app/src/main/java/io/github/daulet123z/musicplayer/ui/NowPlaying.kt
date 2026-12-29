@@ -18,6 +18,10 @@ import io.github.daulet123z.musicplayer.core.Core
 import io.github.daulet123z.musicplayer.core.Track
 import io.github.daulet123z.musicplayer.playback.MediaItems
 import io.github.daulet123z.musicplayer.playback.PlaybackService
+import io.github.daulet123z.musicplayer.playback.Resume
+import io.github.daulet123z.musicplayer.playback.active
+import io.github.daulet123z.musicplayer.playback.playOrPause
+import kotlinx.coroutines.launch
 
 /**
  * Связь экранов с сервисом воспроизведения (через MediaController).
@@ -70,8 +74,18 @@ object NowPlaying {
             c.addListener(listener)
             syncQueue(c)
             sync(c)
-            pending?.let { (tracks, start) -> pending = null; play(tracks, start) }
+            pending?.let { (tracks, start) -> pending = null; play(tracks, start) } ?: restore(context.applicationContext)
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    /** Сервис начал заново (система его останавливала) — вернуть прошлую очередь. Сама не играет. */
+    private fun restore(context: Context) {
+        if (controller?.mediaItemCount != 0) return
+        LibraryStore.scope.launch {
+            val saved = runCatching { Resume.load(context) }.getOrNull() ?: return@launch
+            val c = controller ?: return@launch
+            if (c.mediaItemCount == 0) c.setMediaItems(saved.items, saved.index, saved.positionMs)
+        }
     }
 
     /** Экран закрыли — отключиться (музыка при этом играет дальше). */
@@ -100,9 +114,8 @@ object NowPlaying {
     private fun sync(p: Player) {
         index = if (p.mediaItemCount == 0) -1 else p.currentMediaItemIndex
         playing = p.isPlaying
-        buffering = p.playbackState == Player.STATE_BUFFERING
+        buffering = p.active && !p.isPlaying   // грузится или ждёт сеть
         if (p.isPlaying) error = ""
-        shuffle = p.shuffleModeEnabled
         repeat = p.repeatMode
         duration = p.duration.takeIf { it != C.TIME_UNSET }?.div(1000.0) ?: (track?.duration ?: 0.0)
         position = p.currentPosition / 1000.0
@@ -133,6 +146,8 @@ object NowPlaying {
     fun play(tracks: List<Track>, start: Int) {
         val c = controller ?: run { pending = tracks to start; return }
         error = ""
+        original = null
+        shuffle = false
         // Только mediaId: полный элемент (адрес, обложку) сервис достроит сам.
         c.setMediaItems(tracks.map { MediaItem.Builder().setMediaId(it.toJson().toString()).build() }, start, 0)
         c.prepare()
@@ -169,13 +184,7 @@ object NowPlaying {
     }
 
     fun toggle() {
-        val c = controller ?: return
-        if (c.isPlaying) c.pause()
-        else {
-            if (c.playbackState == Player.STATE_IDLE) c.prepare()  // после ошибки
-            if (c.playbackState == Player.STATE_ENDED) c.seekTo(c.currentMediaItemIndex, 0)
-            c.play()
-        }
+        controller?.playOrPause()
     }
 
     /** После ошибки (не было сети) плеер стоит «выключенным» — без prepare другая песня не заиграет. */
@@ -193,7 +202,40 @@ object NowPlaying {
 
     fun skipTo(i: Int) { controller?.run { seekTo(i, 0); wake(); play() } }
 
-    fun toggleShuffle() { controller?.run { shuffleModeEnabled = !shuffleModeEnabled } }
+    /** Очередь до «вперемешку»; null — играем по порядку. */
+    private var original: List<Track>? = null
+
+    /**
+     * Вперемешку: переставляем саму очередь, а играющую не трогаем. Режим ExoPlayer не годится:
+     * он ставит её на случайное место, и всё, что оказалось перед ней, не играет вовсе.
+     */
+    fun toggleShuffle() {
+        val c = controller ?: return
+        val now = queue
+        val i = c.currentMediaItemIndex
+        val current = now.getOrNull(i) ?: return
+        val before = original
+        if (before == null) {
+            original = now
+            arrange(c, emptyList(), (now.take(i) + now.drop(i + 1)).shuffled())
+        } else {
+            // Прежний порядок; добавленное после — в конец.
+            val left = now.toMutableList()
+            val back = before.filter { left.remove(it) } + left
+            val place = back.indexOf(current).coerceAtLeast(0)
+            original = null
+            arrange(c, back.take(place), back.drop(place + 1))
+        }
+        shuffle = original != null
+    }
+
+    /** Сначала то, что после: останься играющая хоть на миг последней — сработал бы автоплей. */
+    private fun arrange(c: MediaController, before: List<Track>, after: List<Track>) {
+        val i = c.currentMediaItemIndex
+        c.replaceMediaItems(i + 1, c.mediaItemCount, after.map(::item))
+        c.removeMediaItems(0, i)
+        if (before.isNotEmpty()) c.addMediaItems(0, before.map(::item))
+    }
 
     /** Повтор: выкл -> вся очередь -> одна песня -> выкл. */
     fun cycleRepeat() {

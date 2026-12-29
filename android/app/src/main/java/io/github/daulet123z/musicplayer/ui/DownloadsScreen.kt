@@ -46,7 +46,6 @@ import java.util.Locale
 /** Вкладка «Скачанное»: что лежит на телефоне, очередь, «только по Wi-Fi». */
 @Composable
 fun DownloadsScreen() {
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var size by remember { mutableLongStateOf(0L) }
@@ -64,14 +63,14 @@ fun DownloadsScreen() {
         item {
             Text("${tracks.size} треков • ${formatSize(size)} • играют без интернета",
                  color = Palette.Text2, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp))
-            Row(Modifier.fillMaxWidth().clickable { scope.launch { Downloads.setWifiOnly(!Downloads.wifiOnly) } }
+            Row(Modifier.fillMaxWidth().clickable { Downloads.setWifiOnly(context, !Downloads.wifiOnly) }
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Только по Wi-Fi", color = Palette.Text, fontSize = 15.sp)
                     Text("Не тратить мобильный интернет на скачивание", color = Palette.Text3, fontSize = 12.sp)
                 }
-                Switch(Downloads.wifiOnly, { scope.launch { Downloads.setWifiOnly(it) } },
+                Switch(Downloads.wifiOnly, { Downloads.setWifiOnly(context, it) },
                        colors = SwitchDefaults.colors(checkedTrackColor = Palette.Accent))
             }
             if (Downloads.lastError.isNotEmpty()) {
@@ -84,7 +83,7 @@ fun DownloadsScreen() {
                     Column(Modifier.weight(1f)) {
                         Text("В очереди: ${queue.size}", color = Palette.Text, fontSize = 17.sp)
                         if (Downloads.waitingForWifi(context)) {
-                            Text("Ждёт Wi-Fi — или выключи «Только по Wi-Fi» для новых", color = Palette.Text3, fontSize = 12.sp)
+                            Text("Ждёт Wi-Fi — или выключи «Только по Wi-Fi»", color = Palette.Text3, fontSize = 12.sp)
                         }
                     }
                     TextButton(onClick = { Downloads.cancelAll(context) }) { Text("Отменить", color = Palette.Text) }
@@ -129,7 +128,7 @@ fun DownloadsScreen() {
         confirmButton = {
             TextButton(onClick = {
                 confirmDelete = false
-                scope.launch { val n = Downloads.deleteAll(); Toast.makeText(context, "Удалено: $n", Toast.LENGTH_SHORT).show() }
+                LibraryStore.change(context, "Удалено") { Downloads.deleteAll() }
             }) { Text("Удалить", color = Palette.Like) }
         },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена", color = Palette.Text) } },

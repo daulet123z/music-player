@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Копия в облако — не больше 25 МБ, иначе Android не сохраняет ничего. Поэтому без песен и того, что
+     приложение создаст само; входы без ключа телефона всё равно бесполезны. Плейлисты и лайки — library.db. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="downloads" />
+        <exclude domain="file" path="engine" />
+        <exclude domain="file" path="accounts" />
+        <exclude domain="file" path="chaquopy" />
+        <exclude domain="file" path="cache" />
+        <exclude domain="root" path="app_webview" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="accounts" />
+        <exclude domain="file" path="chaquopy" />
+        <exclude domain="root" path="app_webview" />
+    </device-transfer>
+</data-extraction-rules>

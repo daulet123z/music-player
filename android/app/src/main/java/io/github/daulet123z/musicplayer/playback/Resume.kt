@@ -1,12 +1,18 @@
 package io.github.daulet123z.musicplayer.playback
 
 import android.content.Context
+import android.content.Intent
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaButtonReceiver
 import io.github.daulet123z.musicplayer.core.Core
+import io.github.daulet123z.musicplayer.downloads.Downloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -38,8 +44,16 @@ object Resume {
         }
     }
 
+    /** Только место в песне — пока она играет: закрыть приложение могут и на середине. */
+    fun savePlace(player: Player) {
+        if (player.mediaItemCount == 0) return
+        val place = JSONObject().put("index", player.currentMediaItemIndex).put("position_ms", player.currentPosition.coerceAtLeast(0))
+        scope.launch { runCatching { Core.setSetting(KEY, place.toString()) } }
+    }
+
     suspend fun load(context: Context): State? {
         Core.start(context.applicationContext)
+        Downloads.load(context.applicationContext)   // скачанная песня читается иначе, чем из сети
         val tracks = Core.loadQueue()
         if (tracks.isEmpty()) return null
         val saved = runCatching { JSONObject(Core.setting(KEY)) }.getOrNull()
@@ -48,8 +62,25 @@ object Resume {
     }
 }
 
+/**
+ * Кнопка «играть» на наушниках после того, как система остановила сервис: поднять его и продолжить
+ * (очередь отдаст onPlaybackResumption). Продолжать нечего — сервис не трогаем.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+class ResumeButton : MediaButtonReceiver() {
+    override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean =
+        context.getSharedPreferences("widget", Context.MODE_PRIVATE).contains("title")
+}
+
 /** Слушает плеер в сервисе: пауза, другая песня, изменилась очередь — сохраняем. */
-class ResumeSaver(private val context: Context) : Player.Listener {
+class ResumeSaver(private val context: Context, private val player: Player, private val scope: CoroutineScope) : Player.Listener {
+    private var watching: Job? = null
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        watching?.cancel()
+        if (isPlaying) watching = scope.launch { while (true) { delay(10_000); Resume.savePlace(player) } }
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
         if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
                                Player.EVENT_PLAY_WHEN_READY_CHANGED)) Resume.save(context, player)

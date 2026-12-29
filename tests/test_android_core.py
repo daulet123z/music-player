@@ -790,3 +790,38 @@ def test_home(core):
     assert json.loads(core.home("fake"))["personal"]
     core.logout("fake")
     assert core.home_saved("fake") == "null"
+
+
+def test_spotify_failure_is_not_repeated_at_every_start(core, monkeypatch):
+    core._sources["spotify"] = src = Spotify()
+    core.login("spotify", "token")
+    tries = []
+
+    def fail():
+        tries.append(1)
+        raise RuntimeError("Spotify не ответил")
+    src.get_account_playlists = fail
+    for _ in range(3):
+        core.sync_all(1800)
+    assert len(tries) == 1
+    core.sync_all(0)                       # кнопкой — всегда
+    assert len(tries) == 2
+    later = core.time.time() + 4000
+    monkeypatch.setattr(core.time, "time", lambda: later)
+    core.sync_all(1800)
+    assert len(tries) == 3
+
+
+def test_delete_download_when_memory_is_full(core, tmp_path, monkeypatch):
+    import sqlite3
+    core.download(json.dumps(core._track_dict(SONG)))
+    path = core._db(lambda: core._library.download_path(SONG))
+    real = core._library.forget_download
+
+    def forget(track):
+        if path.exists():
+            raise sqlite3.OperationalError("database or disk is full")
+        return real(track)
+    monkeypatch.setattr(core._library, "forget_download", forget)
+    core.delete_download(json.dumps(core._track_dict(SONG)))
+    assert not path.exists() and json.loads(core.downloaded_keys()) == []

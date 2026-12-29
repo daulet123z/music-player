@@ -29,6 +29,10 @@ class SignedOut(SpotifyWebError):
     """Сайт открылся как для гостя: сохранённый вход больше не действует."""
 
 
+class TooOften(SpotifyWebError):
+    """Spotify просит подождать — и просит один раз на всё: следующий вопрос получит тот же ответ."""
+
+
 class SpotifyPage:
     """with …Page(cookies) as web: web.open("/collection/tracks"); web.query("libraryV3", offset=50)
 
@@ -134,7 +138,7 @@ class SpotifyPage:
             if self._stopped.wait(pause):
                 raise SpotifyWebError("Остановлено")
         if status == 429:
-            raise SpotifyWebError("Spotify просит подождать: слишком много запросов. Попробуй через час")
+            raise TooOften("Spotify просит подождать: слишком много запросов. Попробуй через час")
         raise SpotifyWebError(f"Spotify не отдал список (ошибка {status}). Попробуй позже")
 
 
