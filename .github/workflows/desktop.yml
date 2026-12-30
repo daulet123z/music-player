@@ -38,6 +38,8 @@ jobs:
           curl -fsSLo deno.zip https://github.com/denoland/deno/releases/download/v$DENO/deno-x86_64-pc-windows-msvc.zip
           7z e -y deno.zip deno.exe -olibs > /dev/null
           echo "c9df787df3da482524d5156819b5dbd348fc7daa9b93f2d35f5dad234b1eb1ea *libs/libmpv-2.dll" | sha256sum -c
+          curl -fsSLo vk.zip https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
+          mkdir -p libs/vulkan; 7z e -y vk.zip -olibs/vulkan '-ir!*x64*vulkan-1.dll' > /dev/null; ls -la libs/vulkan
           echo "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266 *libs/deno.exe" | sha256sum -c
       - run: pip install -q -r requirements-dev.txt
       - name: Сборка
@@ -48,6 +50,13 @@ jobs:
           [ -f "$ISCC" ] || choco install innosetup -y --no-progress
           MSYS2_ARG_CONV_EXCL='*' "$ISCC" /Qp "/DVersion=$VERSION" 'packaging\windows.iss'
           ls -la dist/release
+      - name: Подпись библиотеки Vulkan
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature libs\vulkan\vulkan-1.dll; "$($s.Status) $($s.SignerCertificate.Subject)"
+          if ($s.Status -ne "Valid") { exit 1 }
+      - name: Код запускается
+        run: python -c "import main; print('ok')"
       - name: Установить, запустить, поставить поверх, удалить
         shell: pwsh
         timeout-minutes: 8
@@ -136,24 +145,28 @@ jobs:
           if [ ${{ matrix.kind }} = deb ]; then
             DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends ./files/*.deb > /dev/null; RUN=music-player
           else
-            chmod +x files/*.AppImage; RUN="$(ls $PWD/files/*.AppImage) --appimage-extract-and-run"
+            chmod +x files/*.AppImage; cp files/*.AppImage /opt/; RUN="$(ls /opt/*.AppImage) --appimage-extract-and-run"
           fi
-          pulseaudio -D --exit-idle-time=-1 --system=false 2>/dev/null || pulseaudio -D --exit-idle-time=-1 --system
-          pactl load-module module-null-sink sink_name=test || true
-          # 30 секунд ноты
-          cat > /tmp/wav.sh <<'EOF'
-          { printf 'RIFF\x24\xb0\x50\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\x00\xb0\x50\x00'; head -c 5287936 /dev/urandom; } > /tmp/нота.wav
+          useradd -m tester; mkdir -p /tmp/shot; chmod 777 /tmp/shot
+          cat > /tmp/play.sh <<EOF
+          RUN="$RUN"
           EOF
-          bash /tmp/wav.sh
+          cat >> /tmp/play.sh <<'EOF'
+          export XDG_RUNTIME_DIR=/tmp/run-tester LANG=C.UTF-8 DISPLAY=:9; mkdir -pm700 $XDG_RUNTIME_DIR; cd ~
+          pulseaudio -D --exit-idle-time=-1 && pactl load-module module-null-sink sink_name=test
+          { printf 'RIFF\x24\xb0\x50\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\x00\xb0\x50\x00'; head -c 5287936 /dev/urandom; } > ~/song.wav
           Xvfb :9 -screen 0 1400x900x24 > /dev/null 2>&1 & sleep 2
-          export DISPLAY=:9 HOME=/tmp/home; mkdir -p $HOME
-          $RUN /tmp/нота.wav > /tmp/out.txt 2>&1 & sleep 25
-          import -window root shot.png || true
-          xwininfo -root -tree | grep -i "music player" || { cat /tmp/out.txt; find $HOME -name "*.log" -exec cat {} +; exit 1; }
-          echo "--- звук"; pactl list sink-inputs short; pactl list sink-inputs | grep -iE "application.name|media.name|Corked"
-          echo "--- журнал"; cat /tmp/out.txt; find $HOME -name "*.log" -exec cat {} +
-          pactl list sink-inputs | grep -q "Corked: no"
-          $RUN --quit; sleep 4; ! pgrep -f "MusicPlayer /tmp" 
+          $RUN ~/song.wav > ~/out.txt 2>&1 & sleep 22
+          import -window root /tmp/shot/shot.png
+          echo "--- окна"; xwininfo -root -tree | grep -i "music player"; OK=$?
+          echo "--- звук"; pactl list sink-inputs | grep -iE "application.name|media.name|Corked"
+          pactl list sink-inputs | grep -q "Corked: no" || OK=1
+          echo "--- журнал"; cat ~/out.txt; find ~/.local ~/.cache -name "*.log" -exec cat {} + 2>/dev/null
+          echo "--- второй запуск и выход"; $RUN --quit; echo "ответ $?"; sleep 6
+          if pgrep -x MusicPlayer; then echo "не закрылся"; OK=1; fi
+          exit $OK
+          EOF
+          su tester -c "bash /tmp/play.sh"
       - uses: actions/upload-artifact@v6
         if: always()
-        with: { name: "shot-${{ strategy.job-index }}", path: shot.png }
+        with: { name: "shot-${{ strategy.job-index }}", path: /tmp/shot/shot.png }

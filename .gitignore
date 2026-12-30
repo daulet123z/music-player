@@ -4,6 +4,7 @@ __pycache__/
 libs/*.dll
 libs/*.exe
 libs/deno
+libs/vulkan/
 .pytest_cache/
 build/
 dist/
