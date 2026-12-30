@@ -11,7 +11,7 @@ Cookie аккаунта = доступ к аккаунту, держать их 
 
 Хранилище общее для ПК и телефона; разный только шифр — объект с методами
 protect(bytes) -> bytes и unprotect(bytes) -> bytes. На Windows это DPAPI
-(ниже), на Android — ключ из Android Keystore (передаёт приложение на Kotlin).
+(ниже), на Linux — ключ в связке ключей системы (тоже ниже), на Android — ключ из Android Keystore (передаёт приложение на Kotlin).
 """
 from __future__ import annotations
 
@@ -75,12 +75,43 @@ class DpapiCipher:
         return unprotect(data)
 
 
+class KeyringCipher:
+    """Шифр для Linux: ключ — в связке ключей (GNOME Keyring, KWallet), которая открывается
+    вместе с входом в систему. Самих данных там нет: см. про предел размера выше."""
+
+    def __init__(self) -> None:
+        self._fernet = None
+
+    def _open(self):
+        if self._fernet is None:
+            import keyring
+            from cryptography.fernet import Fernet
+            from keyring.backends import SecretService, kwallet
+            backend = keyring.get_keyring()
+            parts = getattr(backend, "backends", [backend])   # цепочка: берём первую подходящую
+            safe = next((b for b in parts if isinstance(b, (SecretService.Keyring, kwallet.DBusKeyring))), None)
+            if safe is None:   # бывают связки, которые хранят открытым текстом, — в них нельзя
+                raise RuntimeError("в системе нет связки ключей (GNOME Keyring или KWallet)")
+            key = safe.get_password("MusicPlayer", "vault")
+            if not key:
+                key = Fernet.generate_key().decode()
+                safe.set_password("MusicPlayer", "vault", key)
+            self._fernet = Fernet(key)
+        return self._fernet
+
+    def protect(self, data: bytes) -> bytes:
+        return self._open().encrypt(data)
+
+    def unprotect(self, data: bytes) -> bytes:
+        return self._open().decrypt(data)
+
+
 class Vault:
     """Папка с зашифрованными записями: имя -> словарь (JSON внутри)."""
 
     def __init__(self, folder: Path, cipher: Cipher | None = None) -> None:
         self.folder = folder
-        self.cipher = cipher or DpapiCipher()
+        self.cipher = cipher or (DpapiCipher() if sys.platform == "win32" else KeyringCipher())
 
     def _path(self, name: str) -> Path:
         return self.folder / f"{name}.bin"

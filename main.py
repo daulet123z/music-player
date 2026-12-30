@@ -39,7 +39,9 @@ def redirect_output_to_log(name: str) -> None:
     """В exe без консоли sys.stdout/stderr = None, и любой print внутри
     библиотек (yt-dlp пишет предупреждения) уронил бы программу. Пишем всё
     в файл журнала — там же потом искать причину, если что-то сломалось."""
-    if sys.stderr is not None:
+    # В Linux вывод есть всегда; из меню его никто не видит — тоже в файл.
+    unseen = sys.platform == "linux" and hasattr(sys, "_MEIPASS") and not (sys.stderr and sys.stderr.isatty())
+    if sys.stderr is not None and not unseen:
         return
     log_dir = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +100,8 @@ def main() -> None:
     # Имя приложения Qt использует для путей: кэш обложек ляжет в
     # %LOCALAPPDATA%\MusicPlayer\cache, а библиотека — в %APPDATA%\MusicPlayer.
     app.setApplicationName("MusicPlayer")
+    if sys.platform == "linux":
+        app.setDesktopFileName("music-player")   # чтобы панель задач нашла наш значок
     app.setWindowIcon(QIcon(str(BASE_DIR / "assets" / "icon.png")))
     # Журнал --check — отдельный файл: проверка может идти при открытом плеере,
     # и player.log работающего плеера стирать нельзя.

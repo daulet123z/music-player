@@ -108,10 +108,23 @@ def _default_is_edge() -> bool:
         return False
 
 
+def _linux_browser() -> str | None:
+    for name in ("google-chrome-stable", "google-chrome", "microsoft-edge-stable", "microsoft-edge", "chromium"):
+        path = shutil.which(name)
+        # Из snap не годится: ему не видна наша временная папка, и данные входа остались бы у него.
+        if path and "/snap/" not in path and "/snap/" not in os.path.realpath(path):
+            return path
+    return None
+
+
+def private_flag(browser: str) -> str:
+    return "--inprivate" if "edge" in Path(browser).name.lower() else "--incognito"
+
+
 def find_browser() -> str | None:
     """Путь к Chrome или Edge (первым — тот, что выбран основным). Firefox этот протокол не поддерживает."""
     if os.name != "nt":
-        return None
+        return _linux_browser()
     order = ["chrome.exe", "msedge.exe"]
     if _default_is_edge():
         order.reverse()
@@ -156,7 +169,7 @@ class BrowserLogin:
         # Порт — настоящий номер, а не 0: с нулём Chrome помечает окно «управляется программой».
         port = _free_port()
         self._base = f"http://127.0.0.1:{port}"
-        private = "--inprivate" if "msedge" in Path(self._browser).name.lower() else "--incognito"
+        private = private_flag(self._browser)
         try:
             self._process = subprocess.Popen([
                 self._browser, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",

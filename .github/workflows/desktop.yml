@@ -1,0 +1,159 @@
+# Установщики для компьютера: Windows (setup.exe) и Linux (.deb, AppImage).
+# Готовые файлы — во вкладке Actions, в конце страницы запуска.
+name: Desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, linux]
+    paths: ["packaging/**", "MusicPlayer.spec", "requirements.txt", ".github/workflows/desktop.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DENO: "2.9.8"
+  PYTHONUTF8: "1"
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.15", cache: pip }
+      - name: mpv и deno (те же, что в сборке на ПК)
+        run: |
+          curl -fsSLo mpv.7z https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z
+          7z e -y mpv.7z libmpv-2.dll -olibs > /dev/null
+          curl -fsSLo deno.zip https://github.com/denoland/deno/releases/download/v$DENO/deno-x86_64-pc-windows-msvc.zip
+          7z e -y deno.zip deno.exe -olibs > /dev/null
+          echo "c9df787df3da482524d5156819b5dbd348fc7daa9b93f2d35f5dad234b1eb1ea *libs/libmpv-2.dll" | sha256sum -c
+          echo "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266 *libs/deno.exe" | sha256sum -c
+      - run: pip install -q -r requirements-dev.txt
+      - name: Сборка
+        run: |
+          pyinstaller MusicPlayer.spec --noconfirm --clean
+          VERSION=$(cat build/version.txt); echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$ISCC" ] || choco install innosetup -y --no-progress
+          MSYS2_ARG_CONV_EXCL='*' "$ISCC" /Qp "/DVersion=$VERSION" 'packaging\windows.iss'
+          ls -la dist/release
+      - name: Установить, запустить, поставить поверх, удалить
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $setup = "dist\release\MusicPlayer-Setup-$env:VERSION.exe"; $app = "$env:LOCALAPPDATA\Programs\MusicPlayer"
+          Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /LOG=setup.log" -Wait
+          Start-Process "$app\MusicPlayer.exe"; Start-Sleep 25
+          $p = Get-Process MusicPlayer; "работает: $($p.MainWindowTitle)"; if (-not $p) { exit 1 }
+          Get-Content "$env:LOCALAPPDATA\MusicPlayer\player.log" -Encoding utf8
+          # Поверх работающего: установщик сам закрывает плеер
+          Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES" -Wait
+          if (Get-Process MusicPlayer -ErrorAction SilentlyContinue) { "плеер не закрылся"; exit 1 }
+          if (-not (Test-Path "$app\MusicPlayer.exe")) { "обновление не встало"; exit 1 }
+          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -Wait; Start-Sleep 5
+          if (Test-Path "$app\MusicPlayer.exe") { "не удалился"; exit 1 }
+          if (-not (Test-Path "$env:APPDATA\MusicPlayer\library.db")) { "библиотека пропала"; exit 1 }
+          "установка, обновление и удаление работают; библиотека цела"
+      - uses: actions/upload-artifact@v6
+        with: { name: windows, path: dist/release/*.exe, compression-level: 0 }
+
+  linux:
+    # Старая система: собранное на ней работает и на новых, а наоборот — нет.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.15", cache: pip }
+      - name: Библиотеки системы
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libmpv1 xvfb xdotool imagemagick pulseaudio-utils pulseaudio dbus-x11 gnome-keyring libegl1 libgl1 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 fonts-noto-core > /dev/null
+          curl -fsSLo deno.zip https://github.com/denoland/deno/releases/download/v$DENO/deno-x86_64-unknown-linux-gnu.zip
+          unzip -qo deno.zip -d libs
+      - run: pip install -q -r requirements-dev.txt
+      - name: Тесты
+        run: QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider
+      - name: Шифр входов с настоящей связкой ключей
+        run: |
+          cat > /tmp/vault.py <<'EOF'
+          from pathlib import Path
+          from player.vault import Vault
+          v = Vault(Path("/tmp/vault")); v.save("x", {"token": "секрет"})
+          assert "секрет".encode() not in Path("/tmp/vault/x.bin").read_bytes()
+          assert Vault(Path("/tmp/vault")).load("x") == {"token": "секрет"}
+          print("шифр: ok")
+          EOF
+          PYTHONPATH=. dbus-run-session -- bash -c 'echo -n test | gnome-keyring-daemon --unlock --components=secrets > /dev/null; python /tmp/vault.py'
+      - name: Сборка
+        run: |
+          pyinstaller MusicPlayer.spec --noconfirm --clean
+          curl -fsSLo /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          APPIMAGETOOL=/tmp/appimagetool bash packaging/linux.sh "$(cat build/version.txt)"
+      - uses: actions/upload-artifact@v6
+        with: { name: linux, path: dist/release/*, compression-level: 0 }
+
+  # Чистые системы, где ничего для плеера не ставили: не забыта ли какая-нибудь библиотека.
+  linux-check:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:24.04", kind: deb }
+          - { image: "debian:13", kind: deb }
+          - { image: "fedora:latest", kind: AppImage }
+    container: { image: "${{ matrix.image }}" }
+    steps:
+      - name: Экран и звук понарошку
+        run: |
+          if command -v apt-get > /dev/null; then
+            apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -yq xvfb xauth imagemagick x11-utils pulseaudio pulseaudio-utils procps fonts-noto-core > /dev/null
+          else
+            dnf install -yq xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick xwininfo pulseaudio pulseaudio-utils procps-ng google-noto-sans-fonts mesa-libGL mesa-libEGL findutils > /dev/null
+          fi
+      - uses: actions/download-artifact@v7
+        with: { name: linux, path: files }
+      - name: Поставить и сыграть
+        run: |
+          if [ ${{ matrix.kind }} = deb ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends ./files/*.deb > /dev/null; RUN=music-player
+          else
+            chmod +x files/*.AppImage; RUN="$(ls $PWD/files/*.AppImage) --appimage-extract-and-run"
+          fi
+          pulseaudio -D --exit-idle-time=-1 --system=false 2>/dev/null || pulseaudio -D --exit-idle-time=-1 --system
+          pactl load-module module-null-sink sink_name=test || true
+          # 30 секунд ноты
+          cat > /tmp/wav.sh <<'EOF'
+          { printf 'RIFF\x24\xb0\x50\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\x44\xac\x00\x00\x10\xb1\x02\x00\x04\x00\x10\x00data\x00\xb0\x50\x00'; head -c 5287936 /dev/urandom; } > /tmp/нота.wav
+          EOF
+          bash /tmp/wav.sh
+          Xvfb :9 -screen 0 1400x900x24 > /dev/null 2>&1 & sleep 2
+          export DISPLAY=:9 HOME=/tmp/home; mkdir -p $HOME
+          $RUN /tmp/нота.wav > /tmp/out.txt 2>&1 & sleep 25
+          import -window root shot.png || true
+          xwininfo -root -tree | grep -i "music player" || { cat /tmp/out.txt; find $HOME -name "*.log" -exec cat {} +; exit 1; }
+          echo "--- звук"; pactl list sink-inputs short; pactl list sink-inputs | grep -iE "application.name|media.name|Corked"
+          echo "--- журнал"; cat /tmp/out.txt; find $HOME -name "*.log" -exec cat {} +
+          pactl list sink-inputs | grep -q "Corked: no"
+          $RUN --quit; sleep 4; ! pgrep -f "MusicPlayer /tmp" 
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: "shot-${{ strategy.job-index }}", path: shot.png }

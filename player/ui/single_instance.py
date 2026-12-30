@@ -34,6 +34,14 @@ def is_first_instance() -> bool:
     """Поставить флажок «плеер запущен». False — его уже поставил другой процесс."""
     global _mutex
     if sys.platform != "win32":
+        from PySide6.QtCore import QLockFile, QStandardPaths
+        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation) \
+            or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation)
+        lock = QLockFile(f"{folder}/{NAME}.lock")
+        lock.setStaleLockTime(0)   # чужой считается, пока жив его процесс, а не по часам
+        if not lock.tryLock(0):
+            return False
+        _mutex = lock
         return True
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p

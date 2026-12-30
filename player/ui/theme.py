@@ -228,7 +228,7 @@ def apply_dark_theme(app: QApplication) -> None:
     app.setPalette(palette)
 
     font = app.font()
-    font.setFamily("Segoe UI")
+    font.setFamilies(["Segoe UI", "Noto Sans", "Ubuntu", "DejaVu Sans"])   # первого нет в Linux
     font.setPointSize(10)
     app.setFont(font)
     app.setStyleSheet(QSS)

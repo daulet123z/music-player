@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import random
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -303,7 +304,7 @@ class MainWindow(QMainWindow):
         for source in self._account_sources():
             # Токены, обновлённые источником сам (SoundCloud — раз в сутки), сразу
             # в хранилище: старые после обновления уже не действуют.
-            source.secret_changed = lambda secret, name=source.name: self.vault.save(name, secret)
+            source.secret_changed = lambda secret, name=source.name: self._save_secret(name, secret)
             secret = self.vault.load(source.name)
             if secret:
                 try:
@@ -316,7 +317,7 @@ class MainWindow(QMainWindow):
         store_path = Path(QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation)) / "support.json"
         store = JsonStore(store_path)
-        self.support = Support(store.get, store.set, "MusicPlayer-windows.zip")
+        self.support = Support(store.get, store.set, "MusicPlayer-windows.zip" if sys.platform == "win32" else "MusicPlayer-linux.AppImage")
         self.version = app_version()
         # Главная: прошлая страница каждой площадки — тоже файлом, см. player/home.py.
         home_store = JsonStore(store_path.with_name("home.json"))
@@ -2700,10 +2701,15 @@ class MainWindow(QMainWindow):
         if dialog.exec() != LoginDialog.DialogCode.Accepted or not dialog.secret:
             return
         self._login_changed(name)
-        self.vault.save(name, dialog.secret)
+        saved = self._save_secret(name, dialog.secret)
         self._sync_detail[name] = ""
         self._update_connection_card(name)
         self.statusBar().showMessage(f"{source.title}: вход выполнен ({source.account})", 5000)
+        if not saved:
+            QMessageBox.warning(self, "Вход не сохранится",
+                                "Вход выполнен, но записать его зашифрованным не получилось, а открытым текстом "
+                                "плеер его не хранит. После перезапуска придётся войти снова.\n\n"
+                                "Проверь, что в системе есть связка ключей (GNOME Keyring или KWallet) и свободное место.")
         self.sync_account(name)
 
     def switch_account(self, name: str) -> None:
@@ -2742,9 +2748,18 @@ class MainWindow(QMainWindow):
                           lambda secret: self._account_switched(name, secret),
                           lambda error: self._switch_finished(name, error.split(": ", 1)[-1]))
 
+    def _save_secret(self, name: str, secret: dict) -> bool:
+        """Записать вход. Зовут и из фона (площадка обновила токен), поэтому без окон."""
+        try:
+            self.vault.save(name, secret)
+            return True
+        except Exception as err:   # нет связки ключей (Linux), нет места на диске
+            print(f"Вход {name} не сохранён: {type(err).__name__}: {err}")
+            return False
+
     def _account_switched(self, name: str, secret: dict) -> None:
         self._login_changed(name)
-        self.vault.save(name, secret)
+        self._save_secret(name, secret)
         self.library.remove_synced_playlists(name)  # это были плейлисты прежнего аккаунта
         self._sync_detail[name] = ""
         self._switch_finished(name)

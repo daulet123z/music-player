@@ -16,11 +16,16 @@ version_file = Path(SPECPATH) / "build" / "version.txt"
 version_file.parent.mkdir(exist_ok=True)
 version_file.write_text(from_git(), encoding="utf-8")
 
+LINUX = sys.platform == "linux"
+binaries = []
+if LINUX:   # на чужом компьютере mpv может не быть; его библиотеки PyInstaller соберёт сам
+    libs = sorted(Path("/usr/lib/x86_64-linux-gnu").glob("libmpv.so.?"))
+    binaries = [(str(libs[-1]), ".")]
+
 datas = [
     # player/__init__.py ищет libs\ рядом с пакетом player — внутри сборки
     # это папка _internal, туда и кладём mpv и deno.
-    ("libs/libmpv-2.dll", "libs"),
-    ("libs/deno.exe", "libs"),
+    *([("libs/deno", "libs")] if LINUX else [("libs/libmpv-2.dll", "libs"), ("libs/deno.exe", "libs")]),
     ("assets/icon.png", "assets"),
     (str(version_file), "."),
 ]
@@ -31,6 +36,8 @@ datas += collect_data_files("ytmusicapi")
 a = Analysis(
     ["main.py"],
     datas=datas,
+    binaries=binaries,
+    hiddenimports=["keyring.backends.SecretService", "keyring.backends.kwallet"] if LINUX else [],
     # Не тащить в сборку то, что нужно только для разработки.
     excludes=["pytest", "tkinter", "unittest"],
 )

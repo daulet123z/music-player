@@ -23,7 +23,7 @@ from typing import Any
 
 import requests
 
-from .browser_login import _die_with_us, _free_port, _remove, _remove_old_profiles, find_browser
+from .browser_login import _die_with_us, _free_port, _remove, _remove_old_profiles, find_browser, private_flag
 from .spotify_page import PAGE_TIMEOUT, QUERY_TIMEOUT, SITE, SignedOut, SpotifyPage, SpotifyWebError  # noqa: F401
 
 PROFILE_PREFIX = "musicplayer-web-"
@@ -70,7 +70,7 @@ class SpotifyWeb(SpotifyPage):
         _remove_old_profiles(PROFILE_PREFIX)
         self._profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX)
         port = _free_port()
-        private = "--inprivate" if browser.lower().endswith("msedge.exe") else "--incognito"
+        private = private_flag(browser)
         try:
             self._process = subprocess.Popen([
                 browser, "--headless=new", private, f"--user-data-dir={self._profile}",
