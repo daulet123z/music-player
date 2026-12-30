@@ -39,7 +39,8 @@ jobs:
           7z e -y deno.zip deno.exe -olibs > /dev/null
           echo "c9df787df3da482524d5156819b5dbd348fc7daa9b93f2d35f5dad234b1eb1ea *libs/libmpv-2.dll" | sha256sum -c
           curl -fsSLo vk.zip https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
-          mkdir -p libs/vulkan; 7z e -y vk.zip -olibs/vulkan '-ir!*x64*vulkan-1.dll' > /dev/null; ls -la libs/vulkan
+          7z x -y vk.zip -ovk > /dev/null; mkdir -p libs/vulkan
+          cp "$(find vk -ipath '*x64*' -iname vulkan-1.dll | head -1)" libs/vulkan/
           echo "924397800533d3eb0ed0c889b20ad70e18b970d93acd8135bc043f425e528266 *libs/deno.exe" | sha256sum -c
       - run: pip install -q -r requirements-dev.txt
       - name: Сборка

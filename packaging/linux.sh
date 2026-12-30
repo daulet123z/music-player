@@ -20,7 +20,7 @@ Version: $VERSION
 Architecture: amd64
 Maintainer: daulet123z <daulet123z@users.noreply.github.com>
 Installed-Size: $(du -sk "$DEB/opt" | cut -f1)
-Depends: libc6 (>= 2.35), libgl1, libegl1, xdg-utils
+Depends: libc6 (>= 2.35), libgl1, libegl1, ca-certificates, xdg-utils
 Recommends: gnome-keyring | kwalletmanager
 Section: sound
 Priority: optional
