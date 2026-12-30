@@ -50,6 +50,7 @@ jobs:
           ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           [ -f "$ISCC" ] || choco install innosetup -y --no-progress
           MSYS2_ARG_CONV_EXCL='*' "$ISCC" /Qp "/DVersion=$VERSION" 'packaging\windows.iss'
+          (cd dist && 7z a -tzip -mx=6 release/MusicPlayer-windows.zip MusicPlayer > /dev/null)   # без установки; его же ищут старые версии
           ls -la dist/release
       - name: Подпись библиотеки Vulkan
         shell: pwsh
@@ -62,7 +63,7 @@ jobs:
         shell: pwsh
         timeout-minutes: 8
         run: |
-          $setup = "dist\release\MusicPlayer-Setup-$env:VERSION.exe"; $app = "$env:LOCALAPPDATA\Programs\MusicPlayer"
+          $setup = "dist\release\MusicPlayer-Setup.exe"; $app = "$env:LOCALAPPDATA\Programs\MusicPlayer"
           Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /LOG=setup.log" -Wait
           Start-Process "$app\MusicPlayer.exe"; Start-Sleep 25
           $p = Get-Process MusicPlayer; "работает: $($p.MainWindowTitle)"; if (-not $p) { exit 1 }
@@ -76,7 +77,7 @@ jobs:
           if (-not (Test-Path "$env:APPDATA\MusicPlayer\library.db")) { "библиотека пропала"; exit 1 }
           "установка, обновление и удаление работают; библиотека цела"
       - uses: actions/upload-artifact@v6
-        with: { name: windows, path: dist/release/*.exe, compression-level: 0 }
+        with: { name: windows, path: dist/release/*, compression-level: 0 }
 
   linux:
     # Старая система: собранное на ней работает и на новых, а наоборот — нет.

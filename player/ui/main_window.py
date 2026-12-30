@@ -317,7 +317,7 @@ class MainWindow(QMainWindow):
         store_path = Path(QStandardPaths.writableLocation(
             QStandardPaths.StandardLocation.AppLocalDataLocation)) / "support.json"
         store = JsonStore(store_path)
-        self.support = Support(store.get, store.set, "MusicPlayer-windows.zip" if sys.platform == "win32" else "MusicPlayer-linux.AppImage")
+        self.support = Support(store.get, store.set, "MusicPlayer-Setup.exe" if sys.platform == "win32" else "MusicPlayer-linux.AppImage")
         self.version = app_version()
         # Главная: прошлая страница каждой площадки — тоже файлом, см. player/home.py.
         home_store = JsonStore(store_path.with_name("home.json"))

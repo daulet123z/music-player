@@ -349,8 +349,9 @@ class UpdateDialog(QDialog):
         title = QLabel(f"Вышла новая версия {update['version']}", objectName="ConnectionTitle")
         notes = QLabel(update["notes"])
         notes.setTextFormat(Qt.TextFormat.PlainText)
-        how = QLabel("Архив скачает браузер. Выйди из плеера (значок в трее → «Выход») и распакуй архив поверх "
-                     "старой папки: плейлисты, входы и скачанное останутся.", objectName="ConnectionAbout")
+        steps = "открой его — он обновит плеер" if sys.platform == "win32" else "установи его вместо прежнего"
+        how = QLabel(f"Файл скачает браузер. Выйди из плеера (значок в трее → «Выход») и {steps}: "
+                     "плейлисты, входы и скачанное останутся.", objectName="ConnectionAbout")
         for label in (notes, how):
             label.setWordWrap(True)
         later = QPushButton("Позже", objectName="PillButton")

@@ -29,7 +29,7 @@ Description: Music Player
  YouTube Music, SoundCloud и Spotify в одном плеере.
 EOF
 chmod -R u+rwX,go+rX,go-w "$DEB"
-dpkg-deb --root-owner-group -Zxz --build "$DEB" "$OUT/music-player_${VERSION}_amd64.deb"
+dpkg-deb --root-owner-group -Zxz --build "$DEB" "$OUT/MusicPlayer-linux.deb"
 
 # --- AppImage: остальные (Fedora, Arch, openSUSE…) ---
 APP="$WORK/MusicPlayer.AppDir"
@@ -42,5 +42,5 @@ cat > "$APP/AppRun" <<'EOF'
 exec "$(dirname "$(readlink -f "$0")")/usr/lib/music-player/MusicPlayer" "$@"
 EOF
 chmod +x "$APP/AppRun"
-ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run "$APP" "$OUT/MusicPlayer-$VERSION-x86_64.AppImage"
+ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run "$APP" "$OUT/MusicPlayer-linux.AppImage"
 ls -la "$OUT"
